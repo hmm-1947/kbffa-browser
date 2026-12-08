@@ -308,6 +308,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Unbounded
     }
 }
 
+include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+
 async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
     let url_path = req.uri().path();
     let rel = if url_path == "/" { "index.html" } else { url_path.trim_start_matches('/') };
@@ -315,17 +317,22 @@ async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Res
     if decoded.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':'])) {
         return Ok(Response::builder().status(404).body(Full::new(Bytes::new())).unwrap());
     }
-    let file = if decoded == "index.html" || decoded.starts_with("src/") {
-        root.join(decoded)
+    let bytes = if cfg!(debug_assertions) || std::env::var_os("VERCEL").is_none() {
+        let file = if decoded == "index.html" || decoded.starts_with("src/") {
+            root.join(&decoded)
+        } else {
+            root.join("public").join(&decoded)
+        };
+        tokio::fs::read(file).await.ok().map(Bytes::from)
     } else {
-        root.join("public").join(decoded)
+        None
     };
-    match tokio::fs::read(&file).await {
-        Ok(bytes) => {
-            let mime = mime_guess::from_path(&file).first_or_octet_stream();
-            Ok(Response::builder().status(200).header("content-type", mime.to_string()).body(Full::new(Bytes::from(bytes))).unwrap())
+    match bytes.or_else(|| bundled_asset(&decoded).map(Bytes::from_static)) {
+        Some(bytes) => {
+            let mime = mime_guess::from_path(&decoded).first_or_octet_stream();
+            Ok(Response::builder().status(200).header("content-type", mime.to_string()).body(Full::new(bytes)).unwrap())
         }
-        Err(_) => Ok(Response::builder().status(404).body(Full::new(Bytes::from("File not found"))).unwrap()),
+        None => Ok(Response::builder().status(404).body(Full::new(Bytes::from("File not found"))).unwrap()),
     }
 }
 
