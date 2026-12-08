@@ -6,7 +6,7 @@ use tokio::fs;
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Duration};
 
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct SavedStats {
     pub kills: i64,
     pub deaths: i64,

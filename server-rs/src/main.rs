@@ -55,7 +55,7 @@ struct Server {
     root: PathBuf,
     maps: Vec<MapEntry>,
     clients: Mutex<HashMap<u64, ClientSession>>,
-    outboxes: Mutex<HashMap<u64, mpsc::UnboundedSender<Value>>>,
+    outboxes: Mutex<HashMap<u64, mpsc::Sender<Arc<str>>>>,
     stats: Arc<StatsStore>,
     next_conn_id: AtomicU64,
 }
@@ -75,8 +75,7 @@ impl Server {
     }
 
     async fn public_stats(&self, name: &str) -> SavedStats {
-        let mut data = self.stats.data.lock().await;
-        data.entry(name.to_lowercase()).or_insert_with(SavedStats::default).clone()
+        self.stats.data.lock().await.get(&name.to_lowercase()).cloned().unwrap_or_default()
     }
 
     async fn online_names(&self) -> std::collections::HashSet<String> {
@@ -115,18 +114,18 @@ impl Server {
 async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>) {
     let (mut write, mut read) = ws_stream.split();
     let conn_id = server.next_conn_id.fetch_add(1, Ordering::Relaxed);
-    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let (tx, mut rx) = mpsc::channel::<Arc<str>>(4);
     server.outboxes.lock().await.insert(conn_id, tx.clone());
 
     let send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if write.send(tokio_tungstenite::tungstenite::Message::Text(msg.to_string())).await.is_err() {
+            if write.send(tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned())).await.is_err() {
                 break;
             }
         }
     });
 
-    let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers() }));
+    let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers() }).to_string().into()).await;
 
     while let Some(Ok(msg)) = read.next().await {
         if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
@@ -147,7 +146,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     drop(send_task);
 }
 
-async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::UnboundedSender<Value>, m: Value) {
+async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
     if mtype == "list" {
@@ -157,26 +156,26 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Unbounded
         } else {
             None
         };
-        let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers(), "stats": stats }));
+        let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers(), "stats": stats }).to_string().into()).await;
         return;
     }
 
     if mtype == "all_stats" {
-        let _ = tx.send(json!({ "type": "all_stats", "players": server.all_stats().await }));
+        let _ = tx.send(json!({ "type": "all_stats", "players": server.all_stats().await }).to_string().into()).await;
         return;
     }
 
     if mtype == "join" {
         let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if !valid_name(&name) {
-            let _ = tx.send(json!({ "type": "error", "message": "Name must start with a letter and use only letters, numbers, or _." }));
+            let _ = tx.send(json!({ "type": "error", "message": "Name must start with a letter and use only letters, numbers, or _." }).to_string().into()).await;
             return;
         }
         let server_id = m.get("server").and_then(|v| v.as_str()).unwrap_or("");
         let map_index = match server.maps.iter().position(|mp| mp.id == server_id) {
             Some(i) => i,
             None => {
-                let _ = tx.send(json!({ "type": "error", "message": "That server is unavailable." }));
+                let _ = tx.send(json!({ "type": "error", "message": "That server is unavailable." }).to_string().into()).await;
                 return;
             }
         };
@@ -184,7 +183,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Unbounded
             let map = &server.maps[map_index];
             let g = map.game.lock().await;
             if g.players.values().any(|p| p.name.to_lowercase() == name.to_lowercase()) {
-                let _ = tx.send(json!({ "type": "error", "message": "That name is already playing on this server. Use another name." }));
+                let _ = tx.send(json!({ "type": "error", "message": "That name is already playing on this server. Use another name." }).to_string().into()).await;
                 return;
             }
         }
@@ -213,8 +212,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Unbounded
             }
             id
         };
+        let _ = tx.send(json!({ "type": "joined", "server": server.maps[map_index].id, "playerId": player_id, "stats": saved }).to_string().into()).await;
         server.clients.lock().await.insert(conn_id, ClientSession { map_index, player_id });
-        let _ = tx.send(json!({ "type": "joined", "server": server.maps[map_index].id, "playerId": player_id, "stats": saved }));
         return;
     }
 
@@ -228,6 +227,9 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Unbounded
     let (map_index, player_id) = session;
     let map = &server.maps[map_index];
     let mut g = map.game.lock().await;
+    if mtype == "input" && m.get("mapRevision").and_then(Value::as_u64).is_some_and(|rev| rev != g.map_revision) {
+        return;
+    }
     let p = match g.players.get_mut(&player_id) {
         Some(p) => p,
         None => return,
@@ -388,6 +390,7 @@ async fn main() {
         let server = server.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(config::TICK_MS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
                 for (map_idx, map) in server.maps.iter().enumerate() {
@@ -407,7 +410,7 @@ async fn main() {
                             let mut data = server.stats.data.lock().await;
                             for p in g.players.values() {
                                 let entry = data.entry(p.name.to_lowercase()).or_insert_with(SavedStats::default);
-                                *entry = SavedStats {
+                                let current = SavedStats {
                                     kills: p.stats.kills,
                                     deaths: p.stats.deaths,
                                     max_kill_streak: p.stats.max_kill_streak,
@@ -415,13 +418,19 @@ async fn main() {
                                     pearls_thrown: p.stats.pearls_thrown,
                                     blocks_placed: p.stats.blocks_placed,
                                 };
+                                if *entry != current {
+                                    *entry = current;
+                                    server.stats.mark_dirty();
+                                }
                             }
                         }
-                        snapshot_value = serialize::serialize_snapshot(&g);
+                        if g.players.is_empty() {
+                            g.events.clear();
+                            continue;
+                        }
+                        snapshot_value = Arc::<str>::from(serialize::serialize_snapshot(&g).to_string());
                         g.events.clear();
                     }
-                    server.stats.mark_dirty();
-
                     let clients = server.clients.lock().await;
                     let outboxes = server.outboxes.lock().await;
                     for (conn_id, session) in clients.iter() {
@@ -429,15 +438,7 @@ async fn main() {
                             continue;
                         }
                         if let Some(tx) = outboxes.get(conn_id) {
-                            let g = map.game.lock().await;
-                            let player_stats = g.players.get(&session.player_id).map(|p| p.stats.clone());
-                            drop(g);
-                            let mut payload = snapshot_value.clone();
-                            if let Value::Object(ref mut obj) = payload {
-                                obj.insert("type".to_string(), json!("snapshot"));
-                                obj.insert("stats".to_string(), json!(player_stats));
-                            }
-                            let _ = tx.send(payload);
+                            let _ = tx.try_send(snapshot_value.clone());
                         }
                     }
                 }
@@ -458,7 +459,7 @@ async fn main() {
                 let server = server.clone();
                 async move {
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
-                        match hyper_tungstenite::upgrade(req, None) {
+                        match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(8192), max_frame_size: Some(8192), ..Default::default() })) {
                             Ok((response, ws_fut)) => {
                                 let server = server.clone();
                                 tokio::spawn(async move {

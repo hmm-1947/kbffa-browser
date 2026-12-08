@@ -45,14 +45,13 @@ impl World {
 
 const MAP: &[u8] = include_bytes!("../data/map.bin");
 
-pub fn build_sky(world: &mut World) {
+pub fn build_map(world: &mut World, desert: bool) {
+    let map = if desert { &include_bytes!("../../public/maps/red-desert.bin")[..] } else { MAP };
     let mut at = 0usize;
-    for chunk in MAP.chunks_exact(5) {
+    for chunk in map.chunks_exact(5) {
         let count = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
         let id = chunk[4];
-        if id != 0 {
-            world.data[at..at + count].fill(id);
-        }
+        world.data[at..at + count].fill(id);
         at += count;
     }
 }

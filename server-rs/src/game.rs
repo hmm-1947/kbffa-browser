@@ -5,7 +5,7 @@ use crate::blocks::{id_of, sound_of};
 use crate::config::*;
 use crate::physics::{move_entity, overlaps_solid, player_box, Vec3};
 use crate::raycast::{ray_box, raycast_blocks};
-use crate::world::{build_sky, World};
+use crate::world::{build_map, World};
 
 fn gauss() -> f64 {
     let mut r = rand::thread_rng();
@@ -251,6 +251,8 @@ pub struct Spawn {
 
 pub struct Game {
     pub world: World,
+    pub map_revision: u64,
+    pub next_rotation: std::time::Instant,
     pub spawn: Spawn,
     pub players: HashMap<u64, Player>,
     pub arrows: Vec<Projectile>,
@@ -266,9 +268,11 @@ pub struct Game {
 impl Game {
     pub fn new() -> Self {
         let mut world = World::new();
-        build_sky(&mut world);
+        build_map(&mut world, false);
         Game {
             world,
+            map_revision: 0,
+            next_rotation: std::time::Instant::now() + std::time::Duration::from_secs(600),
             spawn: Spawn { x: 0.5, y: 101.0, z: 0.5 },
             players: HashMap::new(),
             arrows: Vec::new(),
@@ -335,7 +339,37 @@ impl Game {
         self.events.push(GameEvent::simple("respawn", p.id));
     }
 
+    fn change_map(&mut self) {
+        self.map_revision += 1;
+        let desert = self.map_revision % 2 == 1;
+        build_map(&mut self.world, desert);
+        self.next_rotation = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        self.placed.clear();
+        self.arrows.clear();
+        self.pearls.clear();
+        self.plates.clear();
+        let mut players = std::mem::take(&mut self.players);
+        for player in players.values_mut() {
+            self.respawn(player);
+            player.pos.x = self.spawn.x;
+            player.pos.z = self.spawn.z;
+            player.prev = player.pos;
+            player.plate = None;
+            player.queue.clear();
+            player.act = Actions::default();
+            player.input = Input::default();
+            player.pending_target = None;
+            player.action_target = None;
+        }
+        self.players = players;
+        let name = if desert { "Red Desert" } else { "Natural" };
+        self.chat_event(format!("Map changed to {name}"));
+    }
+
     pub fn update(&mut self) {
+        if std::time::Instant::now() >= self.next_rotation {
+            self.change_map();
+        }
         self.time += 1;
         let ids: Vec<u64> = self.players.keys().copied().collect();
         for id in ids {
@@ -1120,6 +1154,10 @@ impl Game {
             return;
         }
         let cmd = msg.split_whitespace().next().unwrap_or("").to_lowercase();
+        if cmd == "/changemap" {
+            self.change_map();
+            return;
+        }
         if cmd == "/bot" {
             self.chat_event("Bots are not available on this server.".to_string());
             return;
@@ -1164,4 +1202,35 @@ pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
 
 pub fn choose_block(name: &str) -> Option<u8> {
     if BLOCK_CHOICES.contains(&name) { Some(id_of(name)) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_rotation_cancels_pearls_and_moves_every_player_to_the_new_surface() {
+        let mut game = Game::new();
+        let first = game.add_player("First".into());
+        let second = game.add_player("Second".into());
+        game.throw_pearl(first);
+        assert_eq!(game.pearls.len(), 1);
+        game.players.get_mut(&second).unwrap().alive = false;
+        game.next_rotation = std::time::Instant::now();
+        game.update();
+
+        assert_eq!(game.map_revision, 1);
+        assert!(game.pearls.is_empty());
+        assert!(game.next_rotation.elapsed().is_zero());
+        assert!(game.next_rotation.duration_since(std::time::Instant::now()).as_secs() >= 599);
+        for player in game.players.values() {
+            assert!(player.alive);
+            assert_eq!(player.pos.x, game.spawn.x);
+            assert_eq!(player.pos.z, game.spawn.z);
+            assert!(game.world.is_solid(0, player.pos.y.floor() as i32 - 1, 0));
+            assert!(!game.world.is_solid(0, player.pos.y.floor() as i32, 0));
+        }
+        game.command(first, "/changemap");
+        assert_eq!(game.map_revision, 2);
+    }
 }

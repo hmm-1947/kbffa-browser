@@ -3,6 +3,7 @@ import { CONFIG as C, BLOCK_CHOICES, HOTBAR_DEFAULT } from './config.js'
 import { ID } from './blocks.js'
 import { loadTextures, buildAtlas, img, makeTexture } from './textures.js'
 import { Game } from './game.js'
+import { loadRedDesert } from './maps/red-desert.js'
 import nik from './maps/nik.js'
 import { buildChunk, blockCubeGeometry } from './mesher.js'
 import { extrudeSprite, buildPlayerModel, buildFirstPersonArm, vertexMaterial } from './models.js'
@@ -26,7 +27,7 @@ const lerpAngle = (a, b, t) => {
 }
 
 async function main() {
-  await loadTextures()
+  const [redDesert] = await Promise.all([loadRedDesert(), loadTextures()])
   applyLoadout()
   const atlas = buildAtlas()
   const game = new Game(nik)
@@ -767,6 +768,8 @@ async function main() {
       const b = playerBox(q.pos)
       if (b.minX - 0.12 < x + 1 && b.maxX + 0.12 > x && b.minY < y + 1 && b.maxY > y && b.minZ - 0.12 < z + 1 && b.maxZ + 0.12 > z) return
     }
+    const material = /wool|leaves|snow|mud|grass/.test(C.PLACE_BLOCK) ? 'grass' : 'stone'
+    playSound(material + '_place', { volume: 0.5 })
     placeSeq++
     blockPredictions.push({ seq: placeSeq, key: `${x},${y},${z}`, at: performance.now() })
     world.set(x, y, z, ID[C.PLACE_BLOCK])
@@ -853,6 +856,21 @@ async function main() {
     Object.assign(local.prev, local.pos)
   }
   const syncSnapshot = (snapshot) => {
+    const changedMap = snapshot.mapRevision !== (game.mapRevision ?? 0)
+    game.mapSeconds = snapshot.mapSeconds
+    if (changedMap) {
+      game.mapRevision = snapshot.mapRevision
+      game.map = snapshot.mapRevision % 2 ? redDesert : nik
+      for (const key of chunks.keys()) world.dirty.add(key)
+      world.onSet = null
+      world.data.fill(0)
+      game.map.build(world)
+      new SkyLight(world)
+      networkBlocks.clear()
+      previousNetworkPlayers.clear()
+      blockPredictions.length = pendingInputs.length = 0
+      camOffset.x = camOffset.y = camOffset.z = 0
+    }
     const receivedAt = performance.now()
     const seen = new Set()
     const oldPlayers = previousNetworkPlayers
@@ -876,7 +894,7 @@ async function main() {
         Object.assign(p.vel, state.vel)
       }
       if (p === local) {
-        const wasAlive = p.alive
+        const wasAlive = p.alive && !changedMap
         if (Number.isFinite(state.pingAt)) p.ping = Math.max(0, performance.now() - state.pingAt)
         const { pos, prev, vel, yaw, pitch, prevYaw, prevPitch, input, act, swingTick, onGround, sneaking, sprinting, slot, sim, ping, ...serverState } = state
         Object.assign(p, serverState)
@@ -936,7 +954,7 @@ async function main() {
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
         sendLoadout()
       }
-      if (message.type === 'snapshot') syncSnapshot(message)
+      if (online && message.type === 'snapshot') syncSnapshot(message)
       if (message.type === 'all_stats') { allPlayerStats = message.players || []; renderStatsList() }
     })
     socket.addEventListener('close', () => { if (!online) joinError.textContent = 'Could not reach the multiplayer server.' })
@@ -1856,7 +1874,7 @@ async function main() {
     rec.seq = ++inputSeq
     pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint })
     if (pendingInputs.length > 60) pendingInputs.shift()
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', ...rec }))
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
     if (local.alive) game.move(local)
   }
 
@@ -1881,7 +1899,7 @@ async function main() {
         if (ev.type === 'melee_hit') playSound('player_attack', { volume: 0.6 })
         if (ev.type === 'jump' || ev.type === 'step') playSound('grass_step', { volume: 0.22 })
         if (ev.type === 'block_break') playSound(`${ev.sound}_break`, { volume: 0.5 })
-        if (ev.type === 'block_place') playSound(`${ev.sound}_place`, { volume: 0.5 })
+        if (!online && ev.type === 'block_place') playSound(`${ev.sound}_place`, { volume: 0.5 })
         if (ev.type === 'bow_shoot') playSound('bow_shoot', { volume: 0.7, pitch: 0.8 + ev.power * 0.4 })
         if (ev.type === 'pearl_throw') playSound('pearl_throw', { volume: 0.5, pitch: 1.15 })
         if (ev.type === 'arrow_hit') playSound('bow_hit', { volume: 0.6 })
@@ -1897,7 +1915,6 @@ async function main() {
         const victim = ev.victimName ?? name(ev.victim)
         const killer = ev.killer != null ? ev.killerName ?? name(ev.killer) : null
         const line = killer ? `\u00a7a${killer}\u00a7f knocked \u00a7c${victim}\u00a7f into the void` : `\u00a7c${victim}\u00a7f fell into the void`
-        hud.addFeed(line)
         addChatLine(line)
       }
       if (ev.type === 'chat') addChatLine(ev.text)

@@ -90,6 +90,9 @@ pub fn serialize_snapshot(game: &Game) -> Value {
         .collect();
 
     json!({
+        "type": "snapshot",
+        "mapRevision": game.map_revision,
+        "mapSeconds": game.next_rotation.saturating_duration_since(std::time::Instant::now()).as_secs_f64().ceil() as u64,
         "time": game.time,
         "blocks": blocks,
         "plates": plates,

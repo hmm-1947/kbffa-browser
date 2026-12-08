@@ -291,6 +291,10 @@ export class Hud {
       ['Death Streak:', String(deathStreak)],
       ['KDR:', kdRatio],
       { section: 'SERVER' },
+      ...(Number.isFinite(game.mapSeconds) ? [
+        ['Map:', game.map.name === 'nik' ? 'Natural' : game.map.name],
+        ['Next map:', Math.floor(game.mapSeconds / 60) + ':' + String(game.mapSeconds % 60).padStart(2, '0')]
+      ] : []),
       ['Online:', String(online)],
       ['Ping:', ping]
     ]
