@@ -23,7 +23,7 @@ export function playSound(event, { volume = 1, pitch = 1 } = {}) {
   const files = SOUND_FILES[event]
   if (!files) return
   const name = files[Math.floor(Math.random() * files.length)]
-  const audio = new Audio(`${import.meta.env.BASE_URL}sounds/${name}.ogg?v=${VERSION}`)
+  const audio = new Audio(`/sounds/${name}.ogg?v=${VERSION}`)
   const master = Math.max(0, Math.min(100, settings.masterVolume ?? 100)) / 100
   audio.volume = Math.max(0, Math.min(1, volume)) * master
   audio.playbackRate = pitch

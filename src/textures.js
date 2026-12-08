@@ -36,7 +36,7 @@ function load(cat, name) {
       images[`${cat}/${name}`] = missing()
       res()
     }
-    i.src = `${import.meta.env.BASE_URL}textures/${cat}/${name}.png?v=${version}`
+    i.src = `/textures/${cat}/${name}.png?v=${version}`
   })
 }
 
@@ -45,7 +45,7 @@ export async function loadTextures() {
 }
 
 export const img = (cat, name) => images[`${cat}/${name}`]
-export const url = (cat, name) => `${import.meta.env.BASE_URL}textures/${cat}/${name}.png?v=${version}`
+export const url = (cat, name) => `/textures/${cat}/${name}.png?v=${version}`
 
 export function makeTexture(cat, name) {
   const t = new THREE.Texture(img(cat, name))

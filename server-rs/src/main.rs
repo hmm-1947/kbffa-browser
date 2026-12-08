@@ -312,23 +312,20 @@ async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Res
     let url_path = req.uri().path();
     let rel = if url_path == "/" { "index.html" } else { url_path.trim_start_matches('/') };
     let decoded = percent_decode(rel);
-    let mut file = root.join("dist").join(&decoded);
-    let dist_root = root.join("dist");
-    if !file.starts_with(&dist_root) {
-        return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
+    if decoded.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':'])) {
+        return Ok(Response::builder().status(404).body(Full::new(Bytes::new())).unwrap());
     }
-    if !file.exists() {
-        file = dist_root.join("index.html");
-    }
+    let file = if decoded == "index.html" || decoded.starts_with("src/") {
+        root.join(decoded)
+    } else {
+        root.join("public").join(decoded)
+    };
     match tokio::fs::read(&file).await {
         Ok(bytes) => {
             let mime = mime_guess::from_path(&file).first_or_octet_stream();
             Ok(Response::builder().status(200).header("content-type", mime.to_string()).body(Full::new(Bytes::from(bytes))).unwrap())
         }
-        // A missing dist/ (client not built, or root resolved wrong) now
-        // surfaces as a real 404 instead of a silent 200 with an empty
-        // body, which is what showed up as a blank white page.
-        Err(_) => Ok(Response::builder().status(404).body(Full::new(Bytes::from("dist/ not found - run npm run build in kbffa/"))).unwrap()),
+        Err(_) => Ok(Response::builder().status(404).body(Full::new(Bytes::from("File not found"))).unwrap()),
     }
 }
 
@@ -360,17 +357,7 @@ fn urlencoding_decode(s: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    // The server is normally launched via `cargo run` from `server-rs/`, but
-    // static assets (`dist/`) and saved stats (`data/`) live in the parent
-    // `kbffa/` directory. Resolving against current_dir() alone silently
-    // served nothing (200 OK, empty body -> blank white page) whenever the
-    // process's cwd wasn't already `kbffa/`. Anchor on the exe's own path
-    // instead, which is stable regardless of where it's launched from.
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
-    let root = exe_dir
-        .map(|dir| dir.join("../../..")) // target/release -> server-rs -> kbffa
-        .and_then(|p| p.canonicalize().ok())
-        .unwrap_or_else(|| std::env::current_dir().unwrap());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let stats = StatsStore::load(&root).await;
     stats.spawn_save_loop();
 
