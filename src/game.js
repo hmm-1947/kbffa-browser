@@ -84,8 +84,9 @@ export class Game {
     this.queuedInput = false
   }
 
-  addPlayer(name, isBot = false) {
-    const p = new Player(this.nextId++, name, isBot)
+  addPlayer(name, isBot = false, id = this.nextId) {
+    this.nextId = Math.max(this.nextId, id + 1)
+    const p = new Player(id, name, isBot)
     this.players.set(p.id, p)
     this.respawn(p)
     return p
@@ -317,8 +318,8 @@ export class Game {
     const walked = Math.hypot(p.pos.x - p.prev.x, p.pos.z - p.prev.z)
     if (p.onGround && walked > 0) {
       p.stepDistance += walked
-      if (p.stepDistance >= 0.55) {
-        p.stepDistance %= 0.55
+      if (p.stepDistance >= 1.65) {
+        p.stepDistance %= 1.65
         this.events.push({ type: 'step', id: p.id, block: this.world.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
       }
     }

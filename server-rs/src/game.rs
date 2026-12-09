@@ -305,6 +305,8 @@ impl Game {
 
     pub fn remove_player(&mut self, id: u64) {
         if let Some(p) = self.players.remove(&id) {
+            self.arrows.retain(|projectile| projectile.owner != id);
+            self.pearls.retain(|projectile| projectile.owner != id);
             self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(format!("\u{a7}e{} left the game", p.name)), ..Default::default() });
         }
     }
@@ -662,8 +664,8 @@ impl Game {
         let walked = ((p.pos.x - p.prev.x).powi(2) + (p.pos.z - p.prev.z).powi(2)).sqrt();
         if p.on_ground && walked > 0.0 {
             p.step_distance += walked;
-            if p.step_distance >= 0.55 {
-                p.step_distance %= 0.55;
+            if p.step_distance >= 1.65 {
+                p.step_distance %= 1.65;
                 self.events.push(GameEvent::footstep("step", id, &self.world, p.pos));
             }
         }
@@ -1214,6 +1216,23 @@ pub fn choose_block(name: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_with_projectiles_in_flight_keeps_the_arena_ticking() {
+        let mut game = Game::new();
+        let shooter = game.add_player("Shooter".into());
+        let remaining = game.add_player("Remaining".into());
+        game.throw_pearl(shooter);
+        game.players.get_mut(&shooter).unwrap().bow_ticks = 20;
+        game.shoot(shooter);
+        assert_eq!(game.arrows.len(), 1);
+        assert_eq!(game.pearls.len(), 1);
+        game.remove_player(shooter);
+        assert!(game.pearls.is_empty() && game.arrows.is_empty());
+        game.update();
+        assert_eq!(game.time, 1);
+        assert!(game.players.contains_key(&remaining));
+    }
 
     #[test]
     fn automatic_rotation_cancels_pearls_and_moves_every_player_to_the_new_surface() {

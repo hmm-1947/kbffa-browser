@@ -515,7 +515,6 @@ async function main() {
   let paused = false
   let chatOpen = false
   let suppressPause = false
-  let lastEscAt = 0
   let lastCloseAt = 0
   let rebindAction = null
   let allPlayerStats = []
@@ -540,6 +539,9 @@ async function main() {
   let sprintStopPending = false
   let socket = null
   let online = false
+  let activeServer = null
+  let reconnectTimer
+  const connectionStatus = document.getElementById('connectionStatus')
   const sendLoadout = () => {
     if (online && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'loadout', hotbar: settings.hotbar.join(','), block: settings.placeBlock }))
   }
@@ -857,7 +859,7 @@ async function main() {
   }
   let receivedMapSnapshot = false
   const syncSnapshot = (snapshot) => {
-    const changedMap = snapshot.mapRevision !== (game.mapRevision ?? 0)
+    const changedMap = !receivedMapSnapshot || snapshot.mapRevision !== (game.mapRevision ?? 0)
     const previousSeconds = game.mapSeconds
     game.mapSeconds = snapshot.mapSeconds
     if (changedMap) {
@@ -891,10 +893,7 @@ async function main() {
       let p = game.players.get(state.id)
       if (!p && state.id === local.id) p = local
       if (!p) {
-        p = game.addPlayer(state.name)
-        game.players.delete(p.id)
-        p.id = state.id
-        game.players.set(p.id, p)
+        p = game.addPlayer(state.name, false, state.id)
       }
       seen.add(p.id)
       p.name = state.name
@@ -950,26 +949,57 @@ async function main() {
     syncEntities(game.plates, snapshot.plates)
     syncEntities(game.arrows, snapshot.arrows)
     syncEntities(game.pearls, snapshot.pearls)
-    if (snapshot.events?.length) game.events.push(...snapshot.events)
+    for (const ev of snapshot.events || []) {
+      // Local movement already emitted these sounds during prediction.
+      if (ev.id === local.id && (ev.type === 'step' || ev.type === 'jump')) continue
+      game.events.push(ev)
+    }
     if (snapshot.stats) local.stats = snapshot.stats
   }
   const connect = () => {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    socket = new WebSocket(`${protocol}//${location.host}/ws`)
-    socket.addEventListener('message', ({ data }) => {
+    const ws = new WebSocket(`${protocol}//${location.host}/ws`)
+    socket = ws
+    ws.addEventListener('open', () => {
+      if (activeServer && socket === ws) ws.send(JSON.stringify({ type: 'join', server: activeServer, name: local.name }))
+    })
+    ws.addEventListener('message', ({ data }) => {
+      if (socket !== ws) return
       const message = JSON.parse(data)
-      if (message.type === 'servers') { drawServers(message.servers); if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
       if (message.type === 'error') joinError.textContent = message.message
       if (message.type === 'joined') {
+        activeServer = message.server
+        lastNetworkSnapshot = performance.now()
         receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
         sendLoadout()
       }
-      if (online && message.type === 'snapshot') syncSnapshot(message)
+      if (online && message.type === 'snapshot') {
+        syncSnapshot(message)
+        connectionStatus.hidden = true
+      }
       if (message.type === 'all_stats') { allPlayerStats = message.players || []; renderStatsList() }
     })
-    socket.addEventListener('close', () => { if (!online) joinError.textContent = 'Could not reach the multiplayer server.' })
+    ws.addEventListener('close', () => {
+      if (socket === ws) reconnect()
+    })
+  }
+  const reconnect = () => {
+    const old = socket
+    socket = null
+    old?.close()
+    if (activeServer) {
+      receivedMapSnapshot = false
+      connectionStatus.hidden = false
+      connectionStatus.textContent = 'Reconnecting to server…'
+    } else joinError.textContent = 'Connecting to server…'
+    clearTimeout(reconnectTimer)
+    reconnectTimer = setTimeout(() => {
+      lastNetworkSnapshot = performance.now()
+      connect()
+    }, 1000)
   }
   connect()
   joinServer.addEventListener('click', joinSelected)
@@ -983,12 +1013,18 @@ async function main() {
 
   // Raw (unaccelerated) mouse input gives steadier mouse look; fall back to a
   // normal lock where the browser does not support it.
-  const lockPointer = () => {
+  let lockPending = false
+  const lockPointer = async () => {
+    if (lockPending || document.pointerLockElement === canvas) return
+    lockPending = true
     try {
-      const r = canvas.requestPointerLock({ unadjustedMovement: true })
-      if (r && r.catch) r.catch(() => canvas.requestPointerLock())
-    } catch {
-      canvas.requestPointerLock()
+      await canvas.requestPointerLock({ unadjustedMovement: true })
+    } catch (error) {
+      if (error.name === 'NotSupportedError') {
+        try { await canvas.requestPointerLock() } catch {}
+      }
+    } finally {
+      lockPending = false
     }
   }
   const setSlot = (n) => {
@@ -1229,6 +1265,7 @@ async function main() {
 
   const isPauseLayerOpen = () => paused || options.classList.contains('show') || controls.classList.contains('show') || stats.classList.contains('show') || chatSettings.classList.contains('show') || blockPicker.classList.contains('show') || hotbarEditor.classList.contains('show')
   const showPauseLayer = (el) => {
+    canvas.classList.remove('resuming')
     pause.classList.remove('show')
     options.classList.remove('show')
     controls.classList.remove('show')
@@ -1272,7 +1309,9 @@ async function main() {
     if (submit && msg) {
       if (recentChat[recentChat.length - 1] !== msg) recentChat.push(msg)
       if (recentChat.length > 100) recentChat.shift()
-      if (online) socket?.send(JSON.stringify({ type: 'chat', text: msg }))
+      if (online) {
+        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'chat', text: msg }))
+      }
       else game.command(msg, local.id)
     }
     chatOpen = false
@@ -1320,7 +1359,6 @@ async function main() {
   // locks (or we no longer want it locked), which reliably catches the
   // moment the browser lifts the cooldown.
   let relockPoll = null
-  let lastLockExit = 0
   const stopRelockPoll = () => {
     if (relockPoll) { clearInterval(relockPoll); relockPoll = null }
   }
@@ -1329,12 +1367,11 @@ async function main() {
     lockPointer()
   }
   const startRelockPoll = () => {
-    stopRelockPoll()
+    if (!started || paused || invOpen || chatOpen || locked) return
     tryRelock()
-    relockPoll = setInterval(tryRelock, 40)
-    setTimeout(stopRelockPoll, 30000)
+    if (!locked && !relockPoll) relockPoll = setInterval(tryRelock, 150)
   }
-  for (const type of ['mousemove', 'mousedown', 'keydown', 'pointermove', 'touchstart']) {
+  for (const type of ['mousedown', 'keyup', 'touchstart']) {
     addEventListener(type, () => {
       if (started && !paused && !invOpen && !chatOpen && !locked && !isPauseLayerOpen()) tryRelock()
     }, { capture: true })
@@ -1342,6 +1379,8 @@ async function main() {
   const closePause = () => {
     paused = false
     hidePauseLayers()
+    canvas.focus({ preventScroll: true })
+    canvas.classList.toggle('resuming', !locked)
     suppressPause = true
     lastCloseAt = performance.now()
     startRelockPoll()
@@ -1682,9 +1721,8 @@ async function main() {
     }
     if (chatOpen) return
     if (e.code === 'Escape') {
+      e.preventDefault()
       if (e.repeat) { e.preventDefault(); return }
-      if (performance.now() - lastEscAt < 300) return
-      lastEscAt = performance.now()
       if (invOpen) {
         e.preventDefault()
         closeInventory()
@@ -1770,6 +1808,8 @@ async function main() {
   document.addEventListener('pointerlockchange', () => {
     locked = document.pointerLockElement === canvas
     if (locked) {
+      stopRelockPoll()
+      canvas.classList.remove('resuming')
       started = true
       try { navigator.keyboard?.lock?.(["Escape"])?.catch?.(() => {}) } catch {}
       billboard.start()
@@ -1777,7 +1817,6 @@ async function main() {
       paused = false
       menu.style.display = 'none'
     } else {
-      lastLockExit = performance.now()
       local.act.breakHeld = false
       local.act.useHeld = false
       menu.style.display = started ? 'none' : 'flex'
@@ -1789,7 +1828,7 @@ async function main() {
     suppressPause = false
   })
   addEventListener('mousemove', (e) => {
-    if (!locked || invOpen || isPauseLayerOpen() || chatOpen) return
+    if ((!locked && !canvas.classList.contains('resuming')) || invOpen || isPauseLayerOpen() || chatOpen) return
     const sens = sensToDeg(settings.mouseSens)
     local.yaw += ((e.movementX * sens) * Math.PI) / 180
     local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + ((e.movementY * sens) * Math.PI) / 180))
@@ -1858,6 +1897,16 @@ async function main() {
   }
 
   const onlineTick = (rec) => {
+    const silence = performance.now() - lastNetworkSnapshot
+    if (!receivedMapSnapshot || silence > 750 || socket?.readyState !== WebSocket.OPEN) {
+      local.act.attack = local.act.useClick = local.act.usePending = false
+      if (silence > 750 && connectionStatus.hidden) {
+        connectionStatus.hidden = false
+        connectionStatus.textContent = 'Waiting for server…'
+      }
+      if (socket && silence > 5000) reconnect()
+      return
+    }
     const act = local.act
     const useClick = act.useClick
     act.useClick = false
@@ -1887,7 +1936,7 @@ async function main() {
     pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint })
     if (pendingInputs.length > 60) pendingInputs.shift()
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
-    if (local.alive) game.move(local)
+    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local)
   }
 
   const hurtCam = { time: 0, yaw: 0 }
