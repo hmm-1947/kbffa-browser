@@ -284,7 +284,7 @@ export class Game {
     if (inp.jump) {
       if (p.onGround && p.jumpTicks === 0) {
         v.y = C.JUMP_VY
-        this.events.push({ type: 'jump', id: p.id })
+        this.events.push({ type: 'jump', id: p.id, block: this.world.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
         if (p.sprinting) {
           v.x -= Math.sin(p.yaw) * 0.2
           v.z += Math.cos(p.yaw) * 0.2
@@ -319,7 +319,7 @@ export class Game {
       p.stepDistance += walked
       if (p.stepDistance >= 0.55) {
         p.stepDistance %= 0.55
-        this.events.push({ type: 'step', id: p.id })
+        this.events.push({ type: 'step', id: p.id, block: this.world.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
       }
     }
     v.y = (v.y - 0.08) * 0.98

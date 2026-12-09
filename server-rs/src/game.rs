@@ -226,6 +226,8 @@ pub struct GameEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -238,6 +240,11 @@ pub struct GameEvent {
 }
 
 impl GameEvent {
+    fn footstep(kind: &str, id: u64, world: &World, pos: Vec3) -> Self {
+        let block = world.get(pos.x.floor() as i32, (pos.y - 0.01).floor() as i32, pos.z.floor() as i32);
+        Self { block: Some(block), ..Self::simple(kind, id) }
+    }
+
     fn simple(kind: &str, id: u64) -> Self {
         GameEvent { kind: kind.to_string(), id: Some(id), victim: None, killer: None, sound: None, power: None, text: None, ..Default::default() }
     }
@@ -595,7 +602,7 @@ impl Game {
         if inp.jump {
             if p.on_ground && p.jump_ticks == 0 {
                 p.vel.y = JUMP_VY;
-                self.events.push(GameEvent::simple("jump", id));
+                self.events.push(GameEvent::footstep("jump", id, &self.world, p.pos));
                 if p.sprinting {
                     p.vel.x -= p.yaw.sin() * 0.2;
                     p.vel.z += p.yaw.cos() * 0.2;
@@ -657,7 +664,7 @@ impl Game {
             p.step_distance += walked;
             if p.step_distance >= 0.55 {
                 p.step_distance %= 0.55;
-                self.events.push(GameEvent::simple("step", id));
+                self.events.push(GameEvent::footstep("step", id, &self.world, p.pos));
             }
         }
 

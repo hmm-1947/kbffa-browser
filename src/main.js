@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { CONFIG as C, BLOCK_CHOICES, HOTBAR_DEFAULT } from './config.js'
-import { ID } from './blocks.js'
+import { BLOCK_DEFS, ID } from './blocks.js'
 import { loadTextures, buildAtlas, img, makeTexture } from './textures.js'
 import { Game } from './game.js'
 import { loadRedDesert } from './maps/red-desert.js'
@@ -1897,7 +1897,17 @@ async function main() {
           playSound('player_hurt', { volume: 0.7 })
         }
         if (ev.type === 'melee_hit') playSound('player_attack', { volume: 0.6 })
-        if (ev.type === 'jump' || ev.type === 'step') playSound('grass_step', { volume: 0.22 })
+        if (ev.type === 'jump' || ev.type === 'step') {
+          const block = BLOCK_DEFS[ev.block]
+          if (block) {
+            const material = block.step || 'stone'
+            const metal = material === 'metal'
+            playSound((metal ? 'stone' : material) + '_step', {
+              pitch: metal ? 1.5 : 1,
+              volume: material === 'mud' ? 0.11 : 0.22
+            })
+          }
+        }
         if (ev.type === 'block_break') playSound(`${ev.sound}_break`, { volume: 0.5 })
         if (!online && ev.type === 'block_place') playSound(`${ev.sound}_place`, { volume: 0.5 })
         if (ev.type === 'bow_shoot') playSound('bow_shoot', { volume: 0.7, pitch: 0.8 + ev.power * 0.4 })

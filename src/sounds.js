@@ -18,10 +18,29 @@ function warmPlacementAudio() {
 window.addEventListener('pointerdown', warmPlacementAudio, { once: true })
 
 // These groups match the event entries in Minecraft's 26.2 sounds.json.
+function stepVariants(material, count) {
+  return Array.from({ length: count }, (_, i) => `${material}_step_${i + 1}`)
+}
+
 const SOUND_FILES = {
   grass_break: ['grass_break_1', 'grass_break_2', 'grass_break_3', 'grass_break_4'],
   grass_place: ['grass_break_1', 'grass_break_2', 'grass_break_3', 'grass_break_4'],
-  grass_step: ['grass_step_1', 'grass_step_2', 'grass_step_3', 'grass_step_4', 'grass_step_5', 'grass_step_6'],
+  grass_step: stepVariants('grass', 6),
+  stone_step: stepVariants('stone', 6),
+  iron_step: stepVariants('iron', 4),
+  wool_step: stepVariants('wool', 4),
+  gravel_step: stepVariants('gravel', 4),
+  wood_step: stepVariants('wood', 6),
+  nether_wood_step: stepVariants('nether_wood', 5),
+  sand_step: stepVariants('sand', 5),
+  snow_step: stepVariants('snow', 4),
+  netherrack_step: stepVariants('netherrack', 6),
+  mud_step: stepVariants('mud', 6),
+  nether_bricks_step: stepVariants('nether_bricks', 6),
+  coral_block_step: stepVariants('coral_block', 6),
+  shroomlight_step: stepVariants('shroomlight', 6),
+  basalt_step: stepVariants('basalt', 6),
+  wart_block_step: stepVariants('wart_block', 5),
   stone_break: ['stone_break_1', 'stone_break_2', 'stone_break_3', 'stone_break_4'],
   stone_place: ['stone_break_1', 'stone_break_2', 'stone_break_3', 'stone_break_4'],
   bow_shoot: ['bow'],
