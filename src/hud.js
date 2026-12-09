@@ -83,11 +83,18 @@ const el = (tag, cls, parent) => {
 }
 
 export class Hud {
+  showMapTitle(title, subtitle, duration) {
+    clearTimeout(this.mapTitleTimer)
+    this.mapTitle.replaceChildren(guiText(title, '#55ff55'), guiText(subtitle, '#ffffff'))
+    this.mapTitleTimer = setTimeout(() => this.mapTitle.replaceChildren(), duration)
+  }
+
   constructor(root) {
     this.root = root
     this.resize()
     const cross = el('img', 'crosshair', root)
     cross.src = url('gui', 'crosshair')
+    this.mapTitle = el('div', 'map-title', root)
     this.feed = el('div', 'feed', root)
     this.board = el('div', 'board', root)
     this.boardTitle = el('div', 'board-title', this.board)

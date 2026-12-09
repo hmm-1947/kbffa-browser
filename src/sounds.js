@@ -23,6 +23,8 @@ function stepVariants(material, count) {
 }
 
 const SOUND_FILES = {
+  countdown_tick: ['countdown_tick'],
+  chicken_egg: ['chicken_egg'],
   grass_break: ['grass_break_1', 'grass_break_2', 'grass_break_3', 'grass_break_4'],
   grass_place: ['grass_break_1', 'grass_break_2', 'grass_break_3', 'grass_break_4'],
   grass_step: stepVariants('grass', 6),

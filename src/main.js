@@ -855,8 +855,10 @@ async function main() {
     addCamOffset(cur.pos, local.pos)
     Object.assign(local.prev, local.pos)
   }
+  let receivedMapSnapshot = false
   const syncSnapshot = (snapshot) => {
     const changedMap = snapshot.mapRevision !== (game.mapRevision ?? 0)
+    const previousSeconds = game.mapSeconds
     game.mapSeconds = snapshot.mapSeconds
     if (changedMap) {
       game.mapRevision = snapshot.mapRevision
@@ -871,6 +873,15 @@ async function main() {
       blockPredictions.length = pendingInputs.length = 0
       camOffset.x = camOffset.y = camOffset.z = 0
     }
+    if (changedMap && receivedMapSnapshot) {
+      hud.showMapTitle('Map Changed', game.map.name, 3000)
+      playSound('chicken_egg')
+    } else if (game.mapSeconds >= 1 && game.mapSeconds <= 5 &&
+               (!receivedMapSnapshot || game.mapSeconds !== previousSeconds)) {
+      hud.showMapTitle(String(game.mapSeconds), 'Map Changing', 1200)
+      playSound('countdown_tick')
+    }
+    receivedMapSnapshot = true
     const receivedAt = performance.now()
     const seen = new Set()
     const oldPlayers = previousNetworkPlayers
@@ -950,6 +961,7 @@ async function main() {
       if (message.type === 'servers') { drawServers(message.servers); if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
       if (message.type === 'error') joinError.textContent = message.message
       if (message.type === 'joined') {
+        receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
         sendLoadout()
