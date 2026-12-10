@@ -666,6 +666,7 @@ async function main() {
       playerName.readOnly = false
       mcSet(profileName, 'Choose a name', '#a0a0a0')
     }
+    playerNameBox.style.display = p.name ? 'none' : ''
     renderName()
     updateChangeName()
   }
@@ -680,6 +681,7 @@ async function main() {
     } else {
       profile = null
       playerName.readOnly = false
+      playerNameBox.style.display = ''
       renderName()
     }
   }, () => new Promise(resolve => {

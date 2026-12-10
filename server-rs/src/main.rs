@@ -161,7 +161,14 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     if matches!(mtype, "join" | "list" | "profile" | "rename") && m.get("idToken").is_some() {
         let result = async {
             account = server.accounts.identity(&m["idToken"]).await?;
-            if let Some(uid) = &account { saved = server.accounts.load(uid).await?; }
+            if let Some(uid) = &account {
+                if matches!(mtype, "join" | "list") {
+                    let (stats, profile) = tokio::join!(server.accounts.load(uid), server.accounts.profile(uid));
+                    saved = stats?;
+                    profile?;
+                }
+            }
+
             Ok::<_, &str>(())
         }.await;
         if let Err(message) = result {

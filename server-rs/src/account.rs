@@ -21,6 +21,9 @@ pub struct Accounts {
     token: Mutex<Option<(Instant, String)>>,
     adc: OnceCell<Arc<dyn gcp_auth::TokenProvider>>,
     runtime_identity: std::sync::RwLock<Option<String>>,
+    verified: std::sync::Mutex<std::collections::HashMap<String, (Instant, String)>>,
+    profiles: std::sync::Mutex<std::collections::HashMap<String, (Option<String>, i64)>>,
+    owners: std::sync::Mutex<std::collections::HashMap<String, (Instant, Option<String>)>>,
 }
 
 #[cfg(test)]
@@ -115,6 +118,9 @@ impl Accounts {
             token: Mutex::new(None),
             adc: OnceCell::new(),
             runtime_identity: Default::default(),
+            verified: Default::default(),
+            profiles: Default::default(),
+            owners: Default::default(),
         }
     }
 
@@ -124,6 +130,11 @@ impl Accounts {
         }
         let invalid = "Google session expired or invalid. Sign in again.";
         let token = token.as_str().ok_or(invalid)?;
+        if let Some((until, uid)) = self.verified.lock().unwrap().get(token) {
+            if *until > Instant::now() {
+                return Ok(Some(uid.clone()));
+            }
+        }
         let payload = token.split('.').nth(1).ok_or(invalid)?;
         let claims: Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).map_err(|_| invalid)?)
@@ -155,6 +166,12 @@ impl Accounts {
         {
             return Err(invalid);
         }
+        let ttl = claims["exp"].as_u64().map(|exp| exp.saturating_sub(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(u64::MAX))).unwrap_or(0).min(600);
+        let mut verified = self.verified.lock().unwrap();
+        if verified.len() > 5000 {
+            verified.retain(|_, (until, _)| *until > Instant::now());
+        }
+        verified.insert(token.to_owned(), (Instant::now() + Duration::from_secs(ttl), uid.to_owned()));
         Ok(Some(uid.to_owned()))
     }
 
@@ -288,6 +305,9 @@ impl Accounts {
     }
 
     pub async fn profile(&self, uid: &str) -> Result<(Option<String>, i64)> {
+        if let Some(p) = self.profiles.lock().unwrap().get(uid) {
+            return Ok(p.clone());
+        }
         let doc = self
             .document(&format!("{DOCUMENTS}/kbffaPlayers/{uid}"))
             .await?;
@@ -298,14 +318,24 @@ impl Accounts {
         let name = at
             .and(fields.and_then(|f| f["name"]["stringValue"].as_str()))
             .map(str::to_owned);
-        Ok((name, at.unwrap_or(0)))
+        let result = (name, at.unwrap_or(0));
+        self.profiles.lock().unwrap().insert(uid.to_owned(), result.clone());
+        Ok(result)
     }
 
     pub async fn name_owner(&self, name: &str) -> Result<Option<String>> {
-        Ok(self
-            .document(&format!("{DOCUMENTS}/kbffaNames/{}", name.to_lowercase()))
+        let key = name.to_lowercase();
+        if let Some((until, owner)) = self.owners.lock().unwrap().get(&key) {
+            if *until > Instant::now() {
+                return Ok(owner.clone());
+            }
+        }
+        let owner = self
+            .document(&format!("{DOCUMENTS}/kbffaNames/{key}"))
             .await?
-            .and_then(|d| d["fields"]["uid"]["stringValue"].as_str().map(str::to_owned)))
+            .and_then(|d| d["fields"]["uid"]["stringValue"].as_str().map(str::to_owned));
+        self.owners.lock().unwrap().insert(key, (Instant::now() + Duration::from_secs(300), owner.clone()));
+        Ok(owner)
     }
 
     pub async fn claim_name(&self, uid: &str, old: Option<&str>, name: &str, now: i64) -> Result<()> {
@@ -328,6 +358,16 @@ impl Accounts {
             .await
             .map_err(|_| failed)?;
         if r.status().is_success() {
+            let long = Instant::now() + Duration::from_secs(3600);
+            let mut owners = self.owners.lock().unwrap();
+            if let Some(old) = old {
+                if old.to_lowercase() != key {
+                    owners.insert(old.to_lowercase(), (long, None));
+                }
+            }
+            owners.insert(key, (long, Some(uid.to_owned())));
+            drop(owners);
+            self.profiles.lock().unwrap().insert(uid.to_owned(), (Some(name.to_owned()), now));
             Ok(())
         } else if r.status().is_client_error() {
             Err("That name is already taken.")
