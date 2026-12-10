@@ -1,0 +1,14 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "KBFFA",
+        "supportEmail": "dcjoshfx@gmail.com",
+        "authorizedRedirectUris": ["https://kbffa-75b77.firebaseapp.com/__/auth/handler"]
+      }
+    }
+  }
+}

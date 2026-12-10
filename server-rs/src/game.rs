@@ -79,6 +79,7 @@ impl Default for PlayerStats {
 }
 
 pub struct Player {
+    pub account_stats: Option<tokio::sync::watch::Sender<crate::stats::SavedStats>>,
     pub id: u64,
     pub name: String,
     pub is_bot: bool,
@@ -134,6 +135,7 @@ impl Player {
         Player {
             id,
             name,
+            account_stats: None,
             is_bot,
             pos: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
             prev: Vec3 { x: 0.0, y: 0.0, z: 0.0 },

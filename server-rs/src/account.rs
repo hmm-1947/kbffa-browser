@@ -1,0 +1,363 @@
+use crate::stats::SavedStats;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::{watch, Mutex, OnceCell};
+
+const PROJECT: &str = "kbffa-75b77";
+const DOCUMENTS: &str = "projects/kbffa-75b77/databases/(default)/documents";
+const API: &str = "https://firestore.googleapis.com/v1";
+const SCOPE: &str = "https://www.googleapis.com/auth/datastore";
+const AUDIENCE: &str = "//iam.googleapis.com/projects/911876914142/locations/global/workloadIdentityPools/kbffa-vercel/providers/production";
+type Result<T> = std::result::Result<T, &'static str>;
+
+pub struct Accounts {
+    client: Client,
+    api_key: String,
+    token: Mutex<Option<(Instant, String)>>,
+    adc: OnceCell<Arc<dyn gcp_auth::TokenProvider>>,
+    runtime_identity: std::sync::RwLock<Option<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn guests_and_invalid_tokens_are_distinct() {
+        let service = Accounts::new();
+        assert!(matches!(service.identity(&Value::Null).await, Ok(None)));
+        assert!(service.identity(&json!("invalid")).await.is_err());
+        let claims = URL_SAFE_NO_PAD.encode(br#"{"aud":"another-project"}"#);
+        assert!(service
+            .identity(&json!(format!("x.{claims}.x")))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the linked Firebase project and a temporary stats record"]
+    async fn firestore_saves_and_restores_across_sessions() {
+        let service = Arc::new(Accounts::new());
+        let uid = format!("integration-{:032x}", rand::random::<u128>());
+        let mut expected = service.load(&uid).await.unwrap();
+        assert_eq!(expected.kills, 0);
+        for (name, kills) in [("FirstName", 2), ("NewName", 5)] {
+            let writer = service.record(uid.clone(), name.into(), expected.clone());
+            expected.kills = kills;
+            expected.max_kill_streak = 2;
+            writer.send_replace(expected.clone());
+            drop(writer);
+            tokio::time::timeout(Duration::from_secs(25), async {
+                loop {
+                    if service.load(&uid).await.unwrap() == expected {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        let path = format!("{DOCUMENTS}/kbffaPlayers/{uid}");
+        let token = service.bearer().await.unwrap();
+        let sessions: Value = service
+            .client
+            .get(format!("{API}/{path}/sessions"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        for s in sessions["documents"].as_array().unwrap() {
+            let child = s["name"].as_str().unwrap();
+            assert!(child.starts_with(&format!("{path}/sessions/")));
+            service
+                .client
+                .delete(format!("{API}/{child}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        service
+            .client
+            .delete(format!("{API}/{path}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+}
+
+impl Accounts {
+    pub fn new() -> Self {
+        let config: Value =
+            serde_json::from_str(include_str!("../../src/firebase-config.json")).unwrap();
+        Self {
+            client: Client::builder()
+                .timeout(Duration::from_secs(8))
+                .build()
+                .unwrap(),
+            api_key: config["apiKey"].as_str().unwrap().to_owned(),
+            token: Mutex::new(None),
+            adc: OnceCell::new(),
+            runtime_identity: Default::default(),
+        }
+    }
+
+    pub async fn identity(&self, token: &Value) -> Result<Option<String>> {
+        if token.is_null() {
+            return Ok(None);
+        }
+        let invalid = "Google session expired or invalid. Sign in again.";
+        let token = token.as_str().ok_or(invalid)?;
+        let payload = token.split('.').nth(1).ok_or(invalid)?;
+        let claims: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).map_err(|_| invalid)?)
+                .map_err(|_| invalid)?;
+        if claims["aud"] != PROJECT
+            || claims["iss"] != format!("https://securetoken.google.com/{PROJECT}")
+            || claims["firebase"]["sign_in_provider"] != "google.com"
+        {
+            return Err(invalid);
+        }
+        // Firebase validates the original signed token before its UID is trusted.
+        let response = self
+            .client
+            .post("https://identitytoolkit.googleapis.com/v1/accounts:lookup")
+            .query(&[("key", &self.api_key)])
+            .json(&json!({"idToken":token}))
+            .send()
+            .await
+            .map_err(|_| "Cannot reach Google sign-in. Try again.")?
+            .error_for_status()
+            .map_err(|_| invalid)?;
+        let user: Value = response.json().await.map_err(|_| invalid)?;
+        let uid = user["users"][0]["localId"].as_str().ok_or(invalid)?;
+        if claims["sub"] != uid
+            || uid.is_empty()
+            || uid.len() > 128
+            || uid.contains(['/', '?', '#', '%'])
+            || uid.starts_with('.')
+        {
+            return Err(invalid);
+        }
+        Ok(Some(uid.to_owned()))
+    }
+
+    pub fn observe_request(&self, headers: &hyper::HeaderMap) {
+        if std::env::var_os("VERCEL").is_some() {
+            if let Some(token) = headers
+                .get("x-vercel-oidc-token")
+                .and_then(|v| v.to_str().ok())
+            {
+                self.runtime_identity
+                    .write()
+                    .unwrap()
+                    .replace(token.to_owned());
+            }
+        }
+    }
+
+    async fn bearer(&self) -> Result<String> {
+        let unavailable = "Account storage is unavailable. Try again or join as a guest.";
+        let mut cached = self.token.lock().await;
+        if let Some((until, token)) = cached.as_ref() {
+            if *until > Instant::now() {
+                return Ok(token.clone());
+            }
+        }
+        let subject = self
+            .runtime_identity
+            .read()
+            .unwrap()
+            .clone()
+            .or_else(|| std::env::var("VERCEL_OIDC_TOKEN").ok());
+        if let Some(subject) = subject {
+            let payload = subject
+                .split('.')
+                .nth(1)
+                .and_then(|p| URL_SAFE_NO_PAD.decode(p).ok())
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .ok_or(unavailable)?;
+            let audience = if payload["iss"] == "https://oidc.vercel.com" {
+                format!("{AUDIENCE}-global")
+            } else {
+                AUDIENCE.to_owned()
+            };
+            let response: Value = self.client.post("https://sts.googleapis.com/v1/token").json(&json!({
+                "audience":audience, "grantType":"urn:ietf:params:oauth:grant-type:token-exchange",
+                "requestedTokenType":"urn:ietf:params:oauth:token-type:access_token",
+                "subjectTokenType":"urn:ietf:params:oauth:token-type:jwt","subjectToken":subject,"scope":SCOPE
+            })).send().await.map_err(|_| unavailable)?.error_for_status().map_err(|_| unavailable)?
+                .json().await.map_err(|_| unavailable)?;
+            let token = response["access_token"]
+                .as_str()
+                .ok_or(unavailable)?
+                .to_owned();
+            let ttl = response["expires_in"]
+                .as_u64()
+                .unwrap_or(60)
+                .saturating_sub(30);
+            *cached = Some((Instant::now() + Duration::from_secs(ttl), token.clone()));
+            return Ok(token);
+        }
+        if cfg!(debug_assertions)
+            && std::env::var_os("VERCEL").is_none()
+            && std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").is_none()
+        {
+            let helper = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../scripts/firebase-dev-token.cjs");
+            if let Ok(output) = tokio::process::Command::new("node")
+                .arg(helper)
+                .output()
+                .await
+            {
+                if output.status.success() {
+                    let token = String::from_utf8(output.stdout).map_err(|_| unavailable)?;
+                    if !token.is_empty() {
+                        *cached = Some((Instant::now() + Duration::from_secs(60), token.clone()));
+                        return Ok(token);
+                    }
+                }
+            }
+        }
+        let provider = self
+            .adc
+            .get_or_try_init(gcp_auth::provider)
+            .await
+            .map_err(|_| unavailable)?;
+        Ok(provider
+            .token(&[SCOPE])
+            .await
+            .map_err(|_| unavailable)?
+            .as_str()
+            .to_owned())
+    }
+
+    async fn document(&self, path: &str) -> Result<Option<Value>> {
+        let error = "Could not load saved stats. Try again.";
+        let r = self
+            .client
+            .get(format!("{API}/{path}"))
+            .bearer_auth(self.bearer().await?)
+            .send()
+            .await
+            .map_err(|_| error)?;
+        if r.status() == 404 {
+            return Ok(None);
+        }
+        Ok(Some(
+            r.error_for_status()
+                .map_err(|_| error)?
+                .json()
+                .await
+                .map_err(|_| error)?,
+        ))
+    }
+
+    pub async fn load(&self, uid: &str) -> Result<SavedStats> {
+        let Some(doc) = self
+            .document(&format!("{DOCUMENTS}/kbffaPlayers/{uid}"))
+            .await?
+        else {
+            return Ok(SavedStats::default());
+        };
+        let mut values = serde_json::to_value(SavedStats::default()).unwrap();
+        for (key, value) in values.as_object_mut().unwrap() {
+            let n = doc["fields"][key]["integerValue"]
+                .as_str()
+                .and_then(|x| x.parse::<i64>().ok())
+                .ok_or("Invalid saved stats.")?;
+            *value = json!(n);
+        }
+        serde_json::from_value(values).map_err(|_| "Invalid saved stats.")
+    }
+
+    pub fn record(
+        self: &Arc<Self>,
+        uid: String,
+        name: String,
+        initial: SavedStats,
+    ) -> watch::Sender<SavedStats> {
+        let (tx, mut rx) = watch::channel(initial.clone());
+        let service = self.clone();
+        tokio::spawn(async move {
+            let path = format!("{DOCUMENTS}/kbffaPlayers/{uid}");
+            let checkpoint = format!("{path}/sessions/{:032x}", rand::random::<u128>());
+            let mut prior = initial;
+            let mut version = None;
+            let mut sequence = 0u64;
+            while rx.changed().await.is_ok() {
+                let next = rx.borrow_and_update().clone();
+                if prior == next {
+                    continue;
+                }
+                sequence += 1;
+                let transforms: Vec<_> = [
+                    ("kills", next.kills - prior.kills), ("deaths", next.deaths - prior.deaths),
+                    ("pearlsThrown", next.pearls_thrown - prior.pearls_thrown),
+                    ("blocksPlaced", next.blocks_placed - prior.blocks_placed),
+                ].into_iter().map(|(field, delta)| json!({"fieldPath":field,"increment":{"integerValue":delta.to_string()}}))
+                    .chain(std::iter::once(json!({"fieldPath":"maxKillStreak","maximum":{"integerValue":next.max_kill_streak.to_string()}}))).collect();
+                let batch = json!({"writes":[
+                    {"update":{"name":path,"fields":{"name":{"stringValue":name},"deathStreak":{"integerValue":next.death_streak.to_string()}}},
+                     "updateMask":{"fieldPaths":["name","deathStreak"]},"updateTransforms":transforms},
+                    {"update":{"name":checkpoint,"fields":{"sequence":{"integerValue":sequence.to_string()}}},
+                     "currentDocument":version.as_ref().map_or(json!({"exists":false}), |v: &String|json!({"updateTime":v}))}
+                ]});
+                let mut delay = 1;
+                loop {
+                    if let Ok(token) = service.bearer().await {
+                        if let Ok(r) = service
+                            .client
+                            .post(format!("{API}/{DOCUMENTS}:commit"))
+                            .bearer_auth(token)
+                            .json(&batch)
+                            .send()
+                            .await
+                        {
+                            if r.status().is_success() {
+                                if let Ok(body) = r.json::<Value>().await {
+                                    if let Some(t) = body["writeResults"][1]["updateTime"].as_str()
+                                    {
+                                        version = Some(t.to_owned());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        // A lost response can follow a successful atomic commit. Check before retrying.
+                        if let Ok(Some(doc)) = service.document(&checkpoint).await {
+                            if doc["fields"]["sequence"]["integerValue"] == sequence.to_string() {
+                                if let Some(t) = doc["updateTime"].as_str() {
+                                    version = Some(t.to_owned());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    eprintln!("Retrying Firebase stats save");
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(30);
+                }
+                prior = next;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        tx
+    }
+}

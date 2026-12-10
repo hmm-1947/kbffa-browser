@@ -1,3 +1,4 @@
+mod account;
 mod blocks;
 mod config;
 mod game;
@@ -52,6 +53,7 @@ struct ClientSession {
 }
 
 struct Server {
+    accounts: Arc<account::Accounts>,
     root: PathBuf,
     maps: Vec<MapEntry>,
     clients: Mutex<HashMap<u64, ClientSession>>,
@@ -74,39 +76,25 @@ impl Server {
         json!(list)
     }
 
-    async fn public_stats(&self, name: &str) -> SavedStats {
-        self.stats.data.lock().await.get(&name.to_lowercase()).cloned().unwrap_or_default()
-    }
-
-    async fn online_names(&self) -> std::collections::HashSet<String> {
-        let mut online = std::collections::HashSet::new();
-        for m in &self.maps {
-            let g = m.game.lock().await;
-            for p in g.players.values() {
-                online.insert(p.name.to_lowercase());
+    async fn all_stats(&self) -> Value {
+        let mut scores = self.stats.data.lock().await.clone();
+        let mut list = Vec::new();
+        for map in &self.maps {
+            let game = map.game.lock().await;
+            for player in game.players.values() {
+                scores.remove(&player.name.to_lowercase());
+                let mut row = serde_json::to_value(&player.stats).unwrap();
+                row["name"] = json!(player.name);
+                row["online"] = json!(true);
+                list.push(row);
             }
         }
-        online
-    }
-
-    async fn all_stats(&self) -> Value {
-        let online = self.online_names().await;
-        let data = self.stats.data.lock().await;
-        let list: Vec<Value> = data
-            .iter()
-            .map(|(name, st)| {
-                json!({
-                    "name": name,
-                    "online": online.contains(name),
-                    "kills": st.kills,
-                    "deaths": st.deaths,
-                    "maxKillStreak": st.max_kill_streak,
-                    "deathStreak": st.death_streak,
-                    "pearlsThrown": st.pearls_thrown,
-                    "blocksPlaced": st.blocks_placed
-                })
-            })
-            .collect();
+        for (name, stats) in scores {
+            let mut row = serde_json::to_value(stats).unwrap();
+            row["name"] = json!(name);
+            row["online"] = json!(false);
+            list.push(row);
+        }
         json!(list)
     }
 }
@@ -148,14 +136,22 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
 async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let mut account = None;
+    let mut saved = SavedStats::default();
+    if matches!(mtype, "join" | "list") && m.get("idToken").is_some() {
+        let result = async {
+            account = server.accounts.identity(&m["idToken"]).await?;
+            if let Some(uid) = &account { saved = server.accounts.load(uid).await?; }
+            Ok::<_, &str>(())
+        }.await;
+        if let Err(message) = result {
+            let _ = tx.send(json!({"type":"error","message":message}).to_string().into()).await;
+            return;
+        }
+    }
 
     if mtype == "list" {
-        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let stats = if !name.is_empty() && valid_name(name) {
-            Some(server.public_stats(name).await)
-        } else {
-            None
-        };
+        let stats = (m["personal"] == true || account.is_some()).then_some(saved);
         let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers(), "stats": stats }).to_string().into()).await;
         return;
     }
@@ -194,12 +190,19 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 prev_map.game.lock().await.remove_player(prev.player_id);
             }
         }
-        let saved = server.public_stats(&name).await;
         let player_id = {
             let map = &server.maps[map_index];
             let mut g = map.game.lock().await;
+            if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+                drop(g);
+                let _ = tx.send(json!({"type":"error","message":"That name is already playing."}).to_string().into()).await;
+                return;
+            }
             let id = g.add_player(name.clone());
             if let Some(p) = g.players.get_mut(&id) {
+                if let Some(uid) = &account {
+                    p.account_stats = Some(server.accounts.record(uid.clone(), name.clone(), saved.clone()));
+                }
                 p.stats.kills = saved.kills;
                 p.stats.deaths = saved.deaths;
                 p.stats.max_kill_streak = saved.max_kill_streak;
@@ -212,7 +215,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             }
             id
         };
-        let _ = tx.send(json!({ "type": "joined", "server": server.maps[map_index].id, "playerId": player_id, "stats": saved }).to_string().into()).await;
+        let _ = tx.send(json!({ "type": "joined", "server": server.maps[map_index].id, "playerId": player_id, "accountId": account, "stats": saved }).to_string().into()).await;
         server.clients.lock().await.insert(conn_id, ClientSession { map_index, player_id });
         return;
     }
@@ -378,6 +381,7 @@ async fn main() {
         .collect();
 
     let server = Arc::new(Server {
+        accounts: Arc::new(account::Accounts::new()),
         root: root.clone(),
         maps,
         clients: Mutex::new(HashMap::new()),
@@ -409,7 +413,7 @@ async fn main() {
                         {
                             let mut data = server.stats.data.lock().await;
                             for p in g.players.values() {
-                                let entry = data.entry(p.name.to_lowercase()).or_insert_with(SavedStats::default);
+                                let Some(writer) = &p.account_stats else { continue; };
                                 let current = SavedStats {
                                     kills: p.stats.kills,
                                     deaths: p.stats.deaths,
@@ -418,6 +422,10 @@ async fn main() {
                                     pearls_thrown: p.stats.pearls_thrown,
                                     blocks_placed: p.stats.blocks_placed,
                                 };
+                                writer.send_if_modified(|previous| {
+                                    if *previous == current { false } else { *previous = current.clone(); true }
+                                });
+                                let entry = data.entry(p.name.to_lowercase()).or_insert_with(SavedStats::default);
                                 if *entry != current {
                                     *entry = current;
                                     server.stats.mark_dirty();
@@ -458,6 +466,10 @@ async fn main() {
             let service = service_fn(move |req: Request<hyper::body::Incoming>| {
                 let server = server.clone();
                 async move {
+                    server.accounts.observe_request(req.headers());
+                    if req.uri().path() == "/account/keepalive" {
+                        return Ok::<_, std::io::Error>(Response::builder().status(204).header("cache-control","no-store").body(Full::new(Bytes::new())).unwrap());
+                    }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
                         match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(8192), max_frame_size: Some(8192), ..Default::default() })) {
                             Ok((response, ws_fut)) => {

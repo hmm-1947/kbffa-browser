@@ -16,6 +16,7 @@ import { overlapsSolid, playerBox } from './physics.js'
 import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS, keyLabel, CHAT_POSITIONS } from './settings.js'
 import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth, makeGlyphCanvas } from './bitmapfont.js'
 import { playSound } from './sounds.js'
+import { setupAccount } from './account.js'
 import { TabList } from './tablist.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
@@ -540,6 +541,7 @@ async function main() {
   let socket = null
   let online = false
   let activeServer = null
+  let joinedAccount = null
   let reconnectTimer
   const connectionStatus = document.getElementById('connectionStatus')
   const sendLoadout = () => {
@@ -623,6 +625,24 @@ async function main() {
     }
   }
   try { playerName.value = localStorage.getItem('kbffa_name') || '' } catch {}
+  const accountToken = setupAccount((el, text) => mcSet(el, text, '#e0e0e0'), message => { joinError.textContent = message }, name => {
+    if (!playerName.value) {
+      playerName.value = name.replace(/[^A-Za-z0-9_]/g, '').replace(/^[^A-Za-z]+/, '').slice(0, 16)
+      renderName()
+    }
+  })
+  const sendAccountMessage = async (ws, message) => {
+    try {
+      const { uid, idToken } = await accountToken()
+      if (activeServer && uid !== joinedAccount) {
+        connectionStatus.textContent = 'Your sign-in changed. Return to the server list to join again.'
+        return
+      }
+      if (ws === socket && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...message, idToken }))
+    } catch {
+      joinError.textContent = 'Could not verify your Google session. Please try signing in again.'
+    }
+  }
   for (const ev of ['input', 'keyup', 'click', 'focus', 'blur', 'select']) playerName.addEventListener(ev, () => { caretOn = true; renderName() })
   playerName.addEventListener('input', () => { try { localStorage.setItem('kbffa_name', playerName.value) } catch {} })
   setInterval(() => { if (document.activeElement === playerName) { caretOn = !caretOn; renderName() } }, 500)
@@ -637,7 +657,7 @@ async function main() {
   const joinSelected = () => {
     if (!selectedServer) return
     if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server…')
-    socket.send(JSON.stringify({ type: 'join', server: selectedServer, name: playerName.value.trim() }))
+    sendAccountMessage(socket, { type: 'join', server: selectedServer, name: playerName.value.trim() })
   }
   const drawServers = (servers) => {
     serverList.replaceChildren()
@@ -688,6 +708,7 @@ async function main() {
   }
   addEventListener('keydown', (e) => {
     if (menu.style.display === 'none' || started) return
+    if (e.target.closest?.('button')) return
     if (e.code === 'Enter' || e.code === 'NumpadEnter') return joinSelected()
     if (e.code !== 'ArrowUp' && e.code !== 'ArrowDown') return
     const rows = [...serverList.querySelectorAll('.sl-entry')]
@@ -961,7 +982,7 @@ async function main() {
     const ws = new WebSocket(`${protocol}//${location.host}/ws`)
     socket = ws
     ws.addEventListener('open', () => {
-      if (activeServer && socket === ws) ws.send(JSON.stringify({ type: 'join', server: activeServer, name: local.name }))
+      if (activeServer && socket === ws) sendAccountMessage(ws, { type: 'join', server: activeServer, name: local.name })
     })
     ws.addEventListener('message', ({ data }) => {
       if (socket !== ws) return
@@ -969,6 +990,7 @@ async function main() {
       if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
       if (message.type === 'error') joinError.textContent = message.message
       if (message.type === 'joined') {
+        joinedAccount = message.accountId ?? null
         activeServer = message.server
         lastNetworkSnapshot = performance.now()
         receivedMapSnapshot = false
@@ -1008,7 +1030,7 @@ async function main() {
   })
   statsButton.addEventListener('click', () => {
     if (lobbyStatsEl.classList.contains('show')) return lobbyStatsEl.classList.remove('show')
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'list', name: playerName.value.trim() }))
+    if (socket?.readyState === WebSocket.OPEN) sendAccountMessage(socket, { type: 'list', name: playerName.value.trim(), personal: true })
   })
 
   // Raw (unaccelerated) mouse input gives steadier mouse look; fall back to a
