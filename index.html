@@ -15,7 +15,7 @@
   <div id="hud"></div>
   <div id="connectionStatus" role="status" hidden></div>
   <div id="menu">
-    <div class="sl-header"><div id="slTitle" class="sl-title"></div></div>
+    <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
     <div id="serverList" class="sl-list" tabindex="-1"></div>
     <div id="slScroll" class="sl-sb"><div class="sl-sb-thumb"></div></div>
     <div id="joinError" class="sl-error"></div>
@@ -30,6 +30,22 @@
         <button id="refreshServers" type="button" class="mc-btn sl-w74">Refresh</button>
         <button id="googleAccount" type="button" class="mc-btn sl-w100x">Sign in with Google</button>
       </div>
+    </div>
+  </div>
+  <div id="signOutConfirm" class="mc-screen sl-dialog">
+    <div class="mc-title" id="signOutTitle"></div>
+    <div class="mc-buttons mc-buttons-row">
+      <button id="signOutYes" type="button" class="mc-btn sl-w100">Sign out</button>
+      <button id="signOutNo" type="button" class="mc-btn sl-w100">Cancel</button>
+    </div>
+  </div>
+  <div id="renameScreen" class="mc-screen sl-dialog">
+    <div class="mc-title" id="renameTitle"></div>
+    <input id="renameInput" class="sl-rename" maxlength="16" spellcheck="false" autocomplete="off">
+    <div id="renameError" class="sl-rename-err"></div>
+    <div class="mc-buttons mc-buttons-row">
+      <button id="renameDone" type="button" class="mc-btn sl-w100">Done</button>
+      <button id="renameCancel" type="button" class="mc-btn sl-w100">Cancel</button>
     </div>
   </div>
   <div id="pauseBlur"></div>

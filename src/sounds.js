@@ -49,7 +49,6 @@ const SOUND_FILES = {
   bow_hit: ['bow_hit_1', 'bow_hit_2', 'bow_hit_3', 'bow_hit_4'],
   pearl_throw: ['bow'],
   player_hurt: ['player_hurt_1', 'player_hurt_2', 'player_hurt_3'],
-  player_attack: ['attack_1', 'attack_2', 'attack_3', 'attack_4', 'attack_5', 'attack_6'],
   teleport: ['ender_teleport_1', 'ender_teleport_2'],
   pressure_plate: ['pressure_plate'],
   ui_click: ['ui_click']

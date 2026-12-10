@@ -41,6 +41,26 @@ fn valid_name(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+const NAME_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+async fn name_online(server: &Server, name: &str, except: Option<&str>) -> bool {
+    for map in &server.maps {
+        let g = map.game.lock().await;
+        if g.players.values().any(|p| p.name.eq_ignore_ascii_case(name) && !except.is_some_and(|e| e.eq_ignore_ascii_case(&p.name))) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn send_error(tx: &mpsc::Sender<Arc<str>>, message: &str) {
+    let _ = tx.send(json!({"type":"error","message":message}).to_string().into()).await;
+}
+
 struct MapEntry {
     id: String,
     name: String,
@@ -138,7 +158,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let mut account = None;
     let mut saved = SavedStats::default();
-    if matches!(mtype, "join" | "list") && m.get("idToken").is_some() {
+    if matches!(mtype, "join" | "list" | "profile" | "rename") && m.get("idToken").is_some() {
         let result = async {
             account = server.accounts.identity(&m["idToken"]).await?;
             if let Some(uid) = &account { saved = server.accounts.load(uid).await?; }
@@ -156,16 +176,77 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         return;
     }
 
+    if mtype == "profile" || mtype == "rename" {
+        let Some(uid) = &account else { return send_error(tx, "Sign in with Google first.").await; };
+        let (mut current, mut at) = match server.accounts.profile(uid).await {
+            Ok(v) => v,
+            Err(e) => return send_error(tx, e).await,
+        };
+        if mtype == "rename" {
+            let name = m["name"].as_str().unwrap_or("").trim().to_string();
+            let now = now_ms();
+            if !valid_name(&name) {
+                return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
+            }
+            if current.is_some() && now < at + NAME_COOLDOWN_MS {
+                return send_error(tx, "You can only change your name once every day.").await;
+            }
+            if name_online(server, &name, current.as_deref()).await {
+                return send_error(tx, "That name is being used by another player.").await;
+            }
+            match server.accounts.name_owner(&name).await {
+                Ok(Some(owner)) if &owner != uid => return send_error(tx, "That name is already taken.").await,
+                Err(e) => return send_error(tx, e).await,
+                _ => {}
+            }
+            if let Err(e) = server.accounts.claim_name(uid, current.as_deref(), &name, now).await {
+                return send_error(tx, e).await;
+            }
+            current = Some(name);
+            at = now;
+        }
+        let next = if current.is_some() { at + NAME_COOLDOWN_MS } else { 0 };
+        let _ = tx.send(json!({"type":"profile","name":current,"nextChange":next,"now":now_ms()}).to_string().into()).await;
+        return;
+    }
+
     if mtype == "all_stats" {
         let _ = tx.send(json!({ "type": "all_stats", "players": server.all_stats().await }).to_string().into()).await;
         return;
     }
 
     if mtype == "join" {
-        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if !valid_name(&name) {
-            let _ = tx.send(json!({ "type": "error", "message": "Name must start with a letter and use only letters, numbers, or _." }).to_string().into()).await;
-            return;
+        let mut name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(uid) = &account {
+            match server.accounts.profile(uid).await {
+                Ok((Some(stored), _)) => name = stored,
+                Ok((None, _)) => {
+                    if !valid_name(&name) {
+                        return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
+                    }
+                    if name_online(server, &name, None).await {
+                        return send_error(tx, "That name is being used by another player.").await;
+                    }
+                    match server.accounts.name_owner(&name).await {
+                        Ok(Some(owner)) if &owner != uid => return send_error(tx, "That name is already taken.").await,
+                        Err(e) => return send_error(tx, e).await,
+                        _ => {}
+                    }
+                    if let Err(e) = server.accounts.claim_name(uid, None, &name, now_ms()).await {
+                        return send_error(tx, e).await;
+                    }
+                }
+                Err(e) => return send_error(tx, e).await,
+            }
+        } else {
+            if !valid_name(&name) {
+                return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
+            }
+            match server.accounts.name_owner(&name).await {
+                Ok(Some(_)) => return send_error(tx, "That name belongs to a Google account. Use another name.").await,
+                Err(e) => return send_error(tx, e).await,
+                _ => {}
+            }
         }
         let server_id = m.get("server").and_then(|v| v.as_str()).unwrap_or("");
         let map_index = match server.maps.iter().position(|mp| mp.id == server_id) {
@@ -215,7 +296,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             }
             id
         };
-        let _ = tx.send(json!({ "type": "joined", "server": server.maps[map_index].id, "playerId": player_id, "accountId": account, "stats": saved }).to_string().into()).await;
+        let _ = tx.send(json!({ "type": "joined", "server": server.maps[map_index].id, "playerId": player_id, "name": name, "accountId": account, "stats": saved }).to_string().into()).await;
         server.clients.lock().await.insert(conn_id, ClientSession { map_index, player_id });
         return;
     }

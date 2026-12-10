@@ -287,10 +287,58 @@ impl Accounts {
         serde_json::from_value(values).map_err(|_| "Invalid saved stats.")
     }
 
+    pub async fn profile(&self, uid: &str) -> Result<(Option<String>, i64)> {
+        let doc = self
+            .document(&format!("{DOCUMENTS}/kbffaPlayers/{uid}"))
+            .await?;
+        let fields = doc.as_ref().map(|d| &d["fields"]);
+        let at = fields
+            .and_then(|f| f["nameChangedAt"]["integerValue"].as_str())
+            .and_then(|s| s.parse::<i64>().ok());
+        let name = at
+            .and(fields.and_then(|f| f["name"]["stringValue"].as_str()))
+            .map(str::to_owned);
+        Ok((name, at.unwrap_or(0)))
+    }
+
+    pub async fn name_owner(&self, name: &str) -> Result<Option<String>> {
+        Ok(self
+            .document(&format!("{DOCUMENTS}/kbffaNames/{}", name.to_lowercase()))
+            .await?
+            .and_then(|d| d["fields"]["uid"]["stringValue"].as_str().map(str::to_owned)))
+    }
+
+    pub async fn claim_name(&self, uid: &str, old: Option<&str>, name: &str, now: i64) -> Result<()> {
+        let failed = "Could not save your name. Try again.";
+        let key = name.to_lowercase();
+        let mut writes = Vec::new();
+        if old.map(str::to_lowercase).as_deref() != Some(key.as_str()) {
+            writes.push(json!({"update":{"name":format!("{DOCUMENTS}/kbffaNames/{key}"),"fields":{"uid":{"stringValue":uid}}},"currentDocument":{"exists":false}}));
+            if let Some(old) = old {
+                writes.push(json!({"delete":format!("{DOCUMENTS}/kbffaNames/{}", old.to_lowercase())}));
+            }
+        }
+        writes.push(json!({"update":{"name":format!("{DOCUMENTS}/kbffaPlayers/{uid}"),"fields":{"name":{"stringValue":name},"nameChangedAt":{"integerValue":now.to_string()}}},"updateMask":{"fieldPaths":["name","nameChangedAt"]}}));
+        let r = self
+            .client
+            .post(format!("{API}/{DOCUMENTS}:commit"))
+            .bearer_auth(self.bearer().await?)
+            .json(&json!({"writes":writes}))
+            .send()
+            .await
+            .map_err(|_| failed)?;
+        if r.status().is_success() {
+            Ok(())
+        } else if r.status().is_client_error() {
+            Err("That name is already taken.")
+        } else {
+            Err(failed)
+        }
+    }
     pub fn record(
         self: &Arc<Self>,
         uid: String,
-        name: String,
+        _name: String,
         initial: SavedStats,
     ) -> watch::Sender<SavedStats> {
         let (tx, mut rx) = watch::channel(initial.clone());
@@ -314,8 +362,8 @@ impl Accounts {
                 ].into_iter().map(|(field, delta)| json!({"fieldPath":field,"increment":{"integerValue":delta.to_string()}}))
                     .chain(std::iter::once(json!({"fieldPath":"maxKillStreak","maximum":{"integerValue":next.max_kill_streak.to_string()}}))).collect();
                 let batch = json!({"writes":[
-                    {"update":{"name":path,"fields":{"name":{"stringValue":name},"deathStreak":{"integerValue":next.death_streak.to_string()}}},
-                     "updateMask":{"fieldPaths":["name","deathStreak"]},"updateTransforms":transforms},
+                    {"update":{"name":path,"fields":{"deathStreak":{"integerValue":next.death_streak.to_string()}}},
+                     "updateMask":{"fieldPaths":["deathStreak"]},"updateTransforms":transforms},
                     {"update":{"name":checkpoint,"fields":{"sequence":{"integerValue":sequence.to_string()}}},
                      "currentDocument":version.as_ref().map_or(json!({"exists":false}), |v: &String|json!({"updateTime":v}))}
                 ]});

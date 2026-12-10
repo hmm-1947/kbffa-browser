@@ -532,6 +532,8 @@ async function main() {
   const keys = {}
   let lastW = 0
   let sprintToggled = false
+  let sprintKeyHeld = false
+  let sprintCombo = false
   let wheelAcc = 0
   // One-shot: tell the server the player toggled sprint OFF. The server keeps
   // its own sprint state and otherwise only clears it on releasing forward,
@@ -625,11 +627,88 @@ async function main() {
     }
   }
   try { playerName.value = localStorage.getItem('kbffa_name') || '' } catch {}
-  const accountToken = setupAccount((el, text) => mcSet(el, text, '#e0e0e0'), message => { joinError.textContent = message }, name => {
-    if (!playerName.value) {
-      playerName.value = name.replace(/[^A-Za-z0-9_]/g, '').replace(/^[^A-Za-z]+/, '').slice(0, 16)
+  const slProfile = document.getElementById('slProfile')
+  const profilePic = document.getElementById('profilePic')
+  const profileName = document.getElementById('profileName')
+  const changeName = document.getElementById('changeName')
+  const signOutConfirm = document.getElementById('signOutConfirm')
+  const renameScreen = document.getElementById('renameScreen')
+  const renameInput = document.getElementById('renameInput')
+  const renameError = document.getElementById('renameError')
+  mcSet(document.getElementById('signOutTitle'), 'Are you sure you want to sign out?')
+  mcSet(document.getElementById('signOutYes'), 'Sign out', '#e0e0e0')
+  mcSet(document.getElementById('signOutNo'), 'Cancel', '#e0e0e0')
+  mcSet(document.getElementById('renameTitle'), 'Change Name')
+  mcSet(document.getElementById('renameDone'), 'Done', '#e0e0e0')
+  mcSet(document.getElementById('renameCancel'), 'Cancel', '#e0e0e0')
+  mcSet(changeName, 'Change Name', '#e0e0e0')
+  let signedIn = false
+  let profile = null
+  let nameTimer = 0
+  const showRenameError = (text) => renameError.replaceChildren(...(text ? [mcText(text, '#ff5555')] : []))
+  const updateChangeName = () => {
+    clearTimeout(nameTimer)
+    const wait = profile ? profile.nextChange - Date.now() : 0
+    changeName.disabled = !profile || wait > 0
+    if (wait > 0) {
+      const h = Math.floor(wait / 3600000), mn = Math.ceil((wait % 3600000) / 60000)
+      changeName.title = `You can change your name again in ${h}h ${mn}m`
+      nameTimer = setTimeout(updateChangeName, Math.min(wait + 50, 60000))
+    } else changeName.title = ''
+  }
+  const applyProfile = (p) => {
+    profile = { name: p.name, nextChange: p.nextChange ? Date.now() + (p.nextChange - (p.now ?? Date.now())) : 0 }
+    if (p.name) {
+      playerName.value = p.name
+      playerName.readOnly = true
+      mcSet(profileName, p.name, '#ffffff')
+    } else {
+      playerName.readOnly = false
+      mcSet(profileName, 'Choose a name', '#a0a0a0')
+    }
+    renderName()
+    updateChangeName()
+  }
+  const requestProfile = () => { if (signedIn && socket?.readyState === WebSocket.OPEN) sendAccountMessage(socket, { type: 'profile' }) }
+  const accountToken = setupAccount((el, text) => mcSet(el, text, '#e0e0e0'), message => { joinError.textContent = message }, user => {
+    signedIn = Boolean(user)
+    slProfile.hidden = !user
+    if (user) {
+      profilePic.src = user.photoURL || ''
+      profilePic.style.visibility = user.photoURL ? '' : 'hidden'
+      requestProfile()
+    } else {
+      profile = null
+      playerName.readOnly = false
       renderName()
     }
+  }, () => new Promise(resolve => {
+    signOutConfirm.classList.add('show')
+    const done = (v) => () => { signOutConfirm.classList.remove('show'); resolve(v) }
+    document.getElementById('signOutYes').onclick = done(true)
+    document.getElementById('signOutNo').onclick = done(false)
+  }))
+  const closeRename = () => { renameScreen.classList.remove('show'); showRenameError('') }
+  changeName.addEventListener('click', () => {
+    if (changeName.disabled) return
+    renameInput.value = profile?.name || playerName.value
+    showRenameError('')
+    renameScreen.classList.add('show')
+    renameInput.focus()
+    renameInput.select()
+  })
+  const submitRename = () => {
+    const n = renameInput.value.trim()
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(n)) return showRenameError('Letters, numbers or _ only')
+    if (profile?.name === n) return closeRename()
+    sendAccountMessage(socket, { type: 'rename', name: n })
+  }
+  document.getElementById('renameDone').addEventListener('click', submitRename)
+  document.getElementById('renameCancel').addEventListener('click', closeRename)
+  renameInput.addEventListener('keydown', (e) => {
+    e.stopPropagation()
+    if (e.key === 'Enter') submitRename()
+    if (e.key === 'Escape') closeRename()
   })
   const sendAccountMessage = async (ws, message) => {
     try {
@@ -983,18 +1062,28 @@ async function main() {
     socket = ws
     ws.addEventListener('open', () => {
       if (activeServer && socket === ws) sendAccountMessage(ws, { type: 'join', server: activeServer, name: local.name })
+      else requestProfile()
+
     })
     ws.addEventListener('message', ({ data }) => {
       if (socket !== ws) return
       const message = JSON.parse(data)
       if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
-      if (message.type === 'error') joinError.textContent = message.message
+      if (message.type === 'error') {
+        if (renameScreen.classList.contains('show')) showRenameError(message.message)
+        else joinError.textContent = message.message
+      }
+      if (message.type === 'profile') {
+        applyProfile(message)
+        closeRename()
+      }
+
       if (message.type === 'joined') {
         joinedAccount = message.accountId ?? null
         activeServer = message.server
         lastNetworkSnapshot = performance.now()
         receivedMapSnapshot = false
-        game.players.delete(local.id); local.id = message.playerId; local.name = playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
+        game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
         sendLoadout()
       }
@@ -1733,6 +1822,15 @@ async function main() {
   btnControlsDone.addEventListener('click', () => showPauseLayer(pause))
 
   addEventListener('keydown', (e) => {
+    if (e.code === 'F5' || ((e.ctrlKey || e.metaKey) && (e.code === 'KeyW' || e.code === 'KeyR'))) e.preventDefault()
+  }, true)
+  addEventListener('beforeunload', (e) => {
+    if (!started) return
+    e.preventDefault()
+    e.returnValue = ''
+  })
+  addEventListener('keydown', (e) => {
+    if (sprintKeyHeld && e.code !== settings.keys.sprint) sprintCombo = true
     if (rebindAction) {
       e.preventDefault()
       if (e.code !== 'Escape') settings.keys[rebindAction] = e.code
@@ -1800,12 +1898,8 @@ async function main() {
     }
     if (e.code === settings.keys.sprint) {
       if (settings.toggleSprint) {
-        sprintToggled = !sprintToggled
-        if (sprintToggled) local.act.sprintTap = true
-        else {
-          local.wantSprint = false
-          sprintStopPending = true
-        }
+        sprintKeyHeld = true
+        sprintCombo = false
       } else {
         local.act.sprintTap = true
       }
@@ -1818,8 +1912,20 @@ async function main() {
   addEventListener('keyup', (e) => {
     keys[e.code] = false
     if (e.code === 'Tab') tabList.setVisible(false)
+    if (e.code === settings.keys.sprint && sprintKeyHeld) {
+      sprintKeyHeld = false
+      if (!sprintCombo && settings.toggleSprint && document.hasFocus()) {
+        sprintToggled = !sprintToggled
+        if (sprintToggled) local.act.sprintTap = true
+        else {
+          local.wantSprint = false
+          sprintStopPending = true
+        }
+      }
+    }
   })
   addEventListener('blur', () => {
+    sprintKeyHeld = false
     tabList.setVisible(false)
     for (const k in keys) keys[k] = false
   })
@@ -1833,7 +1939,7 @@ async function main() {
       stopRelockPoll()
       canvas.classList.remove('resuming')
       started = true
-      try { navigator.keyboard?.lock?.(["Escape"])?.catch?.(() => {}) } catch {}
+      try { navigator.keyboard?.lock?.(["Escape", "KeyW", "KeyR", "F5"])?.catch?.(() => {}) } catch {}
       billboard.start()
       hidePauseLayers()
       paused = false
@@ -1979,7 +2085,6 @@ async function main() {
           hurtCam.yaw = Number.isFinite(ev.angle) ? ev.angle - (local.yaw * 180) / Math.PI : 0
           playSound('player_hurt', { volume: 0.7 })
         }
-        if (ev.type === 'melee_hit') playSound('player_attack', { volume: 0.6 })
         if (ev.type === 'jump' || ev.type === 'step') {
           const block = BLOCK_DEFS[ev.block]
           if (block) {
@@ -2001,6 +2106,7 @@ async function main() {
         if (ev.type === 'launch') playSound('pressure_plate', { volume: 0.3, pitch: 0.75 })
       }
       if (ev.type === 'hurt' && ev.id !== local.id) {
+        playSound('player_hurt', { volume: 0.7 })
         const hm = models.get(ev.id)
         if (hm) hm.amp = 1.5
       }

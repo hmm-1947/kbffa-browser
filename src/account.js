@@ -5,7 +5,7 @@ let authApi
 let pending = false
 const button = document.getElementById('googleAccount')
 
-export function setupAccount(label, error, suggestName) {
+export function setupAccount(label, error, onUser, confirmSignOut) {
   let restored = false
   let previousLogin = false
   try { previousLogin = localStorage.getItem('kbffa_google') === '1' } catch {}
@@ -17,7 +17,7 @@ export function setupAccount(label, error, suggestName) {
       try { localStorage.setItem('kbffa_google', user ? '1' : '0') } catch {}
       previousLogin = Boolean(user)
     }
-    if (user) suggestName(user.displayName || '')
+    onUser(user || null)
   }
   const ready = (async () => {
     const [app, auth, config] = await Promise.all([
@@ -37,6 +37,7 @@ export function setupAccount(label, error, suggestName) {
   show()
   button.addEventListener('click', async () => {
     if (pending) return
+    if (account?.currentUser && !(await confirmSignOut())) return
     pending = true
     button.disabled = true
     try {
