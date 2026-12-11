@@ -33,15 +33,26 @@ pub fn player_box(pos: &Vec3, pad: f64) -> Aabb {
 pub fn overlaps_solid(world: &World, b: &Aabb) -> bool {
     let x0 = b.min_x.floor() as i32;
     let x1 = b.max_x.ceil() as i32 - 1;
-    let y0 = b.min_y.floor() as i32;
+    let y0 = b.min_y.floor() as i32 - !world.shapes.is_empty() as i32;
     let y1 = b.max_y.ceil() as i32 - 1;
     let z0 = b.min_z.floor() as i32;
     let z1 = b.max_z.ceil() as i32 - 1;
+    let mut tmp = Vec::new();
     for x in x0..=x1 {
         for y in y0..=y1 {
             for z in z0..=z1 {
-                if world.is_solid(x, y, z) {
-                    return true;
+                if world.shapes.is_empty() {
+                    if world.is_solid(x, y, z) {
+                        return true;
+                    }
+                    continue;
+                }
+                tmp.clear();
+                world.boxes_at(x, y, z, &mut tmp);
+                for c in &tmp {
+                    if b.max_x > c[0] && b.min_x < c[3] && b.max_y > c[1] && b.min_y < c[4] && b.max_z > c[2] && b.min_z < c[5] {
+                        return true;
+                    }
                 }
             }
         }
@@ -107,84 +118,98 @@ pub fn move_entity(
     let oy = dy;
     let oz = dz;
 
-    let x0 = (box_.min_x + dx.min(0.0)).floor() as i32;
-    let x1 = (box_.max_x + dx.max(0.0)).ceil() as i32 - 1;
-    let y0 = (box_.min_y + dy.min(0.0)).floor() as i32;
-    let y1 = (box_.max_y + dy.max(0.0)).ceil() as i32 - 1;
-    let z0 = (box_.min_z + dz.min(0.0)).floor() as i32;
-    let z1 = (box_.max_z + dz.max(0.0)).ceil() as i32 - 1;
+    let boxes = collect_boxes(world, &box_, dx, dy, dz);
+    let start = box_;
+    let (dx1, dy1, dz1) = sweep(&boxes, &mut box_, dx, dy, dz);
+    let mut res = MoveResult {
+        on_ground: oy != dy1 && oy < 0.0,
+        h_collide: ox != dx1 || oz != dz1,
+        stopped_x: ox != dx1,
+        stopped_y: oy != dy1,
+        stopped_z: oz != dz1,
+    };
 
-    let mut cells = Vec::new();
-    for x in x0..=x1 {
-        for y in y0..=y1 {
-            for z in z0..=z1 {
-                if world.is_solid(x, y, z) {
-                    cells.push((x, y, z));
-                }
-            }
+    if !world.shapes.is_empty() && res.h_collide && (on_ground_prev || res.on_ground) && (ox != 0.0 || oz != 0.0) {
+        let mut b2 = start;
+        let sb = collect_boxes(world, &start, ox, STEP_HEIGHT, oz);
+        let (_, up, _) = sweep(&sb, &mut b2, 0.0, STEP_HEIGHT, 0.0);
+        let (dx2, _, dz2) = sweep(&sb, &mut b2, ox, 0.0, oz);
+        let (_, down, _) = sweep(&sb, &mut b2, 0.0, -up, 0.0);
+        let _ = down;
+        if dx2 * dx2 + dz2 * dz2 > dx1 * dx1 + dz1 * dz1 + 1e-9 && b2.min_y >= start.min_y - 1e-9 {
+            box_ = b2;
+            res = MoveResult {
+                on_ground: oy <= 0.0,
+                h_collide: ox != dx2 || oz != dz2,
+                stopped_x: ox != dx2,
+                stopped_y: oy < 0.0,
+                stopped_z: oz != dz2,
+            };
         }
     }
-
-    // Y axis first (matches vanilla / original JS ordering).
-    for &(cx, cy, cz) in &cells {
-        let cx = cx as f64;
-        let cy = cy as f64;
-        let cz = cz as f64;
-        if box_.max_x <= cx || box_.min_x >= cx + 1.0 || box_.max_z <= cz || box_.min_z >= cz + 1.0 {
-            continue;
-        }
-        if dy > 0.0 && box_.max_y <= cy {
-            dy = dy.min(cy - box_.max_y);
-        } else if dy < 0.0 && box_.min_y >= cy + 1.0 {
-            dy = dy.max(cy + 1.0 - box_.min_y);
-        }
-    }
-    box_.min_y += dy;
-    box_.max_y += dy;
-
-    // X axis, re-checked against the box's post-Y-move vertical extent.
-    for &(cx, cy, cz) in &cells {
-        let cx = cx as f64;
-        let cy = cy as f64;
-        let cz = cz as f64;
-        if box_.max_y <= cy || box_.min_y >= cy + 1.0 || box_.max_z <= cz || box_.min_z >= cz + 1.0 {
-            continue;
-        }
-        if dx > 0.0 && box_.max_x <= cx {
-            dx = dx.min(cx - box_.max_x);
-        } else if dx < 0.0 && box_.min_x >= cx + 1.0 {
-            dx = dx.max(cx + 1.0 - box_.min_x);
-        }
-    }
-    box_.min_x += dx;
-    box_.max_x += dx;
-
-    // Z axis, re-checked against the box's post-X-move horizontal extent too.
-    for &(cx, cy, cz) in &cells {
-        let cx = cx as f64;
-        let cy = cy as f64;
-        let cz = cz as f64;
-        if box_.max_y <= cy || box_.min_y >= cy + 1.0 || box_.max_x <= cx || box_.min_x >= cx + 1.0 {
-            continue;
-        }
-        if dz > 0.0 && box_.max_z <= cz {
-            dz = dz.min(cz - box_.max_z);
-        } else if dz < 0.0 && box_.min_z >= cz + 1.0 {
-            dz = dz.max(cz + 1.0 - box_.min_z);
-        }
-    }
-    box_.min_z += dz;
-    box_.max_z += dz;
 
     pos.x = (box_.min_x + box_.max_x) / 2.0;
     pos.y = box_.min_y;
     pos.z = (box_.min_z + box_.max_z) / 2.0;
+    res
+}
 
-    MoveResult {
-        on_ground: oy != dy && oy < 0.0,
-        h_collide: ox != dx || oz != dz,
-        stopped_x: ox != dx,
-        stopped_y: oy != dy,
-        stopped_z: oz != dz,
+pub const STEP_HEIGHT: f64 = 0.6;
+
+fn collect_boxes(world: &World, b: &Aabb, dx: f64, dy: f64, dz: f64) -> Vec<[f64; 6]> {
+    let x0 = (b.min_x + dx.min(0.0)).floor() as i32;
+    let x1 = (b.max_x + dx.max(0.0)).ceil() as i32 - 1;
+    let y0 = (b.min_y + dy.min(0.0)).floor() as i32 - !world.shapes.is_empty() as i32;
+    let y1 = (b.max_y + dy.max(0.0)).ceil() as i32 - 1;
+    let z0 = (b.min_z + dz.min(0.0)).floor() as i32;
+    let z1 = (b.max_z + dz.max(0.0)).ceil() as i32 - 1;
+    let mut out = Vec::new();
+    for x in x0..=x1 {
+        for y in y0..=y1 {
+            for z in z0..=z1 {
+                world.boxes_at(x, y, z, &mut out);
+            }
+        }
     }
+    out
+}
+
+fn sweep(boxes: &[[f64; 6]], b: &mut Aabb, mut dx: f64, mut dy: f64, mut dz: f64) -> (f64, f64, f64) {
+    for c in boxes {
+        if b.max_x <= c[0] || b.min_x >= c[3] || b.max_z <= c[2] || b.min_z >= c[5] {
+            continue;
+        }
+        if dy > 0.0 && b.max_y <= c[1] {
+            dy = dy.min(c[1] - b.max_y);
+        } else if dy < 0.0 && b.min_y >= c[4] {
+            dy = dy.max(c[4] - b.min_y);
+        }
+    }
+    b.min_y += dy;
+    b.max_y += dy;
+    for c in boxes {
+        if b.max_y <= c[1] || b.min_y >= c[4] || b.max_z <= c[2] || b.min_z >= c[5] {
+            continue;
+        }
+        if dx > 0.0 && b.max_x <= c[0] {
+            dx = dx.min(c[0] - b.max_x);
+        } else if dx < 0.0 && b.min_x >= c[3] {
+            dx = dx.max(c[3] - b.min_x);
+        }
+    }
+    b.min_x += dx;
+    b.max_x += dx;
+    for c in boxes {
+        if b.max_y <= c[1] || b.min_y >= c[4] || b.max_x <= c[0] || b.min_x >= c[3] {
+            continue;
+        }
+        if dz > 0.0 && b.max_z <= c[2] {
+            dz = dz.min(c[2] - b.max_z);
+        } else if dz < 0.0 && b.min_z >= c[5] {
+            dz = dz.max(c[5] - b.min_z);
+        }
+    }
+    b.min_z += dz;
+    b.max_z += dz;
+    (dx, dy, dz)
 }

@@ -2,3 +2,7 @@ node_modules/
 dist
 server-rs/target/
 -
+.pkimport/
+.pkimport/
+ 
+data/parkour-progress.json

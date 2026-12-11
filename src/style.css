@@ -22,7 +22,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-f
 .status-icon {
   position: absolute; width: calc(9px * var(--s)); height: calc(9px * var(--s)); image-rendering: pixelated;
   background-image: url(/textures/gui/icons.png); background-size: calc(256px * var(--s)) calc(256px * var(--s));
-  filter: drop-shadow(0 calc(1px * var(--s)) 0 rgba(0,0,0,.45));
 }
 /* Pixel regions from 16text/assets/minecraft/textures/gui/icons.png. */
 .heart-container { background-position: calc(-16px * var(--s)) 0; }

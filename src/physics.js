@@ -7,18 +7,9 @@ export function playerBox(p, pad = 0) {
 }
 
 export function overlapsSolid(world, b) {
-  const x0 = Math.floor(b.minX)
-  const x1 = Math.ceil(b.maxX) - 1
-  const y0 = Math.floor(b.minY)
-  const y1 = Math.ceil(b.maxY) - 1
-  const z0 = Math.floor(b.minZ)
-  const z1 = Math.ceil(b.maxZ) - 1
-  for (let x = x0; x <= x1; x++) {
-    for (let y = y0; y <= y1; y++) {
-      for (let z = z0; z <= z1; z++) {
-        if (world.isSolid(x, y, z)) return true
-      }
-    }
+  const boxes = world.collectBoxes(Math.floor(b.minX), Math.ceil(b.maxX) - 1, Math.floor(b.minY), Math.ceil(b.maxY) - 1, Math.floor(b.minZ), Math.ceil(b.maxZ) - 1)
+  for (const c of boxes) {
+    if (b.maxX > c[0] && b.minX < c[3] && b.maxY > c[1] && b.minY < c[4] && b.maxZ > c[2] && b.minZ < c[5]) return true
   }
   return false
 }
@@ -33,6 +24,44 @@ const off = (b, x, y, z) => ({
 })
 
 const reduce = (v, s) => (v > -s && v < s ? 0 : v > 0 ? v - s : v + s)
+
+export const STEP_HEIGHT = 0.6
+
+function collect(world, b, dx, dy, dz) {
+  return world.collectBoxes(
+    Math.floor(b.minX + Math.min(dx, 0)),
+    Math.ceil(b.maxX + Math.max(dx, 0)) - 1,
+    Math.floor(b.minY + Math.min(dy, 0)),
+    Math.ceil(b.maxY + Math.max(dy, 0)) - 1,
+    Math.floor(b.minZ + Math.min(dz, 0)),
+    Math.ceil(b.maxZ + Math.max(dz, 0)) - 1
+  )
+}
+
+function sweep(boxes, b, dx, dy, dz) {
+  for (const c of boxes) {
+    if (b.maxX <= c[0] || b.minX >= c[3] || b.maxZ <= c[2] || b.minZ >= c[5]) continue
+    if (dy > 0 && b.maxY <= c[1]) dy = Math.min(dy, c[1] - b.maxY)
+    else if (dy < 0 && b.minY >= c[4]) dy = Math.max(dy, c[4] - b.minY)
+  }
+  b.minY += dy
+  b.maxY += dy
+  for (const c of boxes) {
+    if (b.maxY <= c[1] || b.minY >= c[4] || b.maxZ <= c[2] || b.minZ >= c[5]) continue
+    if (dx > 0 && b.maxX <= c[0]) dx = Math.min(dx, c[0] - b.maxX)
+    else if (dx < 0 && b.minX >= c[3]) dx = Math.max(dx, c[3] - b.minX)
+  }
+  b.minX += dx
+  b.maxX += dx
+  for (const c of boxes) {
+    if (b.maxY <= c[1] || b.minY >= c[4] || b.maxX <= c[0] || b.minX >= c[3]) continue
+    if (dz > 0 && b.maxZ <= c[2]) dz = Math.min(dz, c[2] - b.maxZ)
+    else if (dz < 0 && b.minZ >= c[5]) dz = Math.max(dz, c[5] - b.minZ)
+  }
+  b.minZ += dz
+  b.maxZ += dz
+  return [dx, dy, dz]
+}
 
 export function moveEntity(world, e, dx, dy, dz) {
   const p = e.pos
@@ -49,47 +78,35 @@ export function moveEntity(world, e, dx, dy, dz) {
   const ox = dx
   const oy = dy
   const oz = dz
-  const x0 = Math.floor(box.minX + Math.min(dx, 0))
-  const x1 = Math.ceil(box.maxX + Math.max(dx, 0)) - 1
-  const y0 = Math.floor(box.minY + Math.min(dy, 0))
-  const y1 = Math.ceil(box.maxY + Math.max(dy, 0)) - 1
-  const z0 = Math.floor(box.minZ + Math.min(dz, 0))
-  const z1 = Math.ceil(box.maxZ + Math.max(dz, 0)) - 1
-  const cells = []
-  for (let x = x0; x <= x1; x++) {
-    for (let y = y0; y <= y1; y++) {
-      for (let z = z0; z <= z1; z++) {
-        if (world.isSolid(x, y, z)) cells.push([x, y, z])
-      }
+  const wasGround = e.onGround
+  const start = { ...box }
+  const [dx1, dy1, dz1] = sweep(collect(world, box, dx, dy, dz), box, dx, dy, dz)
+  let rx = dx1
+  let ry = dy1
+  let rz = dz1
+  let ground = oy !== dy1 && oy < 0
+  let hit = ox !== dx1 || oz !== dz1
+  if (world.shapes && hit && (wasGround || ground) && (ox !== 0 || oz !== 0)) {
+    const b2 = { ...start }
+    const sb = collect(world, start, ox, STEP_HEIGHT, oz)
+    const up = sweep(sb, b2, 0, STEP_HEIGHT, 0)[1]
+    const [dx2, , dz2] = sweep(sb, b2, ox, 0, oz)
+    sweep(sb, b2, 0, -up, 0)
+    if (dx2 * dx2 + dz2 * dz2 > dx1 * dx1 + dz1 * dz1 + 1e-9 && b2.minY >= start.minY - 1e-9) {
+      Object.assign(box, b2)
+      rx = dx2
+      rz = dz2
+      ry = oy < 0 ? 0 : oy
+      ground = oy <= 0
+      hit = ox !== dx2 || oz !== dz2
     }
   }
-  for (const [cx, cy, cz] of cells) {
-    if (box.maxX <= cx || box.minX >= cx + 1 || box.maxZ <= cz || box.minZ >= cz + 1) continue
-    if (dy > 0 && box.maxY <= cy) dy = Math.min(dy, cy - box.maxY)
-    else if (dy < 0 && box.minY >= cy + 1) dy = Math.max(dy, cy + 1 - box.minY)
-  }
-  box.minY += dy
-  box.maxY += dy
-  for (const [cx, cy, cz] of cells) {
-    if (box.maxY <= cy || box.minY >= cy + 1 || box.maxZ <= cz || box.minZ >= cz + 1) continue
-    if (dx > 0 && box.maxX <= cx) dx = Math.min(dx, cx - box.maxX)
-    else if (dx < 0 && box.minX >= cx + 1) dx = Math.max(dx, cx + 1 - box.minX)
-  }
-  box.minX += dx
-  box.maxX += dx
-  for (const [cx, cy, cz] of cells) {
-    if (box.maxY <= cy || box.minY >= cy + 1 || box.maxX <= cx || box.minX >= cx + 1) continue
-    if (dz > 0 && box.maxZ <= cz) dz = Math.min(dz, cz - box.maxZ)
-    else if (dz < 0 && box.minZ >= cz + 1) dz = Math.max(dz, cz + 1 - box.minZ)
-  }
-  box.minZ += dz
-  box.maxZ += dz
   p.x = (box.minX + box.maxX) / 2
   p.y = box.minY
   p.z = (box.minZ + box.maxZ) / 2
-  e.onGround = oy !== dy && oy < 0
-  e.hCollide = ox !== dx || oz !== dz
-  if (ox !== dx) e.vel.x = 0
-  if (oy !== dy) e.vel.y = 0
-  if (oz !== dz) e.vel.z = 0
+  e.onGround = ground
+  e.hCollide = hit
+  if (ox !== rx) e.vel.x = 0
+  if (oy !== ry) e.vel.y = 0
+  if (oz !== rz) e.vel.z = 0
 }

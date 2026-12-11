@@ -1,17 +1,19 @@
 import * as THREE from 'three'
 import { CONFIG as C, BLOCK_CHOICES, HOTBAR_DEFAULT } from './config.js'
 import { BLOCK_DEFS, ID } from './blocks.js'
-import { loadTextures, buildAtlas, img, makeTexture } from './textures.js'
+import { loadTextures, loadBlockTextures, buildAtlas, img, makeTexture } from './textures.js'
+import { loadParkour } from './maps/parkour.js'
+import { ParkourClient } from './parkour-client.js'
 import { Game } from './game.js'
 import { loadRedDesert } from './maps/red-desert.js'
 import nik from './maps/nik.js'
-import { buildChunk, blockCubeGeometry } from './mesher.js'
+import { buildChunk, mergeChunks, outlineBoxes, blockCubeGeometry } from './mesher.js'
 import { extrudeSprite, buildPlayerModel, buildFirstPersonArm, vertexMaterial } from './models.js'
 import { Hud, maxGuiScale, blockIcon, itemIcon } from './hud.js'
 import { applyLoadout, commitLoadout, onLoadout, defFor } from './loadout.js'
 import { SkyLight } from './light.js'
 import { createBillboard } from './billboard.js'
-import { raycastBlocks } from './raycast.js'
+import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
 import { overlapsSolid, playerBox } from './physics.js'
 import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS, keyLabel, CHAT_POSITIONS } from './settings.js'
 import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth, makeGlyphCanvas } from './bitmapfont.js'
@@ -30,7 +32,7 @@ const lerpAngle = (a, b, t) => {
 async function main() {
   const [redDesert] = await Promise.all([loadRedDesert(), loadTextures()])
   applyLoadout()
-  const atlas = buildAtlas()
+  let atlas = buildAtlas()
   const game = new Game(nik)
   const local = game.addPlayer('Player')
   for (let i = 0; i < C.BOTS; i++) game.addPlayer(`Bot${i + 1}`, true)
@@ -71,27 +73,103 @@ async function main() {
   })
   // The grass side overlay contains transparent pixels.  Discard them so its
   // grayscale RGB data never covers the dirt layer below it.
-  const chunkMat = new THREE.MeshBasicMaterial({ map: atlas.texture, vertexColors: true, alphaTest: 0.5, side: THREE.DoubleSide })
+  const chunkMat = new THREE.MeshBasicMaterial({ map: atlas.texture, vertexColors: true, alphaTest: 0.5, side: THREE.FrontSide })
+  const waterMat = new THREE.MeshBasicMaterial({ map: atlas.texture, vertexColors: true, transparent: true, opacity: 0.65, depthWrite: false, side: THREE.DoubleSide })
+  const parkour = new ParkourClient(scene, camera)
+  let animationTime = 0
+  let animationFrame = 0
   const chunks = new Map()
+  const parts = new Map()
+  const staleRegions = new Set()
+  const pending = new Map()
+  let queue = []
+  let queueFor = null
+  let viewKey = ''
+  let waiting = -1
+  const VIEW = 10
+  const fog = new THREE.Fog(scene.background, VIEW * 12, VIEW * 16)
+  const regionOf = (k) => k.split(',').map((v) => v >> 2).join(',')
+  const clearChunks = () => {
+    for (const m of chunks.values()) {
+      scene.remove(m)
+      m.geometry.dispose()
+    }
+    chunks.clear()
+    parts.clear()
+    staleRegions.clear()
+    queueFor = null
+  }
   const syncChunks = () => {
-    if (!world.dirty.size) return
-    for (const k of world.dirty) {
-      const old = chunks.get(k)
+    const dirty = world.dirty
+    const far = !!game.map?.parkour
+    if (scene.fog !== (far ? fog : null)) {
+      scene.fog = far ? fog : null
+      chunkMat.needsUpdate = waterMat.needsUpdate = true
+    }
+    const sx = (camera.position.x + world.ox) >> 4, sz = (camera.position.z + world.oz) >> 4
+    const inView = (cx, cz, pad) => !far || (cx - sx) ** 2 + (cz - sz) ** 2 <= (VIEW + pad) ** 2
+    const view = `${far},${sx},${sz}`
+    const moved = view !== viewKey
+    if (moved) {
+      viewKey = view
+      for (const [r, m] of chunks) {
+        const [a, , c] = r.split(',').map(Number)
+        m.visible = inView(a * 4 + 2, c * 4 + 2, 3)
+      }
+    }
+    if (!dirty.size && !staleRegions.size) return
+    if (queueFor !== dirty || moved || (!queue.length && dirty.size !== waiting)) {
+      const px = (camera.position.x + world.ox) / 16, py = camera.position.y / 16, pz = (camera.position.z + world.oz) / 16
+      queue = [...dirty].filter((k) => {
+        const [a, , c] = k.split(',').map(Number)
+        return inView(a, c, 0)
+      }).map((k) => {
+        const [a, b, c] = k.split(',')
+        return [(a - px) ** 2 + (b - py) ** 2 + (c - pz) ** 2, k]
+      }).sort((a, b) => b[0] - a[0]).map((e) => e[1])
+      queueFor = dirty
+      waiting = dirty.size - queue.length
+      pending.clear()
+      for (const k of queue) {
+        const r = regionOf(k)
+        pending.set(r, (pending.get(r) || 0) + 1)
+      }
+    }
+    const until = performance.now() + (queue.length > 64 ? 14 : 8)
+    while (queue.length && performance.now() < until) {
+      const k = queue.pop()
+      const left = regionOf(k)
+      pending.set(left, pending.get(left) - 1)
+      if (!dirty.delete(k)) continue
+      const [cx, cy, cz] = k.split(',').map(Number)
+      const data = buildChunk(world, atlas, cx, cy, cz)
+      if (!data && !parts.has(regionOf(k))) continue
+      const r = regionOf(k)
+      let region = parts.get(r)
+      if (!region) parts.set(r, (region = new Map()))
+      if (data) region.set(k, data)
+      else if (!region.delete(k)) continue
+      staleRegions.add(r)
+    }
+    for (const r of staleRegions) {
+      if (queue.length && pending.get(r) > 0 && chunks.has(r)) continue
+      staleRegions.delete(r)
+      const old = chunks.get(r)
       if (old) {
         scene.remove(old)
         old.geometry.dispose()
-        chunks.delete(k)
+        chunks.delete(r)
       }
-      const [cx, cy, cz] = k.split(',').map(Number)
-      if (cx < 0 || cy < 0 || cz < 0) continue
-      const g = buildChunk(world, atlas, cx, cy, cz)
-      if (g) {
-        const m = new THREE.Mesh(g, chunkMat)
+      const region = parts.get(r)
+      if (region?.size) {
+        const g = mergeChunks([...region.values()])
+        const m = new THREE.Mesh(g, g.userData.liquid ? [chunkMat, waterMat] : chunkMat)
+        m.matrixAutoUpdate = false
         scene.add(m)
-        chunks.set(k, m)
+        chunks.set(r, m)
       }
+      if (performance.now() > until + 6) break
     }
-    world.dirty.clear()
   }
 
   const plateGeo = new THREE.BoxGeometry(0.875, 0.0625, 0.875)
@@ -346,7 +424,7 @@ async function main() {
   const wrapDeg = (a) => ((((a + 180) % 360) + 360) % 360) - 180
   const handKey = () => {
     if (!local.alive) return null
-    const def = C.HOTBAR[local.slot]
+    const def = game.map?.parkour ? null : C.HOTBAR[local.slot]
     if (!def) return 'empty'
     // Out of pearls: show an empty hand instead of a pearl.
     if (def.type === 'pearl' && (local.pearls ?? 0) <= 0) return 'empty'
@@ -905,6 +983,7 @@ async function main() {
       local.wantSprint = !!sim.ws
       local.jumpTicks = sim.jt || 0
       local.hCollide = !!sim.hc
+    local.effects = (sim.eff || []).map((e) => [e[0], e[1], e[2]])
       return
     }
     const cur = {
@@ -927,6 +1006,7 @@ async function main() {
     local.wantSprint = !!sim.ws
     local.jumpTicks = sim.jt || 0
     local.hCollide = !!sim.hc
+    local.effects = (sim.eff || []).map((e) => [e[0], e[1], e[2]])
     const eventCount = game.events.length
     for (const r of pendingInputs) {
       Object.assign(local.prev, local.pos)
@@ -960,16 +1040,47 @@ async function main() {
     Object.assign(local.prev, local.pos)
   }
   let receivedMapSnapshot = false
+  let parkourMap = null
+  let parkourLoading = null
   const syncSnapshot = (snapshot) => {
-    const changedMap = !receivedMapSnapshot || snapshot.mapRevision !== (game.mapRevision ?? 0)
+    const wantParkour = !!snapshot.players.find((s) => s.id === local.id)?.parkour
+    if (wantParkour) parkour.receive(snapshot.events, local.id)
+    if (wantParkour && !parkourMap) {
+      if (!parkourLoading) {
+        parkourLoading = loadParkour().then(async (m) => {
+          await loadBlockTextures(m.textures)
+          atlas = buildAtlas()
+          atlas.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
+          chunkMat.map = atlas.texture
+          chunkMat.needsUpdate = true
+          waterMat.map = atlas.texture
+          waterMat.needsUpdate = true
+          parkourMap = m
+        }).catch((e) => {
+          console.error(e)
+          parkourLoading = null
+        })
+      }
+      return
+    }
+    const mapKey = wantParkour ? 'parkour' : snapshot.mapRevision
+    const changedMap = !receivedMapSnapshot || mapKey !== game.mapKey
+    const switchedWorld = wantParkour !== (game.mapKey === 'parkour')
+    if (switchedWorld) hud.mapTitle.replaceChildren()
+
     const previousSeconds = game.mapSeconds
     game.mapSeconds = snapshot.mapSeconds
+    game.mapRevision = snapshot.mapRevision
     if (changedMap) {
-      game.mapRevision = snapshot.mapRevision
-      game.map = snapshot.mapRevision % 2 ? redDesert : nik
-      for (const key of chunks.keys()) world.dirty.add(key)
+      game.mapKey = mapKey
+      if (!wantParkour) {
+        parkour.reset()
+        parkour.queue.length = 0
+      }
+      game.map = wantParkour ? parkourMap : snapshot.mapRevision % 2 ? redDesert : nik
       world.onSet = null
-      world.data.fill(0)
+      clearChunks()
+      world.reset(wantParkour ? parkourMap.dims : C.WORLD)
       game.map.build(world)
       new SkyLight(world)
       networkBlocks.clear()
@@ -977,10 +1088,10 @@ async function main() {
       blockPredictions.length = pendingInputs.length = 0
       camOffset.x = camOffset.y = camOffset.z = 0
     }
-    if (changedMap && receivedMapSnapshot) {
+    if (changedMap && receivedMapSnapshot && !wantParkour && !switchedWorld) {
       hud.showMapTitle('Map Changed', game.map.name, 3000)
       playSound('chicken_egg')
-    } else if (game.mapSeconds >= 1 && game.mapSeconds <= 5 &&
+    } else if (!wantParkour && game.mapSeconds >= 1 && game.mapSeconds <= 5 &&
                (!receivedMapSnapshot || game.mapSeconds !== previousSeconds)) {
       hud.showMapTitle(String(game.mapSeconds), 'Map Changing', 1200)
       playSound('countdown_tick')
@@ -992,6 +1103,7 @@ async function main() {
     previousNetworkPlayers = new Map(snapshot.players.map((state) => [state.id, state]))
     let localSync = null
     for (const state of snapshot.players) {
+      if (state.id !== local.id && !!state.parkour !== wantParkour) continue
       let p = game.players.get(state.id)
       if (!p && state.id === local.id) p = local
       if (!p) {
@@ -1016,7 +1128,7 @@ async function main() {
     for (const [id, p] of game.players) if (p !== local && !seen.has(id)) game.removePlayer(id)
     game.time = snapshot.time
     lastNetworkSnapshot = receivedAt
-    const nextBlocks = new Map(snapshot.blocks?.map((b) => [`${b.x},${b.y},${b.z}`, b]) || [])
+    const nextBlocks = new Map((wantParkour ? [] : snapshot.blocks)?.map((b) => [`${b.x},${b.y},${b.z}`, b]) || [])
     const resolved = []
     if (localSync) {
       const ack = localSync.state.placeAck
@@ -1882,7 +1994,7 @@ async function main() {
     }
     if (e.code === settings.keys.inventory) {
       if (invOpen) closeInventory()
-      else {
+      else if (!game.map?.parkour) {
         invOpen = true
         hud.toggleInventory(true)
         canvas.classList.add('blurred')
@@ -2041,13 +2153,19 @@ async function main() {
     const useClick = act.useClick
     act.useClick = false
     if (useClick) act.usePending = true
-    const slotType = C.HOTBAR[local.slot]?.type
+    const slotType = game.map?.parkour ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
     if (local.alive && locked && (act.useHeld || act.usePending)) {
       const eye = local.eye()
       const d = local.look()
       target = raycastBlocks(world, eye.x, eye.y, eye.z, d.x, d.y, d.z, C.REACH_BLOCK)
+    }
+    if (game.map?.parkour && local.alive && locked && useClick) {
+      const eye = local.eye()
+      const d = local.look()
+      const h = raycastOutline(world, [eye.x, eye.y, eye.z], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
+      if (h) target = { x: h.x, y: h.y, z: h.z, nx: 0, ny: 0, nz: 0 }
     }
     if (local.alive && target && slotType === 'block' && (act.useHeld || act.usePending) && local.useDelay === 0) {
       act.usePending = false
@@ -2088,7 +2206,7 @@ async function main() {
           playSound('player_hurt', { volume: 0.7 })
         }
         if (ev.type === 'jump' || ev.type === 'step') {
-          const block = BLOCK_DEFS[ev.block]
+          const block = BLOCK_DEFS[ev.block + (game.map?.parkour ? game.map.base : 0)]
           if (block) {
             const material = block.step || 'stone'
             const metal = material === 'metal'
@@ -2126,6 +2244,15 @@ async function main() {
   let fovMod = 1
   let fovModOld = 1
   const render = (alpha, dt) => {
+    if (game.map?.parkour) {
+      parkour.flush({ world, base: game.map.base, local, chat: addChatLine, atlas, material: chunkMat })
+      parkour.update(dt)
+      animationTime += dt
+      if (animationTime >= 0.15) {
+        animationTime = 0
+        atlas.animate(++animationFrame)
+      }
+    }
     syncChunks()
     syncPlates()
     const networkAlpha = online ? Math.min(1, (performance.now() - lastNetworkSnapshot) / 50) : alpha
@@ -2158,7 +2285,7 @@ async function main() {
         camera.quaternion.multiply(hurtQa.multiply(hurtQz).multiply(hurtQb))
       }
     }
-    if (tabList.visible) tabList.update([...game.players.values()].map((p) => ({ name: p.name, ping: p === local ? local.ping : p.ping })))
+    if (tabList.visible) tabList.update([...game.players.values()].map((p) => ({ name: p.name, ping: p === local ? local.ping : p.ping })), !!game.map?.parkour)
     const fov = settings.fov * lerp(fovModOld, fovMod, alpha)
     if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov
@@ -2166,9 +2293,18 @@ async function main() {
     }
     updateHand(alpha, dt)
     const d = local.look()
-    const h = local.alive ? raycastBlocks(world, ex, ey, ez, d.x, d.y, d.z, C.REACH_BLOCK) : null
+    const h = local.alive ? raycastOutline(world, [ex, ey, ez], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes) : null
     outline.visible = !!h
-    if (h) outline.position.set(h.x + 0.5, h.y + 0.5, h.z + 0.5)
+    if (h) {
+      const key = h.id + JSON.stringify(h.boxes)
+      if (outline.userData.key !== key) {
+        outline.userData.key = key
+        outline.geometry.dispose()
+        outline.geometry = new THREE.BufferGeometry()
+        outline.geometry.setAttribute('position', new THREE.Float32BufferAttribute(shapeEdges(h.boxes), 3))
+      }
+      outline.position.set(h.x + 0.5, h.y + 0.5, h.z + 0.5)
+    }
     hud.update(local, game)
     renderer.render(scene, camera)
     billboard.render(camera)

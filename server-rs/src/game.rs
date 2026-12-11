@@ -5,7 +5,11 @@ use crate::blocks::{id_of, sound_of};
 use crate::config::*;
 use crate::physics::{move_entity, overlaps_solid, player_box, Vec3};
 use crate::raycast::{ray_box, raycast_blocks};
-use crate::world::{build_map, World};
+use crate::mcf::{Env, Mcf};
+use crate::world::{build_map, build_parkour, ParkourMeta, World, PARKOUR_JSON};
+
+const PARKOUR_PACKS: &str = include_str!("../../public/maps/parkour-datapacks.json");
+const PARKOUR_STATE: &str = include_str!("../../public/maps/parkour-state.json");
 
 fn gauss() -> f64 {
     let mut r = rand::thread_rng();
@@ -128,6 +132,11 @@ pub struct Player {
     pub place_ack: i64,
     pub ping_at: Option<f64>,
     pub ping: f64,
+    pub parkour: bool,
+    pub health: f64,
+    pub fire: i32,
+    pub regen: i32,
+    pub effects: Vec<(String, i32, i32)>,
 }
 
 impl Player {
@@ -158,6 +167,9 @@ impl Player {
             step_distance: 0.0,
             hurt_time: 0,
             hurt_anim: 0,
+            health: 20.0,
+            fire: 0,
+            regen: 0,
             kills: 0,
             deaths: 0,
             kill_streak: 0,
@@ -182,11 +194,17 @@ impl Player {
             place_ack: 0,
             ping_at: None,
             ping: 0.0,
+            parkour: false,
+            effects: Vec::new(),
         }
     }
 
     pub fn eye(&self) -> Vec3 {
         Vec3 { x: self.pos.x, y: self.pos.y + if self.sneaking { 1.54 } else { 1.62 }, z: self.pos.z }
+    }
+
+    pub fn effect(&self, name: &str) -> Option<i32> {
+        self.effects.iter().find(|e| e.0 == name).map(|e| e.2)
     }
 
     pub fn look(&self) -> Vec3 {
@@ -228,7 +246,7 @@ pub struct GameEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub block: Option<u8>,
+    pub block: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,6 +257,12 @@ pub struct GameEvent {
     pub killer_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub angle: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub world: Option<bool>,
 }
 
 impl GameEvent {
@@ -260,6 +284,10 @@ pub struct Spawn {
 
 pub struct Game {
     pub world: World,
+    pub parkour: World,
+    pub parkour_meta: ParkourMeta,
+    pub mcf: Mcf,
+    pub progress: crate::progress::Shared,
     pub map_revision: u64,
     pub next_rotation: std::time::Instant,
     pub spawn: Spawn,
@@ -278,8 +306,15 @@ impl Game {
     pub fn new() -> Self {
         let mut world = World::new();
         build_map(&mut world, false);
+        let (parkour, parkour_meta) = build_parkour();
+        let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
+        let mcf = Mcf::new(&json(PARKOUR_PACKS), &json(PARKOUR_JSON), &json(PARKOUR_STATE), parkour.data.clone());
         Game {
             world,
+            parkour,
+            parkour_meta,
+            mcf,
+            progress: Default::default(),
             map_revision: 0,
             next_rotation: std::time::Instant::now() + std::time::Duration::from_secs(600),
             spawn: Spawn { x: 0.5, y: 101.0, z: 0.5 },
@@ -301,15 +336,76 @@ impl Game {
         let mut p = Player::new(id, name.clone(), false);
         self.respawn(&mut p);
         self.players.insert(id, p);
-        self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(format!("\u{a7}e{} joined the game", name)), ..Default::default() });
+        self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(format!("\u{a7}e{} joined the game", name)), world: Some(false), ..Default::default() });
         id
     }
 
+    fn save_progress(&mut self, id: u64) {
+        let Some(p) = self.players.get(&id).filter(|p| p.parkour) else {
+            return;
+        };
+        let key = p.name.to_lowercase();
+        let mut store = self.progress.lock().unwrap();
+        let old = store.data.get(&key);
+        let pos = if p.alive && p.on_ground {
+            Some((p.pos.x, p.pos.y, p.pos.z, p.yaw, p.pitch))
+        } else {
+            old.and_then(|s| s.pos)
+        };
+        let mut tags: Vec<String> = self.mcf.ptags.get(&id).map(|t| t.iter().cloned().collect()).unwrap_or_default();
+        tags.sort();
+        let next = crate::progress::Saved {
+            pos,
+            spawn: self.mcf.spawn_of(id),
+            tags,
+            mode: self.mcf.pmode.get(&id).cloned(),
+            elytra: self.mcf.pelytra.contains(&id),
+            scores: self.mcf.scores.iter().filter_map(|(o, m)| m.get(&p.name).map(|v| (o.clone(), *v))).collect(),
+        };
+        if old != Some(&next) {
+            store.data.insert(key, next);
+            store.dirty = true;
+        }
+    }
+
+    fn restore_progress(&mut self, id: u64) {
+        let Some(name) = self.players.get(&id).map(|p| p.name.clone()) else {
+            return;
+        };
+        let Some(saved) = self.progress.lock().unwrap().data.get(&name.to_lowercase()).cloned() else {
+            return;
+        };
+        self.mcf.ptags.insert(id, saved.tags.into_iter().collect());
+        if let Some(mode) = saved.mode {
+            self.mcf.pmode.insert(id, mode);
+        }
+        if let Some(spawn) = saved.spawn {
+            self.mcf.pspawn.insert(id, spawn);
+        }
+        if saved.elytra {
+            self.mcf.pelytra.insert(id);
+        }
+        for (objective, value) in saved.scores {
+            self.mcf.set_score(&objective, &name, value);
+        }
+        if let (Some((x, y, z, yaw, pitch)), Some(p)) = (saved.pos, self.players.get_mut(&id)) {
+            p.pos = Vec3 { x, y, z };
+            p.prev = p.pos;
+            p.yaw = yaw;
+            p.pitch = pitch;
+            p.prev_yaw = yaw;
+            p.prev_pitch = pitch;
+            self.events.push(crate::mcf::tp_event(id, (x, y, z), yaw, pitch));
+        }
+    }
+
     pub fn remove_player(&mut self, id: u64) {
+        self.save_progress(id);
+        self.mcf.player_left(id);
         if let Some(p) = self.players.remove(&id) {
             self.arrows.retain(|projectile| projectile.owner != id);
             self.pearls.retain(|projectile| projectile.owner != id);
-            self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(format!("\u{a7}e{} left the game", p.name)), ..Default::default() });
+            self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(format!("\u{a7}e{} left the game", p.name)), world: Some(p.parkour), ..Default::default() });
         }
     }
 
@@ -325,6 +421,31 @@ impl Game {
     }
 
     fn respawn(&mut self, p: &mut Player) {
+        p.health = 20.0;
+        p.fire = 0;
+        p.regen = 0;
+        if p.parkour {
+            let (mut x, mut y, mut z) = self.parkour_meta.spawn;
+            if let Some(s) = self.mcf.spawn_of(p.id) {
+                (x, y, z) = (s.0, s.1, s.2);
+                p.yaw = s.3.to_radians();
+                p.pitch = s.4.to_radians();
+                self.events.push(crate::mcf::tp_event(p.id, (x, y, z), p.yaw, p.pitch));
+            }
+            p.pos = Vec3 { x, y, z };
+            p.prev = p.pos;
+            p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+            p.alive = true;
+            p.on_ground = false;
+            p.hurt_time = 0;
+            p.hurt_anim = 0;
+            p.bow_ticks = -1;
+            p.want_sprint = false;
+            p.sprinting = false;
+            p.last_attacker = None;
+            self.events.push(GameEvent::simple("respawn", p.id));
+            return;
+        }
         let mut r = rand::thread_rng();
         p.pos.x = self.spawn.x + (r.gen::<f64>() - 0.5) * 1.6;
         p.pos.y = self.spawn.y;
@@ -361,6 +482,9 @@ impl Game {
         self.plates.clear();
         let mut players = std::mem::take(&mut self.players);
         for player in players.values_mut() {
+            if player.parkour {
+                continue;
+            }
             self.respawn(player);
             player.pos.x = self.spawn.x;
             player.pos.z = self.spawn.z;
@@ -374,7 +498,7 @@ impl Game {
         }
         self.players = players;
         let name = if desert { "Red Desert" } else { "Natural" };
-        self.chat_event(format!("Map changed to {name}"));
+        self.world_chat(false, format!("Map changed to {name}"));
     }
 
     pub fn update(&mut self) {
@@ -384,6 +508,45 @@ impl Game {
         self.time += 1;
         let ids: Vec<u64> = self.players.keys().copied().collect();
         for id in ids {
+            let pk = self.players.get(&id).map(|p| p.parkour).unwrap_or(false);
+            if pk {
+                std::mem::swap(&mut self.world, &mut self.parkour);
+            }
+            self.tick_player(id);
+            if pk {
+                std::mem::swap(&mut self.world, &mut self.parkour);
+            }
+        }
+        self.update_plates();
+        self.update_arrows();
+        self.update_pearls();
+        self.expire();
+        self.tick_parkour();
+    }
+
+    fn parkour_env<R>(&mut self, f: impl FnOnce(&mut Mcf, &mut Env) -> R) -> R {
+        let mut env = Env { players: &mut self.players, world: &mut self.parkour, events: &mut self.events };
+        f(&mut self.mcf, &mut env)
+    }
+
+    fn tick_parkour(&mut self) {
+        if !self.players.values().any(|p| p.parkour) {
+            return;
+        }
+        self.parkour_env(|mcf, env| {
+            mcf.run_tick(env);
+            mcf.delta_sync(env);
+        });
+        if self.time % 5 == 0 {
+            let ids: Vec<u64> = self.players.values().filter(|p| p.parkour).map(|p| p.id).collect();
+            for id in ids {
+                self.save_progress(id);
+            }
+        }
+    }
+
+    fn tick_player(&mut self, id: u64) {
+        {
             let alive = self.players.get(&id).map(|p| p.alive).unwrap_or(false);
             if !alive {
                 let due = {
@@ -399,7 +562,7 @@ impl Game {
                     self.respawn(&mut p);
                     self.players.insert(id, p);
                 }
-                continue;
+                return;
             }
             let mut n = {
                 let p = self.players.get_mut(&id).unwrap();
@@ -426,9 +589,9 @@ impl Game {
                 self.apply_input(id, rec);
                 self.actions(id);
                 self.mv(id);
-                let void = self.players.get(&id).map(|p| p.pos.y < VOID_Y).unwrap_or(false);
+                let void = self.players.get(&id).map(|p| p.pos.y < if p.parkour { -16.0 } else { VOID_Y }).unwrap_or(false);
                 if void {
-                    self.kill(id);
+                    self.fall(id);
                 }
             }
             let idle_step = {
@@ -451,16 +614,77 @@ impl Game {
                     p.input.jump = false;
                 }
                 self.mv(id);
-                let void = self.players.get(&id).map(|p| p.pos.y < VOID_Y).unwrap_or(false);
+                let void = self.players.get(&id).map(|p| p.pos.y < if p.parkour { -16.0 } else { VOID_Y }).unwrap_or(false);
                 if void {
-                    self.kill(id);
+                    self.fall(id);
                 }
             }
         }
-        self.update_plates();
-        self.update_arrows();
-        self.update_pearls();
-        self.expire();
+        self.hazards(id);
+    }
+
+    fn hazards(&mut self, id: u64) {
+        let Some(p) = self.players.get_mut(&id).filter(|p| p.parkour && p.alive) else {
+            return;
+        };
+        let (mut lava, mut water) = (false, false);
+        for x in (p.pos.x - 0.299).floor() as i32..=(p.pos.x + 0.299).floor() as i32 {
+            for z in (p.pos.z - 0.299).floor() as i32..=(p.pos.z + 0.299).floor() as i32 {
+                for y in (p.pos.y + 0.001).floor() as i32..=(p.pos.y + 1.799).floor() as i32 {
+                    let flags = self.parkour.flags_at(x, y, z);
+                    lava |= flags & 4 != 0;
+                    water |= flags & 2 != 0;
+                }
+            }
+        }
+        let immune = p.effect("fire_resistance").is_some() || p.effect("resistance").map_or(false, |a| a >= 4);
+        let mut damage = 0.0;
+        if lava {
+            p.fire = 300;
+            if p.hurt_time <= HURT_RESISTANT / 2 {
+                damage = 4.0;
+            }
+        } else if water {
+            p.fire = 0;
+        } else if p.fire > 0 {
+            p.fire -= 1;
+            if p.fire % 20 == 0 && p.hurt_time <= HURT_RESISTANT / 2 {
+                damage = 1.0;
+            }
+        }
+        if immune {
+            damage = 0.0;
+        }
+        if damage > 0.0 {
+            p.health -= damage;
+            p.hurt_time = HURT_RESISTANT;
+            p.hurt_anim = 10;
+            p.regen = 0;
+            let dead = p.health <= 0.0;
+            let name = p.name.clone();
+            self.events.push(GameEvent { kind: "hurt".to_string(), id: Some(id), ..Default::default() });
+            if dead {
+                self.world_chat(true, format!("{name} tried to swim in lava"));
+                self.fall(id);
+            }
+        } else if p.health < 20.0 {
+            p.regen += 1;
+            let every = if p.effect("saturation").is_some() { 10 } else { 80 };
+            if p.regen >= every {
+                p.regen = 0;
+                p.health = (p.health + 1.0).min(20.0);
+            }
+        }
+    }
+
+    fn fall(&mut self, id: u64) {
+        if self.players.get(&id).map(|p| p.parkour).unwrap_or(false) {
+            let mut p = self.players.remove(&id).unwrap();
+            self.respawn(&mut p);
+            self.players.insert(id, p);
+        } else {
+            self.kill(id);
+        }
     }
 
     fn apply_input(&mut self, id: u64, r: InputRec) {
@@ -498,6 +722,31 @@ impl Game {
     }
 
     fn actions(&mut self, id: u64) {
+        if self.players.get(&id).map(|p| p.parkour).unwrap_or(false) {
+            let p = self.players.get_mut(&id).unwrap();
+            let (attack, used) = (p.act.attack, p.act.use_pending);
+            let target = p.pending_target.or(p.action_target);
+            let (eye, dir) = (p.eye(), p.look());
+            p.act.attack = false;
+            p.act.use_pending = false;
+            p.pending_target = None;
+            if used || attack {
+                let mut env = Env { players: &mut self.players, world: &mut self.world, events: &mut self.events };
+                let key = if used { "interaction" } else { "attack" };
+                self.mcf.click_entity(&env, id, (eye.x, eye.y, eye.z), (dir.x, dir.y, dir.z), key);
+                if let (true, Some(t)) = (used, target) {
+                    let near = (t.x as f64 + 0.5 - eye.x).powi(2) + (t.y as f64 + 0.5 - eye.y).powi(2) + (t.z as f64 + 0.5 - eye.z).powi(2) < 36.0;
+                    if near {
+                        self.mcf.interact(&mut env, id, t.x, t.y, t.z);
+                    }
+                }
+            }
+            let p = self.players.get_mut(&id).unwrap();
+            p.bow_ticks = -1;
+            p.place_ack = p.place_seq;
+            return;
+        }
+
         let (attack, use_held, use_pending, slot, bow_ticks) = {
             let p = self.players.get(&id).unwrap();
             (p.act.attack, p.act.use_held, p.act.use_pending, p.slot, p.bow_ticks)
@@ -603,9 +852,38 @@ impl Game {
         if p.jump_ticks > 0 {
             p.jump_ticks -= 1;
         }
+        for e in p.effects.iter_mut() {
+            e.1 -= 1;
+        }
+        p.effects.retain(|e| e.1 > 0);
+        let (bx, bz) = (p.pos.x.floor() as i32, p.pos.z.floor() as i32);
+        let fl_feet = self.world.flags_at(bx, (p.pos.y + 0.1).floor() as i32, bz);
+        let fl_body = self.world.flags_at(bx, (p.pos.y + 0.9).floor() as i32, bz);
+        let fl_below = self.world.flags_at(bx, (p.pos.y - 0.5).floor() as i32, bz);
+        let in_water = (fl_feet | fl_body) & 2 != 0;
+        let in_lava = (fl_feet | fl_body) & 4 != 0;
+        let climbing = (fl_feet | fl_body) & 1 != 0;
+        let in_web = (fl_feet | fl_body) & 256 != 0;
+        let levitation = p.effect("levitation");
+        let slip = if p.on_ground {
+            if fl_below & 64 != 0 {
+                0.989
+            } else if fl_below & 32 != 0 {
+                0.98
+            } else if fl_below & 8 != 0 {
+                0.8
+            } else {
+                0.6
+            }
+        } else {
+            1.0
+        };
+        let jump_boost = p.effect("jump_boost").map(|a| 0.1 * (a + 1) as f64).unwrap_or(0.0);
         if inp.jump {
-            if p.on_ground && p.jump_ticks == 0 {
-                p.vel.y = JUMP_VY;
+            if in_water || in_lava {
+                p.vel.y += 0.04;
+            } else if p.on_ground && p.jump_ticks == 0 {
+                p.vel.y = JUMP_VY + jump_boost;
                 self.events.push(GameEvent::footstep("jump", id, &self.world, p.pos));
                 if p.sprinting {
                     p.vel.x -= p.yaw.sin() * 0.2;
@@ -623,9 +901,17 @@ impl Game {
             strafe *= 0.3;
             fwd *= 0.3;
         }
-        let f4 = if p.on_ground { 0.546 } else { 0.91 };
-        let base = 0.1 * if p.sprinting { 1.3 } else { 1.0 };
-        let accel = if p.on_ground {
+        let f4 = if p.on_ground { slip * 0.91 } else { 0.91 };
+        let mut base = 0.1 * if p.sprinting { 1.3 } else { 1.0 };
+        if let Some(a) = p.effect("speed") {
+            base *= 1.0 + 0.2 * (a + 1) as f64;
+        }
+        if let Some(a) = p.effect("slowness") {
+            base *= (1.0 - 0.15 * (a + 1) as f64).max(0.0);
+        }
+        let accel = if in_water || in_lava {
+            0.02
+        } else if p.on_ground {
             (base * 0.16277136) / (f4 * f4 * f4)
         } else if p.sprinting {
             0.026
@@ -647,6 +933,25 @@ impl Game {
             p.vel.z += fwd * cos + strafe * sin;
         }
 
+        if climbing {
+            p.vel.x = p.vel.x.clamp(-0.15, 0.15);
+            p.vel.z = p.vel.z.clamp(-0.15, 0.15);
+            if p.vel.y < -0.15 {
+                p.vel.y = -0.15;
+            }
+            if p.sneaking && p.vel.y < 0.0 {
+                p.vel.y = 0.0;
+            }
+            if p.h_collide || inp.jump {
+                p.vel.y = 0.2;
+            }
+        }
+        if in_web {
+            p.vel.x *= 0.25;
+            p.vel.y *= 0.05;
+            p.vel.z *= 0.25;
+        }
+
         let sneaking = p.sneaking;
         let on_ground_prev = p.on_ground;
         let (vx, vy, vz) = (p.vel.x, p.vel.y, p.vel.z);
@@ -658,8 +963,17 @@ impl Game {
         }
         if res.stopped_y {
             p.vel.y = 0.0;
+            if vy < 0.0 && !sneaking && self.world.flags_at(bx, (p.pos.y - 0.2).floor() as i32, bz) & 8 != 0 {
+                p.vel.y = -vy;
+                p.on_ground = false;
+            }
         }
         if res.stopped_z {
+            p.vel.z = 0.0;
+        }
+        if in_web {
+            p.vel.x = 0.0;
+            p.vel.y = 0.0;
             p.vel.z = 0.0;
         }
 
@@ -672,9 +986,30 @@ impl Game {
             }
         }
 
-        p.vel.y = (p.vel.y - 0.08) * 0.98;
-        p.vel.x *= f4;
-        p.vel.z *= f4;
+        if fl_below & 144 != 0 && p.on_ground {
+            p.vel.x *= 0.4;
+            p.vel.z *= 0.4;
+        }
+        if in_water || in_lava {
+            let k = if in_lava { 0.5 } else if p.sprinting { 0.9 } else { 0.8 };
+            p.vel.x *= k;
+            p.vel.y = p.vel.y * k - 0.02;
+            p.vel.z *= k;
+            if p.h_collide {
+                let b = player_box(&Vec3 { x: p.pos.x + p.vel.x, y: p.pos.y + 0.6, z: p.pos.z + p.vel.z }, 0.0);
+                if !overlaps_solid(&self.world, &b) {
+                    p.vel.y = 0.3;
+                }
+            }
+        } else if let Some(a) = levitation {
+            p.vel.y += (0.05 * (a + 1) as f64 - p.vel.y) * 0.2;
+            p.vel.x *= f4;
+            p.vel.z *= f4;
+        } else {
+            p.vel.y = (p.vel.y - 0.08) * 0.98;
+            p.vel.x *= f4;
+            p.vel.z *= f4;
+        }
     }
 
     fn pick_player(&self, id: u64) -> Option<u64> {
@@ -685,7 +1020,7 @@ impl Game {
         let mut bt = bh.map(|h| h.t).unwrap_or(REACH_ATTACK);
         let mut best = None;
         for (qid, q) in &self.players {
-            if *qid == id || !q.alive {
+            if *qid == id || !q.alive || q.parkour != p.parkour {
                 continue;
             }
             if let Some(t) = ray_box(e.x, e.y, e.z, d.x, d.y, d.z, &player_box(&q.pos, 0.1), bt) {
@@ -808,7 +1143,7 @@ impl Game {
             return false;
         }
         for q in self.players.values() {
-            if !q.alive {
+            if !q.alive || q.parkour {
                 continue;
             }
             let b = player_box(&q.pos, 0.0);
@@ -832,7 +1167,7 @@ impl Game {
             return false;
         }
         let block_id = self.players.get(&id).unwrap().block;
-        self.world.set(x, y, z, block_id);
+        self.world.set(x, y, z, block_id as u16);
         self.placed.insert((x, y, z), self.time + BLOCK_LIFETIME);
         let p = self.players.get_mut(&id).unwrap();
         p.stats.blocks_placed += 1;
@@ -890,7 +1225,7 @@ impl Game {
             }
             let mut launched = Vec::new();
             for (qid, q) in &self.players {
-                if !q.alive {
+                if !q.alive || q.parkour {
                     continue;
                 }
                 let b = player_box(&q.pos, 0.0);
@@ -975,7 +1310,7 @@ impl Game {
         let mut bt = bh.as_ref().map(|h| h.t).unwrap_or(sp);
         let mut who = None;
         for (qid, q) in &self.players {
-            if !q.alive || (*qid == pr.owner && pr.age < 5) {
+            if !q.alive || q.parkour || (*qid == pr.owner && pr.age < 5) {
                 continue;
             }
             if let Some(t) = ray_box(pr.pos.x, pr.pos.y, pr.pos.z, dx, dy, dz, &player_box(&q.pos, 0.3), bt) {
@@ -1154,7 +1489,25 @@ impl Game {
         self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(text), ..Default::default() });
     }
 
+    fn world_chat(&mut self, parkour: bool, text: String) {
+        self.chat_event(text);
+        if let Some(e) = self.events.last_mut() {
+            e.world = Some(parkour);
+        }
+    }
+
     pub fn command(&mut self, id: u64, text: &str) {
+        let start = self.events.len();
+        let origin = self.players.get(&id).map(|p| p.parkour).unwrap_or(false);
+        self.run_command(id, text);
+        for e in self.events.iter_mut().skip(start) {
+            if e.kind == "chat" && e.world.is_none() {
+                e.world = Some(origin);
+            }
+        }
+    }
+
+    fn run_command(&mut self, id: u64, text: &str) {
         let msg: String = text.trim().chars().filter(|c| *c != '\u{a7}').collect();
         if msg.is_empty() {
             return;
@@ -1167,6 +1520,46 @@ impl Game {
         let cmd = msg.split_whitespace().next().unwrap_or("").to_lowercase();
         if cmd == "/changemap" {
             self.change_map();
+            return;
+        }
+        if cmd == "/parkour" || cmd == "/hub" || cmd == "/lobby" || cmd == "/kbffa" {
+            let to_parkour = cmd == "/parkour";
+            if self.players.get(&id).map(|p| p.parkour) == Some(to_parkour) {
+                if !to_parkour {
+                    return;
+                }
+            }
+            let entering = self.players.get(&id).map(|p| !p.parkour).unwrap_or(false) && to_parkour;
+            self.save_progress(id);
+            if let Some(mut p) = self.players.remove(&id) {
+                if p.parkour != to_parkour {
+                    self.world_chat(p.parkour, format!("\u{a7}e{} left the game", p.name));
+                    self.world_chat(to_parkour, format!("\u{a7}e{} joined the game", p.name));
+                }
+                self.arrows.retain(|a| a.owner != id);
+                self.pearls.retain(|a| a.owner != id);
+                p.parkour = to_parkour;
+                p.queue.clear();
+                p.act = Actions::default();
+                p.input = Input::default();
+                p.plate = None;
+                p.pending_target = None;
+                p.action_target = None;
+                p.last_attacker = None;
+                p.effects.clear();
+                self.respawn(&mut p);
+                self.players.insert(id, p);
+                self.events.push(GameEvent::simple("world", id));
+                if to_parkour {
+                    self.parkour_env(|mcf, env| {
+                        mcf.load(env);
+                        mcf.full_sync(env, id);
+                    });
+                    if entering {
+                        self.restore_progress(id);
+                    }
+                }
+            }
             return;
         }
         if cmd == "/bot" {
@@ -1218,6 +1611,48 @@ pub fn choose_block(name: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parkour_datapack_runs_and_commands_work() {
+        let mut game = Game::new();
+        let a = game.add_player("A".into());
+        game.command(a, "/parkour");
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            game.update();
+        }
+        println!("200 ticks {:?} funcs {} ents {} events {}", start.elapsed(), game.mcf.funcs.len(), game.mcf.ents.len(), game.events.len());
+        game.parkour_env(|mcf, env| {
+            let ctx = crate::mcf::Ctx::at((0.0, 0.0, 0.0));
+            mcf.line(env, "scoreboard players set #t temp 5", &ctx);
+            mcf.line(env, "execute if score #t temp matches 5 as @a at @s run tag @s add ok", &ctx);
+            mcf.line(env, "execute as @a[tag=ok] run scoreboard players add #t temp 1", &ctx);
+        });
+        assert_eq!(game.mcf.score("temp", "#t"), Some(6));
+        let p = game.players.get(&a).unwrap();
+        println!("pos {:.1} {:.1} {:.1} effects {:?}", p.pos.x, p.pos.y, p.pos.z, p.effects);
+    }
+
+    #[test]
+    fn parkour_command_moves_player_to_parkour_world_and_they_land() {
+        let mut game = Game::new();
+        let a = game.add_player("A".into());
+        let b = game.add_player("B".into());
+        game.command(a, "/parkour");
+        let p = game.players.get(&a).unwrap();
+        assert!(p.parkour);
+        assert!((p.pos.z - 766.5).abs() < 0.01);
+        for _ in 0..60 {
+            game.update();
+        }
+        let p = game.players.get(&a).unwrap();
+        assert!(p.on_ground, "y={}", p.pos.y);
+        assert!(p.pos.y > 100.0);
+        assert!(!game.players.get(&b).unwrap().parkour);
+        assert!(game.world.is_solid(0, game.spawn.y as i32 - 1, 0));
+        game.command(a, "/hub");
+        assert!(!game.players.get(&a).unwrap().parkour);
+    }
 
     #[test]
     fn leaving_with_projectiles_in_flight_keeps_the_arena_ticking() {

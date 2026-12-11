@@ -10,10 +10,11 @@ struct Vec3Out {
     z: f64,
 }
 
-pub fn serialize_snapshot(game: &Game) -> Value {
+pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
     let blocks: Vec<Value> = game
         .placed
         .keys()
+        .filter(|_| !parkour)
         .map(|&(x, y, z)| {
             json!({ "x": x, "y": y, "z": z, "id": game.world.get(x, y, z) })
         })
@@ -22,12 +23,14 @@ pub fn serialize_snapshot(game: &Game) -> Value {
     let plates: Vec<Value> = game
         .plates
         .iter()
+        .filter(|_| !parkour)
         .map(|pl| json!({ "id": format!("plate-{}", pl.id), "x": pl.x, "y": pl.y, "z": pl.z, "owner": pl.owner, "expire": pl.expire }))
         .collect();
 
     let arrows: Vec<Value> = game
         .arrows
         .iter()
+        .filter(|_| !parkour)
         .map(|a| {
             json!({
                 "id": format!("arrow-{}", a.id),
@@ -43,6 +46,7 @@ pub fn serialize_snapshot(game: &Game) -> Value {
     let pearls: Vec<Value> = game
         .pearls
         .iter()
+        .filter(|_| !parkour)
         .map(|pr| {
             json!({
                 "id": format!("pearl-{}", pr.id),
@@ -57,6 +61,7 @@ pub fn serialize_snapshot(game: &Game) -> Value {
     let players: Vec<Value> = game
         .players
         .values()
+        .filter(|p| p.parkour == parkour)
         .map(|p| {
             json!({
                 "id": p.id,
@@ -82,10 +87,24 @@ pub fn serialize_snapshot(game: &Game) -> Value {
                 "stats": p.stats,
                 "pingAt": p.ping_at,
                 "ping": p.ping,
+                "parkour": p.parkour,
+                "level": game.mcf.score("level", &p.name),
+                "health": p.health,
                 "inputAck": p.input_ack,
                 "placeAck": p.place_ack,
-                "sim": { "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide }
+                "sim": { "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects }
             })
+        })
+        .collect();
+
+    let events: Vec<_> = game
+        .events
+        .iter()
+        .filter(|e| {
+            e.world.unwrap_or_else(|| {
+                e.kind.starts_with("pk_")
+                    || e.id.or(e.victim).or(e.to).and_then(|i| game.players.get(&i)).map(|p| p.parkour).unwrap_or(false)
+            }) == parkour
         })
         .collect();
 
@@ -99,6 +118,6 @@ pub fn serialize_snapshot(game: &Game) -> Value {
         "arrows": arrows,
         "pearls": pearls,
         "players": players,
-        "events": game.events
+        "events": events
     })
 }

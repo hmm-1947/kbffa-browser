@@ -1,6 +1,6 @@
 import { BLOCK_DEFS } from './blocks.js'
 
-export const OPACITY = new Uint8Array(256).fill(15)
+export const OPACITY = new Uint8Array(65536).fill(15)
 OPACITY[0] = 0
 for (let id = 1; id < BLOCK_DEFS.length; id++) {
   const name = BLOCK_DEFS[id]?.name

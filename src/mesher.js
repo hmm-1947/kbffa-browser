@@ -102,12 +102,73 @@ function vertexShade(world, face, x, y, z, corner) {
   return g22(ao * lightBrightness((n1 + n2 + n3 + lightCenter) * 0.25))
 }
 
+const quad = (idx, base, l, flip) => {
+  if (l[0] + l[2] < l[1] + l[3]) idx.push(...(flip ? [1, 3, 2, 1, 0, 3] : [1, 2, 3, 1, 3, 0]).map((i) => base + i))
+  else idx.push(...(flip ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]).map((i) => base + i))
+}
+
+const occludes = (world, x, y, z) => {
+  const id = world.get(x, y, z)
+  if (!id) return false
+  if (!world.shapes) return world.isSolid(x, y, z)
+  const s = world.shapes[id]
+  return !!s && s.length === 6 && !s[0] && !s[1] && !s[2] && s[3] === 1 && s[4] === 1 && s[5] === 1 && !/glass|barrier/.test(BLOCK_DEFS[id]?.name)
+}
+
+const AXES = [[1, 2], [0, 2], [0, 1]]
+const q = [0, 0, 0]
+
+function smoothShade(world, x, y, z, n, p0, p1, p2) {
+  const axis = n[0] ? 0 : n[1] ? 1 : 2
+  const pa = axis === 0 ? p0 : axis === 1 ? p1 : p2
+  const edge = n[axis] > 0 ? pa > 0.999 : pa < 0.001
+  const bx = edge ? x + n[0] : x
+  const by = edge ? y + n[1] : y
+  const bz = edge ? z + n[2] : z
+  const u = AXES[axis][0]
+  const v = AXES[axis][1]
+  const light = world.light
+  const centre = light.get(bx, by, bz)
+  const centreDark = edge && occludes(world, bx, by, bz) ? 0.2 : 1
+  let s = u === 0 ? p0 : p1
+  let t = v === 1 ? p1 : p2
+  s = s < 0 ? 0 : s > 1 ? 1 : s
+  t = t < 0 ? 0 : t > 1 ? 1 : t
+  let total = 0
+  for (let i = 0; i < 4; i++) {
+    const su = i & 1 ? 1 : -1
+    const sv = i & 2 ? 1 : -1
+    const weight = (i & 1 ? s : 1 - s) * (i & 2 ? t : 1 - t)
+    if (!weight) continue
+    q[0] = bx; q[1] = by; q[2] = bz
+    q[u] += su
+    const ax = q[0], ay = q[1], az = q[2]
+    const darkA = occludes(world, ax, ay, az)
+    q[0] = bx; q[1] = by; q[2] = bz
+    q[v] += sv
+    const cx = q[0], cy = q[1], cz = q[2]
+    const darkC = occludes(world, cx, cy, cz)
+    let dx = ax, dy = ay, dz = az
+    let darkD = darkA
+    if (!darkA || !darkC) {
+      q[u] += su
+      dx = q[0]; dy = q[1]; dz = q[2]
+      darkD = occludes(world, dx, dy, dz)
+    }
+    const l = (centre + (light.get(ax, ay, az) || centre) + (light.get(cx, cy, cz) || centre) + (light.get(dx, dy, dz) || centre)) / 4
+    total += weight * (((darkA ? 0.2 : 1) + (darkC ? 0.2 : 1) + (darkD ? 0.2 : 1) + centreDark) / 4) * lightBrightness(l > 4 ? l : 4)
+  }
+  return g22(total)
+}
+
 function pushFace(out, atlas, id, face, x, y, z, textureName = faceTexName(id, face.f), tint = null, offset = 0, world = null) {
   const [u0, v0, u1, v1] = atlas.uv(textureName)
   const base = out.pos.length / 3
   const colour = tint ? tintColour(tint) : null
+  const levels = []
   for (const c of face.c) {
     const shade = face.s * vertexShade(world, face, x, y, z, c)
+    levels.push(shade)
     out.pos.push(
       x + c[0] + face.d[0] * offset,
       y + c[1] + face.d[1] * offset,
@@ -120,7 +181,7 @@ function pushFace(out, atlas, id, face, x, y, z, textureName = faceTexName(id, f
     )
   }
   out.uv.push(u0, v0, u1, v0, u1, v1, u0, v1)
-  out.idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+  quad(out.idx, base, levels, false)
 }
 
 function toGeometry(out) {
@@ -139,8 +200,199 @@ const hidesFace = (neighbour, id) => {
   return neighbour === id
 }
 
+const MDIR = {
+  north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0], up: [0, 1, 0], down: [0, -1, 0]
+}
+const MCORNERS = {
+  north: (f, t) => [[t[0], t[1], f[2]], [f[0], t[1], f[2]], [f[0], f[1], f[2]], [t[0], f[1], f[2]]],
+  south: (f, t) => [[f[0], t[1], t[2]], [t[0], t[1], t[2]], [t[0], f[1], t[2]], [f[0], f[1], t[2]]],
+  west: (f, t) => [[f[0], t[1], f[2]], [f[0], t[1], t[2]], [f[0], f[1], t[2]], [f[0], f[1], f[2]]],
+  east: (f, t) => [[t[0], t[1], t[2]], [t[0], t[1], f[2]], [t[0], f[1], f[2]], [t[0], f[1], t[2]]],
+  up: (f, t) => [[f[0], t[1], f[2]], [t[0], t[1], f[2]], [t[0], t[1], t[2]], [f[0], t[1], t[2]]],
+  down: (f, t) => [[f[0], f[1], t[2]], [t[0], f[1], t[2]], [t[0], f[1], f[2]], [f[0], f[1], f[2]]]
+}
+const MUV = {
+  north: (f, t) => [16 - t[0], 16 - t[1], 16 - f[0], 16 - f[1]],
+  south: (f, t) => [f[0], 16 - t[1], t[0], 16 - f[1]],
+  west: (f, t) => [f[2], 16 - t[1], t[2], 16 - f[1]],
+  east: (f, t) => [16 - t[2], 16 - t[1], 16 - f[2], 16 - f[1]],
+  up: (f, t) => [f[0], f[2], t[0], t[2]],
+  down: (f, t) => [f[0], 16 - t[2], t[0], 16 - f[2]]
+}
+const rotAxis = (v, axis, deg, o) => {
+  if (!deg) return v
+  const a = (deg * Math.PI) / 180
+  const c = Math.round(Math.cos(a) * 1e6) / 1e6
+  const s = Math.round(Math.sin(a) * 1e6) / 1e6
+  const x = v[0] - o[0], y = v[1] - o[1], z = v[2] - o[2]
+  if (axis === 'x') return [x + o[0], y * c - z * s + o[1], y * s + z * c + o[2]]
+  if (axis === 'y') return [x * c + z * s + o[0], y + o[1], -x * s + z * c + o[2]]
+  return [x * c - y * s + o[0], x * s + y * c + o[1], z + o[2]]
+}
+const CENTER = [8, 8, 8]
+const ZERO = [0, 0, 0]
+const stateRot = (v, m, o = CENTER) => rotAxis(rotAxis(v, 'x', -m.x, o), 'y', -m.y, o)
+const tintOf = (name) =>
+  /water|bubble/.test(name) ? 0x3f76e4
+    : /spruce_leaves/.test(name) ? 0x619961
+      : /birch_leaves/.test(name) ? 0x80a755
+        : /leaves|vine|lily_pad/.test(name) ? 0x48b518
+          : /redstone_wire/.test(name) ? 0xc00000
+            : 0x79c05a
+const LIQUID_EL = (top) => [{ from: [0, 0, 0], to: [16, top, 16], shade: true, faces: Object.fromEntries(Object.keys(MDIR).map((d) => [d, { cull: d === 'up' && top === 16 ? 'up' : d }])) }]
+
+const quadCache = new WeakMap()
+
+function quadsOf(block, special, above) {
+  let entry = quadCache.get(block)
+  if (!entry) quadCache.set(block, (entry = []))
+  const slot = above ? 1 : 0
+  if (entry[slot]) return entry[slot]
+  let models = block.models
+  if (block.name === 'end_gateway' || block.name === 'end_portal') {
+    const els = LIQUID_EL(16)
+    for (const f of Object.values(els[0].faces)) { f.tex = 'obsidian'; f.tint = 0 }
+    models = [{ x: 0, y: 0, elements: els }]
+  }
+  if (special) {
+    const els = LIQUID_EL(above ? 16 : 14)
+    for (const f of Object.values(els[0].faces)) { f.tex = block.tex; f.tint = block.tint ? 1 : 0 }
+    models = [{ x: 0, y: 0, elements: els }]
+  }
+  const quads = []
+  for (const m of models || []) {
+    for (const e of m.elements) {
+      for (const dir in e.faces) {
+        const fc = e.faces[dir]
+        let corners = MCORNERS[dir](e.from, e.to)
+        if (e.rotation) corners = corners.map((c) => rotAxis(c, e.rotation.axis, e.rotation.angle, e.rotation.origin))
+        const n = stateRot(MDIR[dir], m, ZERO).map(Math.round)
+        const uv = fc.uv || MUV[dir](e.from, e.to)
+        quads.push({
+          p: corners.map((c) => stateRot(c, m).map((v) => v / 16)),
+          n,
+          cull: fc.cull,
+          cd: fc.cull ? stateRot(MDIR[fc.cull], m, ZERO).map(Math.round) : null,
+          dirShade: !e.shade ? 1 : n[1] > 0 ? 1 : n[1] < 0 ? g22(0.5) : n[2] ? g22(0.8) : g22(0.6),
+          smooth: !e.rotation,
+          tex: fc.tex,
+          tint: fc.tint,
+          tc: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
+          steps: ((fc.rot || 0) / 90) & 3
+        })
+      }
+    }
+  }
+  return (entry[slot] = quads)
+}
+
+const levels = [0, 0, 0, 0]
+
+function pushModel(out, atlas, world, block, id, x, y, z) {
+  const above = block.special ? world.get(x, y + 1, z) : 0
+  const quads = quadsOf(block, block.special, above && BLOCK_DEFS[above]?.special === block.special)
+  let tint = null
+  for (const f of quads) {
+    if (f.cull) {
+      const nb = world.get(x + f.cd[0], y + f.cd[1], z + f.cd[2])
+      if (block.special ? nb && BLOCK_DEFS[nb]?.special === block.special && f.cull !== 'up' : hidesFace(nb, id)) continue
+      if (block.special && nb && OPACITY[nb] >= 15) continue
+    }
+    const n = f.n
+    const smooth = f.smooth && world.light
+    let flat = 1
+    if (!smooth) {
+      const sky = world.light ? world.light.get(x, y, z) : 15
+      flat = g22(lightBrightness(Math.max(sky, 4)))
+    }
+    const rect = atlas.uv(f.tex) || atlas.uv('stone')
+    const col = f.tint ? (tint ??= tintColour(block.tint || tintOf(block.name))) : null
+    const base = out.pos.length / 3
+    for (let i = 0; i < 4; i++) {
+      const c = f.p[i]
+      out.pos.push(x + c[0], y + c[1], z + c[2])
+      const shade = f.dirShade * (smooth ? smoothShade(world, x, y, z, n, c[0], c[1], c[2]) : flat)
+      levels[i] = shade
+      if (col) out.col.push(shade * col.r, shade * col.g, shade * col.b)
+      else out.col.push(shade, shade, shade)
+      const t = f.tc[(i + f.steps) & 3]
+      out.uv.push(rect[0] + (t[0] / 16) * (rect[2] - rect[0]), rect[3] - (t[1] / 16) * (rect[3] - rect[1]))
+    }
+    quad(out.idx, base, levels, true)
+  }
+}
+
+export function outlineBoxes(world, id) {
+  const full = [[0, 0, 0, 1, 1, 1]]
+  if (!world.shapes) return full
+  const s = world.shapes[id]
+  if (s) {
+    const boxes = []
+    for (let i = 0; i < s.length; i += 6) boxes.push([s[i], s[i + 1], s[i + 2], s[i + 3], Math.min(1, s[i + 4]), s[i + 5]])
+    return boxes
+  }
+  const block = BLOCK_DEFS[id]
+  if (!block || block.special) return []
+  const lo = [1, 1, 1]
+  const hi = [0, 0, 0]
+  for (const m of block.models || []) {
+    for (const e of m.elements) {
+      for (const dir in e.faces) {
+        for (let c of MCORNERS[dir](e.from, e.to)) {
+          if (e.rotation) c = rotAxis(c, e.rotation.axis, e.rotation.angle, e.rotation.origin)
+          c = stateRot(c, m)
+          for (let i = 0; i < 3; i++) {
+            lo[i] = Math.min(lo[i], Math.max(0, c[i] / 16))
+            hi[i] = Math.max(hi[i], Math.min(1, c[i] / 16))
+          }
+        }
+      }
+    }
+  }
+  if (lo[0] > hi[0]) return full
+  return [[...lo, ...hi.map((v, i) => Math.max(v, lo[i] + 1 / 64))]]
+}
+
+export function blockEntityGeometry(atlas, id) {
+  const out = { pos: [], uv: [], col: [], idx: [] }
+  const block = BLOCK_DEFS[id]
+  const world = { get: () => 0, light: null }
+  if (block.parkour) pushModel(out, atlas, world, block, id, 0, 0, 0)
+  else for (const f of FACES) pushFace(out, atlas, id, f, 0, 0, 0)
+  return out.idx.length ? toGeometry(out) : null
+}
+
+const isWater = (b) => !!b && (b.special === 'water' || b.special === 'bubble_column' || /^(kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name) || b.props?.waterlogged === 'true')
+
+function pushWater(out, atlas, world, x, y, z) {
+  const top = isWater(BLOCK_DEFS[world.get(x, y + 1, z)]) ? 1 : 14 / 16
+  const rect = atlas.uv('water_still') || atlas.uv('stone')
+  const tint = tintColour(0x3f76e4)
+  const wet = (d) => isWater(BLOCK_DEFS[world.get(x + d[0], y + d[1], z + d[2])])
+  const inset = (d) => (wet(d) ? 0 : 0.001)
+  const from = [inset(MDIR.west), inset(MDIR.down), inset(MDIR.north)]
+  const to = [1 - inset(MDIR.east), top < 1 ? top : 1 - inset(MDIR.up), 1 - inset(MDIR.south)]
+  const sky = world.light ? world.light.get(x, y, z) : 15
+  const light = g22(lightBrightness(Math.max(sky, 4)))
+  for (const dir in MDIR) {
+    const d = MDIR[dir]
+    if (wet(d)) continue
+    if (OPACITY[world.get(x + d[0], y + d[1], z + d[2])] >= 15 && !(dir === 'up' && top < 1)) continue
+    const shade = light * (d[1] > 0 ? 1 : d[1] < 0 ? g22(0.5) : d[2] ? g22(0.8) : g22(0.6))
+    const base = out.pos.length / 3
+    for (const c of MCORNERS[dir](from, to)) {
+      out.pos.push(x + c[0], y + c[1], z + c[2])
+      out.col.push(shade * tint.r, shade * tint.g, shade * tint.b)
+    }
+    const v0 = d[1] ? rect[1] : rect[3] - top * (rect[3] - rect[1])
+    out.uv.push(rect[0], rect[3], rect[2], rect[3], rect[2], v0, rect[0], v0)
+    out.idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
+  }
+}
+
 export function buildChunk(world, atlas, cx, cy, cz) {
   const out = { pos: [], uv: [], col: [], idx: [] }
+  const liquid = { pos: [], uv: [], col: [], idx: [] }
   const x0 = cx * 16 - world.ox
   const y0 = cy * 16
   const z0 = cz * 16 - world.oz
@@ -150,6 +402,12 @@ export function buildChunk(world, atlas, cx, cy, cz) {
         const id = world.get(x, y, z)
         if (!id || !BLOCK_DEFS[id]) continue
         const block = BLOCK_DEFS[id]
+        if (OPACITY[id] >= 15 && OPACITY[world.get(x + 1, y, z)] >= 15 && OPACITY[world.get(x - 1, y, z)] >= 15 && OPACITY[world.get(x, y + 1, z)] >= 15 && OPACITY[world.get(x, y - 1, z)] >= 15 && OPACITY[world.get(x, y, z + 1)] >= 15 && OPACITY[world.get(x, y, z - 1)] >= 15) continue
+        if (block.parkour) {
+          if (isWater(block)) pushWater(liquid, atlas, world, x, y, z)
+          if (block.special !== 'water' && block.special !== 'bubble_column') pushModel(out, atlas, world, block, id, x, y, z)
+          continue
+        }
         for (const f of FACES) {
           if (hidesFace(world.get(x + f.d[0], y + f.d[1], z + f.d[2]), id)) continue
           // `tintindex: 0` in Minecraft's grass-block model applies to the
@@ -162,8 +420,47 @@ export function buildChunk(world, atlas, cx, cy, cz) {
       }
     }
   }
-  return out.idx.length ? toGeometry(out) : null
+  return out.idx.length || liquid.idx.length ? { out: pack(out), liquid: pack(liquid) } : null
 }
+
+export function mergeChunks(parts) {
+  const list = [...parts.map((p) => p.out), ...parts.map((p) => p.liquid)]
+  let verts = 0
+  let indices = 0
+  let solidCount = 0
+  list.forEach((p, n) => {
+    verts += p.pos.length / 3
+    indices += p.idx.length
+    if (n < parts.length) solidCount += p.idx.length
+  })
+  const pos = new Float32Array(verts * 3)
+  const col = new Float32Array(verts * 3)
+  const uv = new Float32Array(verts * 2)
+  const idx = new Uint32Array(indices)
+  let v = 0
+  let at = 0
+  for (const p of list) {
+    pos.set(p.pos, v * 3)
+    col.set(p.col, v * 3)
+    uv.set(p.uv, v * 2)
+    for (let i = 0; i < p.idx.length; i++) idx[at++] = p.idx[i] + v
+    v += p.pos.length / 3
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+  geometry.setAttribute('color', new THREE.BufferAttribute(col, 3))
+  geometry.setIndex(new THREE.BufferAttribute(idx, 1))
+  geometry.computeBoundingSphere()
+  if (indices > solidCount) {
+    geometry.addGroup(0, solidCount, 0)
+    geometry.addGroup(solidCount, indices - solidCount, 1)
+    geometry.userData.liquid = true
+  }
+  return geometry
+}
+
+const pack = (p) => ({ pos: new Float32Array(p.pos), col: new Float32Array(p.col), uv: new Float32Array(p.uv), idx: new Uint32Array(p.idx) })
 
 export function blockCubeGeometry(atlas, id) {
   const out = { pos: [], uv: [], col: [], idx: [] }

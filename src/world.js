@@ -1,11 +1,19 @@
 export class World {
   constructor(c) {
+    this.reset(c)
+  }
+
+  reset(c) {
     this.sx = c.sx
     this.sy = c.sy
     this.sz = c.sz
     this.ox = c.ox
     this.oz = c.oz
-    this.data = new Uint8Array(c.sx * c.sy * c.sz)
+    this.solid = c.solid || null
+    this.shapes = c.shapes || null
+    this.flags = c.flags || null
+    if (!this.data || this.data.length !== c.sx * c.sy * c.sz) this.data = new Uint16Array(c.sx * c.sy * c.sz)
+    else this.data.fill(0)
     this.dirty = new Set()
   }
 
@@ -32,7 +40,55 @@ export class World {
   }
 
   isSolid(x, y, z) {
-    return this.get(x, y, z) !== 0
+    const id = this.get(x, y, z)
+    return id !== 0 && (!this.solid || this.solid[id] === 1)
+  }
+
+  flagsAt(x, y, z) {
+    return this.flags ? this.flags[this.get(x, y, z)] : 0
+  }
+
+  collectBoxes(x0, x1, y0, y1, z0, z1) {
+    const out = []
+    if (this.shapes) y0--
+    for (let x = x0; x <= x1; x++) {
+      for (let y = y0; y <= y1; y++) {
+        for (let z = z0; z <= z1; z++) {
+          const id = this.get(x, y, z)
+          if (!id) continue
+          if (!this.shapes) {
+            if (this.isSolid(x, y, z)) out.push([x, y, z, x + 1, y + 1, z + 1])
+            continue
+          }
+          const s = this.shapes[id]
+          if (!s) continue
+          if (s.length === 6) out.push([x + s[0], y + s[1], z + s[2], x + s[3], y + s[4], z + s[5]])
+          else for (let k = 0; k < s.length; k += 6) out.push([x + s[k], y + s[k + 1], z + s[k + 2], x + s[k + 3], y + s[k + 4], z + s[k + 5]])
+        }
+      }
+    }
+    return out
+  }
+
+  markAll() {
+    const { sx, sy, sz, data } = this
+    const nx = Math.ceil(sx / 16), ny = Math.ceil(sy / 16), nz = Math.ceil(sz / 16)
+    const used = new Uint8Array(nx * ny * nz)
+    let i = 0
+    for (let y = 0; y < sy; y++) {
+      for (let z = 0; z < sz; z++) {
+        for (let x = 0; x < sx; x++, i++) {
+          if (data[i]) used[((y >> 4) * nz + (z >> 4)) * nx + (x >> 4)] = 1
+        }
+      }
+    }
+    for (let cx = 0; cx < nx; cx++) {
+      for (let cy = 0; cy < ny; cy++) {
+        for (let cz = 0; cz < nz; cz++) {
+          if (used[(cy * nz + cz) * nx + cx]) this.dirty.add(`${cx},${cy},${cz}`)
+        }
+      }
+    }
   }
 
   mark(x, y, z) {

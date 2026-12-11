@@ -6,6 +6,8 @@ const MAX_ROWS = 20
 const HEAD_LINES = ['\u00a76\u00a7lKBFFA \u00a78| \u00a7e\u00a7lKnockback FFA', '\u00a77Knock your enemies into the \u00a7c\u00a7lVOID\u00a77!']
 const footLines = (count) => [`\u00a77Players online: \u00a7a${count}`, '\u00a76Good luck and have fun!']
 
+const PARKOUR_HEAD = ['\u00a7a\u00a7lParkour Paradise 3']
+
 const px = (n) => `calc(${n}px * var(--s))`
 const pingRow = (ping) => (ping < 0 ? 5 : ping < 150 ? 0 : ping < 300 ? 1 : ping < 600 ? 2 : ping < 1000 ? 3 : 4)
 
@@ -55,19 +57,19 @@ export class TabList {
     if (!on) this.key = ''
   }
 
-  update(entries) {
+  update(entries, parkour = false) {
     if (!this.visible) return
     const list = entries
       .map((p) => ({ name: String(p.name), ping: Number.isFinite(p.ping) ? p.ping : 0 }))
       .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
       .slice(0, MAX_PLAYERS)
-    const key = list.map((p) => `${p.name}:${pingRow(p.ping)}`).join('|') + `#${entries.length}`
+    const key = list.map((p) => `${p.name}:${pingRow(p.ping)}`).join('|') + `#${entries.length}${parkour}`
     if (key === this.key) return
     this.key = key
     this.root.replaceChildren()
 
     const head = block(this.root, 'tab-head')
-    for (const line of HEAD_LINES) {
+    for (const line of parkour ? PARKOUR_HEAD : HEAD_LINES) {
       const row = document.createElement('div')
       row.className = 'tab-line'
       row.appendChild(textLine(line))
@@ -112,7 +114,7 @@ export class TabList {
     }
 
     const foot = block(this.root, 'tab-foot')
-    for (const line of footLines(entries.length)) {
+    for (const line of parkour ? footLines(entries.length).slice(0, 1) : footLines(entries.length)) {
       const row = document.createElement('div')
       row.className = 'tab-line'
       row.appendChild(textLine(line))

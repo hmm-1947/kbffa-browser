@@ -114,6 +114,7 @@ export class Hud {
       const heartBg = el('div', 'status-icon heart-container', this.health)
       heartBg.style.left = `calc(${i * 8}px * var(--s))`
       const heart = el('div', 'status-icon heart-full', this.health)
+      ;(this.hearts ||= []).push(heart)
       heart.style.left = `calc(${i * 8}px * var(--s))`
       const foodBg = el('div', 'status-icon hunger-container', this.hunger)
       foodBg.style.right = `calc(${i * 8}px * var(--s))`
@@ -235,12 +236,20 @@ export class Hud {
   }
 
   update(player, game) {
+    const parkour = !!game.map?.parkour
+    if (parkour !== this.parkour) {
+      this.parkour = parkour
+      this.boardText = ''
+      for (const sl of this.slots) sl.last = ''
+      this.boardTitle.replaceChildren(guiText(parkour ? 'PARKOUR PARADISE' : 'KBFFA', '#ffff55'))
+      this.xpKey = ''
+    }
     this.sel.style.left = `calc(${player.slot * 20 - 1}px * var(--s))`
     for (const sl of this.slots) {
-      const def = sl.def
+      const def = parkour ? null : sl.def
       let txt = ''
       let cd = ''
-      let hide = false
+      let hide = parkour
       if (def) {
         if (def.type === 'block') txt = '64'
         else if (def.type === 'pearl') {
@@ -274,8 +283,17 @@ export class Hud {
     const deathStreak = Number(player.deathStreak ?? st.deathStreak ?? 0)
     const kdRatio = deaths > 0 ? (kills / deaths).toFixed(2) : kills.toFixed(2)
     // Experience bar: level = kills, bar fill = kill streak progress (5 = full).
-    const level = Math.max(0, Math.floor(kills))
-    const xpPx = Math.round(Math.min(1, Math.max(0, killStreak) / 5) * 182)
+    const level = Math.max(0, Math.floor(parkour ? player.level ?? 0 : kills))
+    const xpPx = parkour ? 0 : Math.round(Math.min(1, Math.max(0, killStreak) / 5) * 182)
+    const health = parkour ? Math.max(0, Math.ceil(player.health ?? 20)) : 20
+    if (health !== this.healthShown) {
+      this.healthShown = health
+      this.hearts.forEach((heart, i) => {
+        const points = health - i * 2
+        heart.style.display = points > 0 ? '' : 'none'
+        heart.style.backgroundPosition = points === 1 ? 'calc(-61px * var(--s)) 0' : ''
+      })
+    }
     const xpKey = level + '|' + xpPx
     if (xpKey !== this.xpKey) {
       this.xpKey = xpKey
@@ -290,7 +308,11 @@ export class Hud {
       this.boardPing = Number.isFinite(player.ping) ? String(Math.round(player.ping)) + 'ms' : '0ms'
     }
     const ping = this.boardPing
-    const boardState = [
+    const boardState = parkour ? [
+      ['Level:', String(player.level ?? '-')],
+      ['Online:', String(online)],
+      ['Ping:', ping]
+    ] : [
       { section: 'STATS' },
       ['Kills:', String(kills)],
       ['Deaths:', String(deaths)],

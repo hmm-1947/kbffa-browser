@@ -54,6 +54,12 @@ export class Player {
     this.starved = 0
     this.placeSeq = 0
     this.placeAck = 0
+    this.effects = []
+  }
+
+  effect(name) {
+    const e = this.effects.find((x) => x[0] === name)
+    return e ? e[2] : null
   }
 
   eye() {
@@ -282,9 +288,26 @@ export class Game {
     if (Math.abs(v.y) < 0.005) v.y = 0
     if (Math.abs(v.z) < 0.005) v.z = 0
     if (p.jumpTicks > 0) p.jumpTicks--
+    for (const e of p.effects) e[1]--
+    p.effects = p.effects.filter((e) => e[1] > 0)
+    const w = this.world
+    const bx = Math.floor(p.pos.x)
+    const bz = Math.floor(p.pos.z)
+    const flFeet = w.flagsAt(bx, Math.floor(p.pos.y + 0.1), bz)
+    const flBody = w.flagsAt(bx, Math.floor(p.pos.y + 0.9), bz)
+    const flBelow = w.flagsAt(bx, Math.floor(p.pos.y - 0.5), bz)
+    const inWater = ((flFeet | flBody) & 2) !== 0
+    const inLava = ((flFeet | flBody) & 4) !== 0
+    const climbing = ((flFeet | flBody) & 1) !== 0
+    const inWeb = ((flFeet | flBody) & 256) !== 0
+    const levitation = p.effect('levitation')
+    let slip = 1
+    if (p.onGround) slip = flBelow & 64 ? 0.989 : flBelow & 32 ? 0.98 : flBelow & 8 ? 0.8 : 0.6
+    const jumpBoost = p.effect('jump_boost') !== null ? 0.1 * (p.effect('jump_boost') + 1) : 0
     if (inp.jump) {
-      if (p.onGround && p.jumpTicks === 0) {
-        v.y = C.JUMP_VY
+      if (inWater || inLava) v.y += 0.04
+      else if (p.onGround && p.jumpTicks === 0) {
+        v.y = C.JUMP_VY + jumpBoost
         this.events.push({ type: 'jump', id: p.id, block: this.world.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
         if (p.sprinting) {
           v.x -= Math.sin(p.yaw) * 0.2
@@ -299,9 +322,11 @@ export class Game {
       strafe *= 0.3
       fwd *= 0.3
     }
-    const f4 = p.onGround ? 0.546 : 0.91
-    const base = 0.1 * (p.sprinting ? 1.3 : 1)
-    const accel = p.onGround ? (base * 0.16277136) / (f4 * f4 * f4) : p.sprinting ? 0.026 : 0.02
+    const f4 = p.onGround ? slip * 0.91 : 0.91
+    let base = 0.1 * (p.sprinting ? 1.3 : 1)
+    if (p.effect('speed') !== null) base *= 1 + 0.2 * (p.effect('speed') + 1)
+    if (p.effect('slowness') !== null) base *= Math.max(0, 1 - 0.15 * (p.effect('slowness') + 1))
+    const accel = inWater || inLava ? 0.02 : p.onGround ? (base * 0.16277136) / (f4 * f4 * f4) : p.sprinting ? 0.026 : 0.02
     let d = strafe * strafe + fwd * fwd
     if (d >= 1e-4) {
       d = Math.sqrt(d)
@@ -314,7 +339,29 @@ export class Game {
       v.x += strafe * cos - fwd * sin
       v.z += fwd * cos + strafe * sin
     }
+    if (climbing) {
+      v.x = Math.max(-0.15, Math.min(0.15, v.x))
+      v.z = Math.max(-0.15, Math.min(0.15, v.z))
+      if (v.y < -0.15) v.y = -0.15
+      if (p.sneaking && v.y < 0) v.y = 0
+      if (p.hCollide || inp.jump) v.y = 0.2
+    }
+    if (inWeb) {
+      v.x *= 0.25
+      v.y *= 0.05
+      v.z *= 0.25
+    }
+    const vy0 = v.y
     moveEntity(this.world, p, v.x, v.y, v.z)
+    if (vy0 < 0 && v.y === 0 && !p.sneaking && w.flagsAt(bx, Math.floor(p.pos.y - 0.2), bz) & 8) {
+      v.y = -vy0
+      p.onGround = false
+    }
+    if (inWeb) {
+      v.x = 0
+      v.y = 0
+      v.z = 0
+    }
     const walked = Math.hypot(p.pos.x - p.prev.x, p.pos.z - p.prev.z)
     if (p.onGround && walked > 0) {
       p.stepDistance += walked
@@ -323,9 +370,28 @@ export class Game {
         this.events.push({ type: 'step', id: p.id, block: this.world.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
       }
     }
-    v.y = (v.y - 0.08) * 0.98
-    v.x *= f4
-    v.z *= f4
+    if (flBelow & 144 && p.onGround) {
+      v.x *= 0.4
+      v.z *= 0.4
+    }
+    if (inWater || inLava) {
+      const k = inLava ? 0.5 : p.sprinting ? 0.9 : 0.8
+      v.x *= k
+      v.y = v.y * k - 0.02
+      v.z *= k
+      if (p.hCollide) {
+        const b = playerBox({ x: p.pos.x + v.x, y: p.pos.y + 0.6, z: p.pos.z + v.z })
+        if (!overlapsSolid(this.world, b)) v.y = 0.3
+      }
+    } else if (levitation !== null) {
+      v.y += (0.05 * (levitation + 1) - v.y) * 0.2
+      v.x *= f4
+      v.z *= f4
+    } else {
+      v.y = (v.y - 0.08) * 0.98
+      v.x *= f4
+      v.z *= f4
+    }
   }
 
   pickPlayer(p) {

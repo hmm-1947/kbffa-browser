@@ -2,7 +2,9 @@ mod account;
 mod blocks;
 mod config;
 mod game;
+mod mcf;
 mod physics;
+mod progress;
 mod raycast;
 mod serialize;
 mod stats;
@@ -460,12 +462,18 @@ async fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let stats = StatsStore::load(&root).await;
     stats.spawn_save_loop();
+    let progress = progress::load(&root);
+    progress::spawn_save_loop(progress.clone());
 
     let server_names = ["Apple Arena", "Mango Mayhem", "Berry Brawl"];
     let maps: Vec<MapEntry> = server_names
         .iter()
         .enumerate()
-        .map(|(i, name)| MapEntry { id: format!("fruit-{}", i), name: name.to_string(), game: Mutex::new(Game::new()) })
+        .map(|(i, name)| {
+            let mut game = Game::new();
+            game.progress = progress.clone();
+            MapEntry { id: format!("fruit-{}", i), name: name.to_string(), game: Mutex::new(game) }
+        })
         .collect();
 
     let server = Arc::new(Server {
@@ -486,7 +494,8 @@ async fn main() {
             loop {
                 interval.tick().await;
                 for (map_idx, map) in server.maps.iter().enumerate() {
-                    let snapshot_value;
+                    let snapshot_values;
+                    let parkour_ids: std::collections::HashSet<u64>;
                     {
                         let mut g = map.game.lock().await;
                         g.update();
@@ -524,7 +533,8 @@ async fn main() {
                             g.events.clear();
                             continue;
                         }
-                        snapshot_value = Arc::<str>::from(serialize::serialize_snapshot(&g).to_string());
+                        parkour_ids = g.players.values().filter(|p| p.parkour).map(|p| p.id).collect();
+                        snapshot_values = [false, true].map(|w| Arc::<str>::from(serialize::serialize_snapshot(&g, w).to_string()));
                         g.events.clear();
                     }
                     let clients = server.clients.lock().await;
@@ -534,7 +544,7 @@ async fn main() {
                             continue;
                         }
                         if let Some(tx) = outboxes.get(conn_id) {
-                            let _ = tx.try_send(snapshot_value.clone());
+                            let _ = tx.try_send(snapshot_values[parkour_ids.contains(&session.player_id) as usize].clone());
                         }
                     }
                 }

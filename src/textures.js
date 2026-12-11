@@ -44,6 +44,12 @@ export async function loadTextures() {
   await Promise.all(Object.entries(CATS).flatMap(([c, ns]) => ns.map((n) => load(c, n))))
 }
 
+export async function loadBlockTextures(names) {
+  const add = names.filter((n) => !CATS.blocks.includes(n))
+  CATS.blocks.push(...add)
+  await Promise.all(add.map((n) => load('blocks', n)))
+}
+
 export const img = (cat, name) => images[`${cat}/${name}`]
 export const url = (cat, name) => `/textures/${cat}/${name}.png?v=${version}`
 
@@ -111,5 +117,23 @@ export function buildAtlas() {
   texture.mipmaps = mipmaps
   texture.colorSpace = THREE.SRGBColorSpace
   texture.needsUpdate = true
-  return { texture, uv: (n) => map[n] }
+  const animated = names
+    .map((n, i) => ({ im: img('blocks', n), x: i % cols, y: Math.floor(i / cols) }))
+    .filter((a) => a.im.height > a.im.width && a.im.height % a.im.width === 0)
+  const animate = (frame) => {
+    if (!animated.length) return
+    for (let level = 0; level < mipmaps.length; level++) {
+      const size = tile >> level
+      const mg = mipmaps[level].getContext('2d')
+      mg.imageSmoothingEnabled = level > 0
+      for (const a of animated) {
+        const w = a.im.width
+        const f = frame % (a.im.height / w)
+        mg.clearRect(a.x * size, a.y * size, size, size)
+        mg.drawImage(a.im, 0, f * w, w, w, a.x * size, a.y * size, size, size)
+      }
+    }
+    texture.needsUpdate = true
+  }
+  return { texture, uv: (n) => map[n], animate }
 }

@@ -83,9 +83,10 @@ export function chunkSections(nbt) {
     const y = s.Y
     const bs = s.block_states
     if (bs) {
-      const palette = bs.palette.map((e) => e.Name)
-      if (palette.length === 1 || !bs.data) res.push({ y, palette, idx: null })
-      else res.push({ y, palette, idx: unpackIndices(bs.data, Math.max(4, Math.ceil(Math.log2(palette.length))), 4096) })
+      const palette = bs.palette.map((e) => (typeof e === 'string' ? e : e[''] ?? e.Name ?? e.id))
+      const props = bs.palette.map((e) => (typeof e === 'string' ? {} : e.Properties || e.properties || {}))
+      if (palette.length === 1 || !bs.data) res.push({ y, palette, props, idx: null })
+      else res.push({ y, palette, props, idx: unpackIndices(bs.data, Math.max(4, Math.ceil(Math.log2(palette.length))), 4096) })
     } else if (s.Palette) {
       const palette = s.Palette.map((e) => e.Name)
       if (!s.BlockStates) continue
