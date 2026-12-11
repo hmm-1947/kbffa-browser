@@ -257,6 +257,12 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 server.game.lock().await.remove_player(prev.player_id);
             }
         }
+        let legacy_key = name.to_lowercase();
+        let progress_key = account.as_ref().map(|uid| format!("account-{uid}")).unwrap_or_else(|| format!("guest-{legacy_key}"));
+        let cloud = match server.accounts.parkour_save(&progress_key).await {
+            Ok(saved) => saved,
+            Err(e) => return send_error(tx, e).await,
+        };
         let player_id = {
             let mut g = server.game.lock().await;
             if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name)) {
@@ -265,7 +271,23 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 return;
             }
             let id = g.add_player(name.clone());
+            let writer = server.accounts.parkour_writer(progress_key.clone());
+            {
+                let mut store = g.progress.lock().unwrap();
+                let local = store.data.get(&progress_key).or_else(|| store.data.get(&legacy_key)).cloned();
+                let latest = local.into_iter().chain(cloud.clone()).max_by_key(|s| s.revision);
+                if let Some(saved) = latest {
+                    if cloud.as_ref() != Some(&saved) { writer.send_replace(Some(saved.clone())); }
+                    if store.data.get(&progress_key) != Some(&saved) {
+                        store.data.insert(progress_key.clone(), saved);
+                        store.dirty = true;
+                    }
+                    if store.data.remove(&legacy_key).is_some() { store.dirty = true; }
+                }
+            }
             if let Some(p) = g.players.get_mut(&id) {
+                p.progress_key = progress_key;
+                p.progress_writer = Some(writer);
                 if let Some(uid) = &account {
                     p.account_stats = Some(server.accounts.record(uid.clone(), name.clone(), saved.clone()));
                 }

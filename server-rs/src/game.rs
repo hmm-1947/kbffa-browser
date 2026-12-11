@@ -83,6 +83,8 @@ impl Default for PlayerStats {
 }
 
 pub struct Player {
+    pub progress_key: String,
+    pub progress_writer: Option<tokio::sync::watch::Sender<Option<crate::progress::Saved>>>,
     pub account_stats: Option<tokio::sync::watch::Sender<crate::stats::SavedStats>>,
     pub id: u64,
     pub name: String,
@@ -144,7 +146,9 @@ impl Player {
     pub fn new(id: u64, name: String, is_bot: bool) -> Self {
         Player {
             id,
+            progress_key: name.to_lowercase(),
             name,
+            progress_writer: None,
             account_stats: None,
             is_bot,
             pos: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
@@ -346,17 +350,19 @@ impl Game {
         let Some(p) = self.players.get(&id).filter(|p| p.parkour) else {
             return;
         };
-        let key = p.name.to_lowercase();
+        let key = p.progress_key.clone();
         let mut store = self.progress.lock().unwrap();
         let old = store.data.get(&key);
-        let pos = if p.alive && p.on_ground {
+        let pos = if p.alive && p.pos.y >= 0.0 {
             Some((p.pos.x, p.pos.y, p.pos.z, p.yaw, p.pitch))
         } else {
             old.and_then(|s| s.pos)
         };
         let mut tags: Vec<String> = self.mcf.ptags.get(&id).map(|t| t.iter().cloned().collect()).unwrap_or_default();
         tags.sort();
-        let next = crate::progress::Saved {
+        let mut next = crate::progress::Saved {
+            revision: old.map_or(0, |s| s.revision),
+            velocity: if p.alive && p.pos.y >= 0.0 { Some((p.vel.x, p.vel.y, p.vel.z)) } else { None },
             pos,
             spawn: self.mcf.spawn_of(id),
             tags,
@@ -365,6 +371,8 @@ impl Game {
             scores: self.mcf.scores.iter().filter_map(|(o, m)| m.get(&p.name).map(|v| (o.clone(), *v))).collect(),
         };
         if old != Some(&next) {
+            next.revision = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() as u64).max(next.revision + 1);
+            if let Some(writer) = &p.progress_writer { writer.send_replace(Some(next.clone())); }
             store.data.insert(key, next);
             store.dirty = true;
         }
@@ -374,7 +382,7 @@ impl Game {
         let Some(name) = self.players.get(&id).map(|p| p.name.clone()) else {
             return;
         };
-        let Some(saved) = self.progress.lock().unwrap().data.get(&name.to_lowercase()).cloned() else {
+        let Some(saved) = self.progress.lock().unwrap().data.get(&self.players[&id].progress_key).cloned() else {
             return;
         };
         self.mcf.ptags.insert(id, saved.tags.into_iter().collect());
@@ -390,10 +398,12 @@ impl Game {
         for (objective, value) in saved.scores {
             self.mcf.set_score(&objective, &name, value);
         }
-        if let (Some((x, y, z, yaw, pitch)), Some(p)) = (saved.pos, self.players.get_mut(&id)) {
+        let resume = saved.pos.or_else(|| saved.spawn.map(|(x,y,z,yaw,pitch)| (x,y,z,yaw.to_radians(),pitch.to_radians())));
+        if let (Some((x, y, z, yaw, pitch)), Some(p)) = (resume, self.players.get_mut(&id)) {
             p.pos = Vec3 { x, y, z };
             p.fall_distance = 0.0;
             p.prev = p.pos;
+            if let Some((vx, vy, vz)) = saved.velocity { p.vel = Vec3 { x: vx, y: vy, z: vz }; }
             p.yaw = yaw;
             p.pitch = pitch;
             p.prev_yaw = yaw;
@@ -1545,9 +1555,7 @@ impl Game {
         if cmd == "/parkour" || cmd == "/hub" || cmd == "/lobby" || cmd == "/kbffa" {
             let to_parkour = cmd == "/parkour";
             if self.players.get(&id).map(|p| p.parkour) == Some(to_parkour) {
-                if !to_parkour {
-                    return;
-                }
+                return;
             }
             let entering = self.players.get(&id).map(|p| !p.parkour).unwrap_or(false) && to_parkour;
             self.save_progress(id);
@@ -1631,6 +1639,31 @@ pub fn choose_block(name: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parkour_rejoin_restores_logout_position_checkpoint_and_level() {
+        let mut game = Game::new();
+        let id = game.add_player("Runner".into());
+        game.command(id, "/parkour");
+        for _ in 0..20 { game.update(); }
+        game.mcf.set_score("level", "Runner", 5);
+        game.mcf.pspawn.insert(id, (-52.5, 52.0, 856.5, 270.0, 0.0));
+        let p = game.players.get_mut(&id).unwrap();
+        p.pos = Vec3 { x: -42.2, y: 53.2, z: 860.5 };
+        p.on_ground = false;
+        p.vel.y = 0.12;
+        game.remove_player(id);
+
+        let mut fresh = Game::new();
+        fresh.progress = game.progress.clone();
+        let id = fresh.add_player("Runner".into());
+        fresh.command(id, "/parkour");
+        assert_eq!(fresh.mcf.score("level", "Runner"), Some(5));
+        let mut p = fresh.players.remove(&id).unwrap();
+        assert_eq!((p.pos.x, p.pos.y, p.pos.z, p.vel.y), (-42.2, 53.2, 860.5, 0.12));
+        fresh.respawn(&mut p);
+        assert_eq!((p.pos.x, p.pos.y, p.pos.z), (-52.5, 52.0, 856.5));
+    }
 
     #[test]
     fn landing_emits_one_sound_at_the_minecraft_thresholds() {

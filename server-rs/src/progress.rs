@@ -7,6 +7,8 @@ use std::time::Duration;
 #[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Saved {
+    pub revision: u64,
+    pub velocity: Option<(f64, f64, f64)>,
     pub pos: Option<(f64, f64, f64, f64, f64)>,
     pub spawn: Option<(f64, f64, f64, f64, f64)>,
     pub tags: Vec<String>,
