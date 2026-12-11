@@ -117,6 +117,11 @@ export function buildPlayerModel(skin) {
   const body = mk(part(8, 12, 4, 16, 16, s, 64), 0, 24, 0, -6)
   const armR = mk(part(4, 12, 4, 40, 16, s, 64), -6, 22, 0, -4)
   const armL = mk(part(4, 12, 4, 40, 16, s, 64), 6, 22, 0, -4)
+  // Keep the shoulder pivots one pixel inside the arms, as in HumanoidModel.
+  armR.position.x = -5 * s
+  armL.position.x = 5 * s
+  armR.children[0].position.x = -s
+  armL.children[0].position.x = s
   const legR = mk(part(4, 12, 4, 0, 16, s, 64), -2, 12, 0, -6)
   const legL = mk(part(4, 12, 4, 0, 16, s, 64), 2, 12, 0, -6)
   return { group, head, body, armR, armL, legR, legL, mat, walk: 0, amp: 0, lx: 0, lz: 0, scale: s }

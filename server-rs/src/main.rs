@@ -50,34 +50,22 @@ fn now_ms() -> i64 {
 }
 
 async fn name_online(server: &Server, name: &str, except: Option<&str>) -> bool {
-    for map in &server.maps {
-        let g = map.game.lock().await;
-        if g.players.values().any(|p| p.name.eq_ignore_ascii_case(name) && !except.is_some_and(|e| e.eq_ignore_ascii_case(&p.name))) {
-            return true;
-        }
-    }
-    false
+    let game = server.game.lock().await;
+    game.players.values().any(|p| p.name.eq_ignore_ascii_case(name) && !except.is_some_and(|e| e.eq_ignore_ascii_case(&p.name)))
 }
 
 async fn send_error(tx: &mpsc::Sender<Arc<str>>, message: &str) {
     let _ = tx.send(json!({"type":"error","message":message}).to_string().into()).await;
 }
 
-struct MapEntry {
-    id: String,
-    name: String,
-    game: Mutex<Game>,
-}
-
 struct ClientSession {
-    map_index: usize,
     player_id: u64,
 }
 
 struct Server {
     accounts: Arc<account::Accounts>,
     root: PathBuf,
-    maps: Vec<MapEntry>,
+    game: Mutex<Game>,
     clients: Mutex<HashMap<u64, ClientSession>>,
     outboxes: Mutex<HashMap<u64, mpsc::Sender<Arc<str>>>>,
     stats: Arc<StatsStore>,
@@ -85,24 +73,20 @@ struct Server {
 }
 
 impl Server {
-    fn list_servers(&self) -> Value {
-        let list: Vec<Value> = self
-            .maps
-            .iter()
-            .map(|m| {
-                let g = m.game.try_lock();
-                let players = g.map(|g| g.players.len()).unwrap_or(0);
-                json!({ "id": m.id, "name": m.name, "players": players })
-            })
-            .collect();
-        json!(list)
+    async fn list_servers(&self) -> Value {
+        let game = self.game.lock().await;
+        let parkour = game.players.values().filter(|p| p.parkour).count();
+        json!([
+            { "id": "kbffa", "name": "KBFFA", "players": game.players.len() - parkour },
+            { "id": "parkour", "name": "Parkour Paradise 3", "players": parkour }
+        ])
     }
 
     async fn all_stats(&self) -> Value {
         let mut scores = self.stats.data.lock().await.clone();
         let mut list = Vec::new();
-        for map in &self.maps {
-            let game = map.game.lock().await;
+        {
+            let game = self.game.lock().await;
             for player in game.players.values() {
                 scores.remove(&player.name.to_lowercase());
                 let mut row = serde_json::to_value(&player.stats).unwrap();
@@ -135,7 +119,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
         }
     });
 
-    let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers() }).to_string().into()).await;
+    let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers().await }).to_string().into()).await;
 
     while let Some(Ok(msg)) = read.next().await {
         if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
@@ -149,8 +133,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let mut clients = server.clients.lock().await;
     if let Some(session) = clients.remove(&conn_id) {
-        let map = &server.maps[session.map_index];
-        map.game.lock().await.remove_player(session.player_id);
+        server.game.lock().await.remove_player(session.player_id);
     }
     server.outboxes.lock().await.remove(&conn_id);
     drop(send_task);
@@ -181,7 +164,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
 
     if mtype == "list" {
         let stats = (m["personal"] == true || account.is_some()).then_some(saved);
-        let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers(), "stats": stats }).to_string().into()).await;
+        let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers().await, "stats": stats }).to_string().into()).await;
         return;
     }
 
@@ -258,16 +241,11 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             }
         }
         let server_id = m.get("server").and_then(|v| v.as_str()).unwrap_or("");
-        let map_index = match server.maps.iter().position(|mp| mp.id == server_id) {
-            Some(i) => i,
-            None => {
-                let _ = tx.send(json!({ "type": "error", "message": "That server is unavailable." }).to_string().into()).await;
-                return;
-            }
-        };
+        if !matches!(server_id, "kbffa" | "parkour") {
+            return send_error(tx, "That server is unavailable.").await;
+        }
         {
-            let map = &server.maps[map_index];
-            let g = map.game.lock().await;
+            let g = server.game.lock().await;
             if g.players.values().any(|p| p.name.to_lowercase() == name.to_lowercase()) {
                 let _ = tx.send(json!({ "type": "error", "message": "That name is already playing on this server. Use another name." }).to_string().into()).await;
                 return;
@@ -276,13 +254,11 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         {
             let mut clients = server.clients.lock().await;
             if let Some(prev) = clients.remove(&conn_id) {
-                let prev_map = &server.maps[prev.map_index];
-                prev_map.game.lock().await.remove_player(prev.player_id);
+                server.game.lock().await.remove_player(prev.player_id);
             }
         }
         let player_id = {
-            let map = &server.maps[map_index];
-            let mut g = map.game.lock().await;
+            let mut g = server.game.lock().await;
             if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name)) {
                 drop(g);
                 let _ = tx.send(json!({"type":"error","message":"That name is already playing."}).to_string().into()).await;
@@ -303,23 +279,22 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 p.deaths = saved.deaths;
                 p.death_streak = saved.death_streak;
             }
+            if server_id == "parkour" { g.command(id, "/parkour"); }
             id
         };
-        let _ = tx.send(json!({ "type": "joined", "server": server.maps[map_index].id, "playerId": player_id, "name": name, "accountId": account, "stats": saved }).to_string().into()).await;
-        server.clients.lock().await.insert(conn_id, ClientSession { map_index, player_id });
+        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved }).to_string().into()).await;
+        server.clients.lock().await.insert(conn_id, ClientSession { player_id });
         return;
     }
 
-    let session = {
+    let player_id = {
         let clients = server.clients.lock().await;
         match clients.get(&conn_id) {
-            Some(s) => (s.map_index, s.player_id),
+            Some(s) => s.player_id,
             None => return,
         }
     };
-    let (map_index, player_id) = session;
-    let map = &server.maps[map_index];
-    let mut g = map.game.lock().await;
+    let mut g = server.game.lock().await;
     if mtype == "input" && m.get("mapRevision").and_then(Value::as_u64).is_some_and(|rev| rev != g.map_revision) {
         return;
     }
@@ -465,21 +440,13 @@ async fn main() {
     let progress = progress::load(&root);
     progress::spawn_save_loop(progress.clone());
 
-    let server_names = ["Apple Arena", "Mango Mayhem", "Berry Brawl"];
-    let maps: Vec<MapEntry> = server_names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            let mut game = Game::new();
-            game.progress = progress.clone();
-            MapEntry { id: format!("fruit-{}", i), name: name.to_string(), game: Mutex::new(game) }
-        })
-        .collect();
+    let mut game = Game::new();
+    game.progress = progress;
 
     let server = Arc::new(Server {
         accounts: Arc::new(account::Accounts::new()),
         root: root.clone(),
-        maps,
+        game: Mutex::new(game),
         clients: Mutex::new(HashMap::new()),
         outboxes: Mutex::new(HashMap::new()),
         stats,
@@ -493,11 +460,11 @@ async fn main() {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                for (map_idx, map) in server.maps.iter().enumerate() {
+                {
                     let snapshot_values;
                     let parkour_ids: std::collections::HashSet<u64>;
                     {
-                        let mut g = map.game.lock().await;
+                        let mut g = server.game.lock().await;
                         g.update();
                         for p in g.players.values_mut() {
                             p.stats.kills = p.kills;
@@ -540,9 +507,6 @@ async fn main() {
                     let clients = server.clients.lock().await;
                     let outboxes = server.outboxes.lock().await;
                     for (conn_id, session) in clients.iter() {
-                        if session.map_index != map_idx {
-                            continue;
-                        }
                         if let Some(tx) = outboxes.get(conn_id) {
                             let _ = tx.try_send(snapshot_values[parkour_ids.contains(&session.player_id) as usize].clone());
                         }

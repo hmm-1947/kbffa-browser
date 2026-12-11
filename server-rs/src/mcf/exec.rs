@@ -538,6 +538,7 @@ impl Mcf {
         p.pos.x = pos.0;
         p.pos.y = pos.1;
         p.pos.z = pos.2;
+        p.fall_distance = 0.0;
         p.prev = p.pos;
         p.vel.x = 0.0;
         p.vel.y = 0.0;

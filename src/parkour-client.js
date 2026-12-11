@@ -9,6 +9,8 @@ const COLORS = {
   8: '#555555', 9: '#5555ff', a: '#55ff55', b: '#55ffff', c: '#ff5555', d: '#ff55ff', e: '#ffff55', f: '#ffffff'
 }
 const SOUNDS = [
+  [/wooden_button/, 'wood_button'],
+  [/stone_button/, 'stone_button'],
   [/button|lever|click|dispenser/, 'ui_click'],
   [/door|trapdoor|fence_gate|piston|chest|wood/, 'wood_step'],
   [/pressure_plate/, 'pressure_plate'],

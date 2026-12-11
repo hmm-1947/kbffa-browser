@@ -23,14 +23,23 @@ impl Mcf {
         }
     }
 
+    fn button_sound(env: &mut Env, name: &str, x: i32, y: i32, z: i32, pressed: bool) {
+        let sound = if name.contains("stone") { "block.stone_button.click" } else { "block.wooden_button.click" };
+        env.events.push(super::exec::ev("pk_sound", None, serde_json::json!({
+            "name": sound, "x": x, "y": y, "z": z, "vol": 0.6, "pitch": if pressed { 0.6 } else { 0.5 }
+        })));
+    }
+
     pub fn interact(&mut self, env: &mut Env, pid: u64, x: i32, y: i32, z: i32) {
         let id = env.world.get(x, y, z);
         let Some((name, _)) = self.state_of(id) else { return };
         let sound = if name.ends_with("_button") {
+            if self.prop(id, "powered").as_deref() == Some("true") { return; }
             let time = if name.contains("stone") { 20 } else { 30 };
             self.pressed.insert((x, y, z), self.tick + time);
             self.set_prop(env, x, y, z, "powered", "true");
-            "random.click"
+            Self::button_sound(env, &name, x, y, z, true);
+            return;
         } else if name == "lever" {
             let on = self.prop(id, "powered").as_deref() != Some("true");
             self.set_prop(env, x, y, z, "powered", if on { "true" } else { "false" });
@@ -158,7 +167,12 @@ impl Mcf {
         let released: Vec<(i32, i32, i32)> = self.pressed.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
         for (x, y, z) in released {
             self.pressed.remove(&(x, y, z));
-            self.set_prop(env, x, y, z, "powered", "false");
+            if let Some((name, _)) = self.state_of(env.world.get(x, y, z)) {
+                if name.ends_with("_button") && self.prop(env.world.get(x, y, z), "powered").as_deref() == Some("true") {
+                    self.set_prop(env, x, y, z, "powered", "false");
+                    Self::button_sound(env, &name, x, y, z, false);
+                }
+            }
         }
         for i in 0..self.cmdblocks.len() {
             let c = self.cmdblocks[i].clone();

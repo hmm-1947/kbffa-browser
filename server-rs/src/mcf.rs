@@ -589,7 +589,7 @@ impl Mcf {
             if set.is_empty() {
                 self.tag_names(spec.split('[').next().unwrap_or("").trim_start_matches('#'), &mut set, 0);
             }
-            set.contains(bn)
+            set.contains(bn) || (n == "buttons" && bn.ends_with("_button"))
         } else {
             n == *bn
         };

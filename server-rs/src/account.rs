@@ -232,7 +232,7 @@ impl Accounts {
             *cached = Some((Instant::now() + Duration::from_secs(ttl), token.clone()));
             return Ok(token);
         }
-        if cfg!(debug_assertions)
+        if (cfg!(debug_assertions) || std::env::var("KBFFA_LOCAL_FIREBASE_CLI").as_deref() == Ok("1"))
             && std::env::var_os("VERCEL").is_none()
             && std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").is_none()
         {

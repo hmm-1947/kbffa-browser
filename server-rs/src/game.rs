@@ -105,6 +105,7 @@ pub struct Player {
     pub hotbar: [&'static str; 9],
     pub block: u8,
     pub jump_ticks: i32,
+    pub fall_distance: f64,
     pub step_distance: f64,
     pub hurt_time: i64,
     pub hurt_anim: i32,
@@ -164,6 +165,7 @@ impl Player {
             hotbar: DEFAULT_HOTBAR,
             block: id_of(PLACE_BLOCK),
             jump_ticks: 0,
+            fall_distance: 0.0,
             step_distance: 0.0,
             hurt_time: 0,
             hurt_anim: 0,
@@ -390,6 +392,7 @@ impl Game {
         }
         if let (Some((x, y, z, yaw, pitch)), Some(p)) = (saved.pos, self.players.get_mut(&id)) {
             p.pos = Vec3 { x, y, z };
+            p.fall_distance = 0.0;
             p.prev = p.pos;
             p.yaw = yaw;
             p.pitch = pitch;
@@ -433,6 +436,7 @@ impl Game {
                 self.events.push(crate::mcf::tp_event(p.id, (x, y, z), p.yaw, p.pitch));
             }
             p.pos = Vec3 { x, y, z };
+            p.fall_distance = 0.0;
             p.prev = p.pos;
             p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
             p.alive = true;
@@ -450,6 +454,7 @@ impl Game {
         p.pos.x = self.spawn.x + (r.gen::<f64>() - 0.5) * 1.6;
         p.pos.y = self.spawn.y;
         p.pos.z = self.spawn.z + (r.gen::<f64>() - 0.5) * 1.6;
+        p.fall_distance = 0.0;
         p.prev = p.pos;
         p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         p.yaw = p.pos.x.atan2(-p.pos.z);
@@ -955,6 +960,7 @@ impl Game {
         let sneaking = p.sneaking;
         let on_ground_prev = p.on_ground;
         let (vx, vy, vz) = (p.vel.x, p.vel.y, p.vel.z);
+        let start_y = p.pos.y;
         let res = move_entity(&self.world, &mut p.pos, sneaking, on_ground_prev, vx, vy, vz);
         p.on_ground = res.on_ground;
         p.h_collide = res.h_collide;
@@ -977,6 +983,19 @@ impl Game {
             p.vel.z = 0.0;
         }
 
+        if in_water || in_lava || climbing || in_web || levitation.is_some() {
+            p.fall_distance = 0.0;
+        } else {
+            p.fall_distance += (start_y - p.pos.y).max(0.0);
+            if res.on_ground {
+                let power = (p.fall_distance + 1e-6 - 3.0).floor();
+                if p.on_ground && power > 0.0 {
+                    let sound = if power > 4.0 { "fall_big" } else { "fall_small" };
+                    self.events.push(GameEvent::footstep(sound, id, &self.world, p.pos));
+                }
+                p.fall_distance = 0.0;
+            }
+        }
         let walked = ((p.pos.x - p.prev.x).powi(2) + (p.pos.z - p.prev.z).powi(2)).sqrt();
         if p.on_ground && walked > 0.0 {
             p.step_distance += walked;
@@ -1443,6 +1462,7 @@ impl Game {
             }
             p.pos.y += 0.1;
         }
+        p.fall_distance = 0.0;
         p.prev = p.pos;
         self.events.push(GameEvent::simple("teleport", id));
     }
@@ -1611,6 +1631,52 @@ pub fn choose_block(name: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn landing_emits_one_sound_at_the_minecraft_thresholds() {
+        let mut game = Game::new();
+        let id = game.add_player("A".into());
+        let floor = game.spawn.y.floor() as i32;
+        game.world.set(0, floor, 0, id_of("stone") as u16);
+        for (height, expected) in [(3, None), (4, Some("fall_small")), (7, Some("fall_small")), (8, Some("fall_big"))] {
+            let p = game.players.get_mut(&id).unwrap();
+            p.pos = Vec3 { x: 0.5, y: (floor + 1 + height) as f64, z: 0.5 };
+            p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+            p.on_ground = false;
+            game.events.clear();
+            for _ in 0..60 {
+                game.mv(id);
+            }
+            let sounds: Vec<_> = game.events.iter().filter(|e| e.kind.starts_with("fall_")).map(|e| e.kind.as_str()).collect();
+            assert_eq!(sounds, expected.into_iter().collect::<Vec<_>>(), "height {height}");
+        }
+    }
+
+    #[test]
+    fn buttons_power_map_predicates_until_their_release_tick() {
+        let mut game = Game::new();
+        let player = game.add_player("A".into());
+        game.command(player, "/parkour");
+        game.update();
+        game.parkour_env(|mcf, env| {
+            let ctx = crate::mcf::Ctx::at((0.0, 0.0, 0.0));
+            for (name, duration) in [("stone_button", 20), ("oak_button", 30)] {
+                let spec = format!("{}[face=wall,facing=east,powered=false]", name);
+                let off = mcf.block_id(&spec).unwrap();
+                mcf.set_block(env, 0, 10, 766, off);
+                mcf.interact(env, 1, 0, 10, 766);
+                mcf.line(env, "execute if block 0 10 766 #minecraft:buttons[powered=true] run scoreboard players add #button temp 1", &ctx);
+                mcf.tick += duration - 1;
+                mcf.interact(env, 1, 0, 10, 766);
+                mcf.step_triggers(env);
+                assert_ne!(env.world.get(0, 10, 766), off);
+                mcf.tick += 1;
+                mcf.step_triggers(env);
+                assert_eq!(env.world.get(0, 10, 766), off);
+            }
+            assert_eq!(mcf.score("temp", "#button"), Some(2));
+        });
+    }
 
     #[test]
     fn parkour_datapack_runs_and_commands_work() {

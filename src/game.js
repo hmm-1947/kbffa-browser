@@ -28,6 +28,7 @@ export class Player {
     this.act = { attack: false, breakHeld: false, useHeld: false, sprintTap: false }
     this.slot = 0
     this.jumpTicks = 0
+    this.fallDistance = 0
     this.stepDistance = 0
     this.hurtTime = 0
     this.hurtAnim = 0
@@ -129,6 +130,7 @@ export class Game {
     p.bowTicks = -1
     p.wantSprint = false
     p.sprinting = false
+    p.fallDistance = 0
     p.stepDistance = 0
     p.lastAttacker = null
     p.slot = 0
@@ -273,7 +275,7 @@ export class Game {
     }
   }
 
-  move(p) {
+  move(p, trackFalls = true) {
     const inp = p.input
     const v = p.vel
     p.sneaking = inp.sneak
@@ -351,6 +353,7 @@ export class Game {
       v.y *= 0.05
       v.z *= 0.25
     }
+    const startY = p.pos.y
     const vy0 = v.y
     moveEntity(this.world, p, v.x, v.y, v.z)
     if (vy0 < 0 && v.y === 0 && !p.sneaking && w.flagsAt(bx, Math.floor(p.pos.y - 0.2), bz) & 8) {
@@ -361,6 +364,15 @@ export class Game {
       v.x = 0
       v.y = 0
       v.z = 0
+    }
+    if (trackFalls) {
+      if (inWater || inLava || inWeb || climbing || levitation !== null || (vy0 < 0 && v.y > 0)) p.fallDistance = 0
+      else p.fallDistance += Math.max(0, startY - p.pos.y)
+      if (p.onGround) {
+        const power = Math.floor(p.fallDistance + 1e-6 - 3)
+        if (power > 0) this.events.push({ type: power > 4 ? 'fall_big' : 'fall_small', id: p.id, block: w.get(bx, Math.floor(p.pos.y - 0.01), bz) })
+        p.fallDistance = 0
+      }
     }
     const walked = Math.hypot(p.pos.x - p.prev.x, p.pos.z - p.prev.z)
     if (p.onGround && walked > 0) {
@@ -702,6 +714,7 @@ export class Game {
         z += n.z * 0.31
       } else if (n.y < 0) y -= 1.8
     }
+    o.fallDistance = 0
     o.pos.x = x
     o.pos.y = y
     o.pos.z = z

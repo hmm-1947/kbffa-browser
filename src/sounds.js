@@ -23,6 +23,10 @@ function stepVariants(material, count) {
 }
 
 const SOUND_FILES = {
+  stone_button: ['stone_button'],
+  wood_button: ['wood_button'],
+  fall_big: ['fallbig'],
+  fall_small: ['fallsmall'],
   countdown_tick: ['countdown_tick'],
   chicken_egg: ['chicken_egg'],
   grass_break: ['grass_break_1', 'grass_break_2', 'grass_break_3', 'grass_break_4'],

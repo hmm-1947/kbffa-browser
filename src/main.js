@@ -301,19 +301,18 @@ async function main() {
       const s = m.scale
       m.head.position.y = 24 * s
       m.body.position.y = 24 * s
-      m.armR.position.y = 22 * s
-      m.armL.position.y = 22 * s
       m.legR.position.z = 0
       m.legL.position.z = 0
-      m.armR.position.x = -6 * s
-      m.armL.position.x = 6 * s
+      m.armR.position.set(-5 * s, 22 * s, 0)
+      m.armL.position.set(5 * s, 22 * s, 0)
+      syncHeldItem(m, p)
       m.body.rotation.x = 0
       m.body.rotation.y = 0
       m.armR.rotation.y = m.armL.rotation.y = 0
       m.armR.rotation.z = m.armL.rotation.z = 0
       m.legR.rotation.x = sw * 1.4
       m.legL.rotation.x = -sw * 1.4
-      m.armR.rotation.x = -sw
+      m.armR.rotation.x = m.heldMesh ? -sw * 0.5 - Math.PI / 10 : -sw
       m.armL.rotation.x = sw
       if (p.sneaking) {
         m.body.rotation.x = 0.5
@@ -334,9 +333,9 @@ async function main() {
         const bodyYaw = Math.sin(Math.sqrt(attackTime) * Math.PI * 2) * 0.2
         m.body.rotation.y = bodyYaw
         m.armR.position.z = Math.sin(bodyYaw) * 5 * s
-        m.armR.position.x = -6 * s - Math.cos(bodyYaw) * 5 * s
+        m.armR.position.x = -Math.cos(bodyYaw) * 5 * s
         m.armL.position.z = -Math.sin(bodyYaw) * 5 * s
-        m.armL.position.x = 6 * s + Math.cos(bodyYaw) * 5 * s
+        m.armL.position.x = Math.cos(bodyYaw) * 5 * s
         m.armR.rotation.y += bodyYaw * 2
         m.armL.rotation.y += bodyYaw
         const swing = 1 - Math.pow(1 - attackTime, 4)
@@ -434,6 +433,42 @@ async function main() {
       return 'bow' + (bt < 0 ? -1 : f >= 0.9 ? 2 : f > 0.65 ? 1 : 0)
     }
     return def.type
+  }
+  const remoteBlockGeometry = new Map()
+  const syncHeldItem = (model, player) => {
+    const type = online ? player.heldItem : C.HOTBAR[player.slot]?.type
+    const block = online ? player.heldBlock : C.PLACE_BLOCK
+    let key = type || 'empty'
+    if (game.map?.parkour || (type === 'pearl' && player.pearls <= 0)) key = 'empty'
+    else if (type === 'block') key = 'block:' + block
+    else if (type === 'bow') {
+      const ticks = player.bowTicks ?? -1
+      key = 'bow' + (ticks < 0 ? -1 : ticks >= 18 ? 2 : ticks > 13 ? 1 : 0)
+    }
+    if (model.heldKey === key) return
+    model.heldKey = key
+    if (model.heldMesh) model.armR.remove(model.heldMesh)
+    model.heldMesh = null
+    if (key === 'empty') return
+
+    let mesh
+    if (type === 'block') {
+      const id = ID[block]
+      if (!id) return
+      if (!remoteBlockGeometry.has(id)) remoteBlockGeometry.set(id, blockCubeGeometry(atlas, id))
+      mesh = new THREE.Mesh(remoteBlockGeometry.get(id), chunkMat)
+    } else {
+      const source = held[key]?.children[0]
+      if (!source) return
+      mesh = new THREE.Mesh(source.geometry, source.material)
+    }
+    const flat = type === 'block' || type === 'plate'
+    mesh.scale.setScalar(flat ? 0.34 : 0.58)
+    mesh.position.set(-model.scale, -8.5 * model.scale, flat ? 0.15 : 0.12)
+    if (type === 'plate') mesh.position.y += 0.15
+    mesh.rotation.y = flat ? Math.PI / 4 : -Math.PI / 2
+    model.armR.add(mesh)
+    model.heldMesh = mesh
   }
   const handGroup = (k) => (k && k.startsWith('bow') ? 'bow' : k)
   const handTick = () => {
@@ -815,7 +850,7 @@ async function main() {
   }
   const joinSelected = () => {
     if (!selectedServer) return
-    if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server…')
+    if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦')
     sendAccountMessage(socket, { type: 'join', server: selectedServer, name: playerName.value.trim() })
   }
   const drawServers = (servers) => {
@@ -828,7 +863,9 @@ async function main() {
       row.className = 'sl-entry' + (selectedServer === server.id ? ' selected' : '')
       row.dataset.id = server.id
       const icon = document.createElement('div')
+      const isParkour = server.id === 'parkour'
       icon.className = 'sl-icon'
+      icon.style.backgroundImage = isParkour ? 'url(/maps/parkour-icon.png)' : 'url(/maps/kbffa-icon.png)'
       icon.innerHTML = '<div class="sl-join"></div><div class="sl-hot"></div>'
       const name = document.createElement('div')
       name.className = 'sl-name'
@@ -836,11 +873,11 @@ async function main() {
       const motd1 = document.createElement('div')
       motd1.className = 'sl-motd'
       motd1.style.top = 'calc(14px * var(--s))'
-      mcSet(motd1, 'Knockback FFA', '#808080')
+      mcSet(motd1, isParkour ? 'Parkour' : 'Knockback FFA', '#808080')
       const motd2 = document.createElement('div')
       motd2.className = 'sl-motd'
       motd2.style.top = 'calc(23px * var(--s))'
-      mcSet(motd2, 'Knock everyone into the void', '#808080')
+      mcSet(motd2, isParkour ? 'Jump through Parkour Paradise' : 'Knock everyone into the void', '#808080')
       const status = document.createElement('div')
       status.className = 'sl-status'
       status.style.right = 'calc(22px * var(--s))'
@@ -1017,7 +1054,7 @@ async function main() {
       local.yaw = r.yaw
       if (r.stopSprint) local.wantSprint = false
       local.act.sprintTap = !!r.sprint
-      game.move(local)
+      game.move(local, false)
     }
     game.events.length = eventCount
     local.yaw = cur.yaw
@@ -1218,8 +1255,8 @@ async function main() {
     if (activeServer) {
       receivedMapSnapshot = false
       connectionStatus.hidden = false
-      connectionStatus.textContent = 'Reconnecting to server…'
-    } else joinError.textContent = 'Connecting to server…'
+      connectionStatus.textContent = 'Reconnecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
+    } else joinError.textContent = 'Connecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
     clearTimeout(reconnectTimer)
     reconnectTimer = setTimeout(() => {
       lastNetworkSnapshot = performance.now()
@@ -2144,7 +2181,7 @@ async function main() {
       local.act.attack = local.act.useClick = local.act.usePending = false
       if (silence > 750 && connectionStatus.hidden) {
         connectionStatus.hidden = false
-        connectionStatus.textContent = 'Waiting for server…'
+        connectionStatus.textContent = 'Waiting for serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
       }
       if (socket && silence > 5000) reconnect()
       return
@@ -2184,7 +2221,7 @@ async function main() {
     pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint })
     if (pendingInputs.length > 60) pendingInputs.shift()
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
-    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local)
+    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local, false)
   }
 
   const hurtCam = { time: 0, yaw: 0 }
@@ -2200,6 +2237,11 @@ async function main() {
       // the local player. This keeps bot sounds from stacking on top of one
       // another while retaining every player action's Minecraft event mapping.
       if (ev.id === local.id) {
+        if (ev.type === 'fall_small' || ev.type === 'fall_big') {
+          playSound(ev.type)
+          const block = BLOCK_DEFS[ev.block + (game.map?.parkour ? game.map.base : 0)]
+          playSound((block?.step || 'stone') + '_step', { volume: 0.5, pitch: 0.75 })
+        }
         if (ev.type === 'hurt') {
           hurtCam.time = 10
           hurtCam.yaw = Number.isFinite(ev.angle) ? ev.angle - (local.yaw * 180) / Math.PI : 0
