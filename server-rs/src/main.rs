@@ -8,6 +8,7 @@ mod progress;
 mod raycast;
 mod serialize;
 mod stats;
+mod local_accounts;
 mod world;
 
 use futures_util::{SinkExt, StreamExt};
@@ -82,26 +83,26 @@ impl Server {
         ])
     }
 
-    async fn all_stats(&self) -> Value {
-        let mut scores = self.stats.data.lock().await.clone();
-        let mut list = Vec::new();
-        {
-            let game = self.game.lock().await;
-            for player in game.players.values() {
-                scores.remove(&player.name.to_lowercase());
-                let mut row = serde_json::to_value(&player.stats).unwrap();
-                row["name"] = json!(player.name);
-                row["online"] = json!(true);
-                list.push(row);
+    async fn leaderboard(&self) -> Result<Value, &'static str> {
+        let mut scores: HashMap<_, _> = self.accounts.leaderboard().await?.into_iter()
+            .map(|(uid, name, stats)| (uid, (name, stats, false))).collect();
+        let game = self.game.lock().await;
+        for player in game.players.values() {
+            if let Some(uid) = &player.account_uid {
+                scores.insert(uid.clone(), (player.name.clone(), SavedStats::from(&player.stats), true));
             }
         }
-        for (name, stats) in scores {
+        let mut rows: Vec<_> = scores.into_values().collect();
+        rows.sort_by(|a, b| b.1.kills.cmp(&a.1.kills)
+            .then_with(|| b.1.max_kill_streak.cmp(&a.1.max_kill_streak))
+            .then_with(|| a.0.cmp(&b.0)));
+        Ok(json!(rows.into_iter().take(100).enumerate().map(|(index, (name, stats, online))| {
             let mut row = serde_json::to_value(stats).unwrap();
             row["name"] = json!(name);
-            row["online"] = json!(false);
-            list.push(row);
-        }
-        json!(list)
+            row["online"] = json!(online);
+            row["rank"] = json!(index + 1);
+            row
+        }).collect::<Vec<_>>()))
     }
 }
 
@@ -203,7 +204,11 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     }
 
     if mtype == "all_stats" {
-        let _ = tx.send(json!({ "type": "all_stats", "players": server.all_stats().await }).to_string().into()).await;
+        let response = match server.leaderboard().await {
+            Ok(players) => json!({ "type": "all_stats", "players": players }),
+            Err(error) => json!({ "type": "all_stats", "error": error }),
+        };
+        let _ = tx.send(response.to_string().into()).await;
         return;
     }
 
@@ -267,6 +272,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             let id = g.add_player(name.clone());
             if let Some(p) = g.players.get_mut(&id) {
                 if let Some(uid) = &account {
+                    p.account_uid = Some(uid.clone());
                     p.account_stats = Some(server.accounts.record(uid.clone(), name.clone(), saved.clone()));
                 }
                 p.stats.kills = saved.kills;
@@ -295,6 +301,21 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         }
     };
     let mut g = server.game.lock().await;
+    if mtype == "get_skin" {
+        let target = m["playerId"].as_u64().and_then(|id| g.players.get(&id));
+        let requester = g.players.get(&player_id);
+        if let (Some(target), Some(requester)) = (target, requester) {
+            if target.parkour == requester.parkour {
+                let response = json!({
+                    "type": "skin", "playerId": target.id,
+                    "revision": target.skin_revision, "pixels": target.skin
+                });
+                drop(g);
+                let _ = tx.send(response.to_string().into()).await;
+            }
+        }
+        return;
+    }
     if mtype == "input" && m.get("mapRevision").and_then(Value::as_u64).is_some_and(|rev| rev != g.map_revision) {
         return;
     }
@@ -302,6 +323,25 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         Some(p) => p,
         None => return,
     };
+
+    if mtype == "set_skin" {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let skin = match m.get("pixels") {
+            Some(Value::Null) => None,
+            Some(Value::String(data)) if data.len() == 21848 => {
+                if !STANDARD.decode(data).is_ok_and(|bytes| bytes.len() == 64 * 64 * 4) {
+                    return;
+                }
+                Some(data.clone())
+            }
+            _ => return,
+        };
+        if p.skin != skin {
+            p.skin = skin;
+            p.skin_revision = p.skin_revision.wrapping_add(1).max(1);
+        }
+        return;
+    }
 
     if mtype == "input" {
         let num = |k: &str, d: f64| m.get(k).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).unwrap_or(d);
@@ -444,7 +484,7 @@ async fn main() {
     game.progress = progress;
 
     let server = Arc::new(Server {
-        accounts: Arc::new(account::Accounts::new()),
+        accounts: Arc::new(account::Accounts::for_server(&root).await.expect("open account storage")),
         root: root.clone(),
         game: Mutex::new(game),
         clients: Mutex::new(HashMap::new()),
@@ -478,14 +518,7 @@ async fn main() {
                             let mut data = server.stats.data.lock().await;
                             for p in g.players.values() {
                                 let Some(writer) = &p.account_stats else { continue; };
-                                let current = SavedStats {
-                                    kills: p.stats.kills,
-                                    deaths: p.stats.deaths,
-                                    max_kill_streak: p.stats.max_kill_streak,
-                                    death_streak: p.stats.death_streak,
-                                    pearls_thrown: p.stats.pearls_thrown,
-                                    blocks_placed: p.stats.blocks_placed,
-                                };
+                                let current = SavedStats::from(&p.stats);
                                 writer.send_if_modified(|previous| {
                                     if *previous == current { false } else { *previous = current.clone(); true }
                                 });
@@ -533,7 +566,7 @@ async fn main() {
                         return Ok::<_, std::io::Error>(Response::builder().status(204).header("cache-control","no-store").body(Full::new(Bytes::new())).unwrap());
                     }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
-                        match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(8192), max_frame_size: Some(8192), ..Default::default() })) {
+                        match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(24 * 1024), max_frame_size: Some(24 * 1024), ..Default::default() })) {
                             Ok((response, ws_fut)) => {
                                 let server = server.clone();
                                 tokio::spawn(async move {

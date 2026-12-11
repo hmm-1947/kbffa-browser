@@ -106,6 +106,10 @@ export function setPixelText(el, str, scale = 2, color = '#e0e0e0', shadow = tru
   el.textContent = ''
   el.classList.add('px-text')
   const c = makeBitmapTextCanvas(str, scale, color, shadow)
+  if (!el.closest('.count, .cd')) {
+    c.style.width = `calc(${c.width / 2}px * var(--s))`
+    c.style.height = `calc(${c.height / 2}px * var(--s))`
+  }
   el.appendChild(c)
   return c
 }

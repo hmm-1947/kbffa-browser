@@ -275,7 +275,7 @@ export class Game {
     }
   }
 
-  move(p, trackFalls = true) {
+  move(p, trackFalls = true, drawingBow = p.bowTicks >= 0) {
     const inp = p.input
     const v = p.vel
     p.sneaking = inp.sneak
@@ -283,7 +283,7 @@ export class Game {
     if (p.hurtAnim > 0) p.hurtAnim--
     if (p.act.sprintTap && inp.fwd > 0 && !p.sneaking) p.wantSprint = true
     p.act.sprintTap = false
-    if (inp.fwd <= 0 || p.sneaking) p.wantSprint = false
+    if (inp.fwd <= 0 || p.sneaking || drawingBow) p.wantSprint = false
     if (p.wantSprint && p.hCollide) p.wantSprint = false
     p.sprinting = p.wantSprint
     if (Math.abs(v.x) < 0.005) v.x = 0
@@ -323,6 +323,10 @@ export class Game {
     if (p.sneaking) {
       strafe *= 0.3
       fwd *= 0.3
+    }
+    if (drawingBow) {
+      strafe *= 0.2
+      fwd *= 0.2
     }
     const f4 = p.onGround ? slip * 0.91 : 0.91
     let base = 0.1 * (p.sprinting ? 1.3 : 1)
@@ -424,7 +428,7 @@ export class Game {
   }
 
   hit(v, a) {
-    if (this.isSpawnProtected(v.pos) || this.isSpawnProtected(a.pos)) return false
+    if (this.inSpawnCombatZone(v.pos) || this.inSpawnCombatZone(a.pos)) return false
     if (v.hurtTime > C.HURT_RESISTANT / 2) return false
     v.hurtTime = C.HURT_RESISTANT
     v.hurtAnim = 10
@@ -747,6 +751,14 @@ export class Game {
   isSpawnProtected(pos) {
     const s = this.map.spawn
     return Math.abs(pos.x - s.x) <= 2 && Math.abs(pos.z - s.z) <= 2 && pos.y >= s.y - 1 && pos.y <= s.y + 2
+  }
+
+  inSpawnCombatZone(pos) {
+    if (this.map.parkour) return false
+    const s = this.map.spawn
+    const x = Math.floor(Math.abs(pos.x - s.x) + 0.2)
+    const z = Math.floor(Math.abs(pos.z - s.z) + 0.2)
+    return Math.max(x, z) <= 5 && x + z <= 7 && pos.y >= s.y - 1 && pos.y <= s.y + 4
   }
 
   expire() {

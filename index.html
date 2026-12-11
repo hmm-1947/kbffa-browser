@@ -16,6 +16,7 @@
   <div id="connectionStatus" role="status" hidden></div>
   <div id="menu">
     <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
+    <button id="skinButton" type="button" class="mc-btn sl-skin sl-w74">Skin...</button>
     <div id="serverList" class="sl-list" tabindex="-1"></div>
     <div id="slScroll" class="sl-sb"><div class="sl-sb-thumb"></div></div>
     <div id="joinError" class="sl-error"></div>
@@ -29,9 +30,27 @@
       <div class="sl-row">
         <button id="refreshServers" type="button" class="mc-btn sl-w74">Refresh</button>
         <button id="googleAccount" type="button" class="mc-btn sl-w100x">Sign in with Google</button>
+        <button id="leaderboardButton" type="button" class="mc-btn sl-w100">Leaderboard</button>
       </div>
     </div>
   </div>
+  <dialog id="skinDialog" class="skin-dialog" aria-label="Player skin">
+    <h2 class="mc-title">Player Skin</h2>
+    <div class="skin-layout">
+      <canvas id="skinPreview" class="skin-preview" aria-label="3D player skin preview"></canvas>
+      <div class="skin-controls">
+        <p class="skin-format">Classic 64 × 64 PNG</p>
+        <input id="skinFile" type="file" accept="image/png,.png" hidden>
+        <button id="chooseSkin" type="button" class="mc-btn" aria-label="Choose Skin">Choose Skin...</button>
+        <p id="skinFilename" class="skin-filename"></p>
+        <button id="resetSkin" type="button" class="mc-btn" aria-label="Use Default">Use Default</button>
+        <p id="skinStatus" class="skin-status" role="status"></p>
+      </div>
+    </div>
+    <form method="dialog" class="skin-footer">
+      <button class="mc-btn" aria-label="Done">Done</button>
+    </form>
+  </dialog>
   <div id="signOutConfirm" class="mc-screen sl-dialog">
     <div class="mc-title" id="signOutTitle"></div>
     <div class="mc-buttons mc-buttons-row">
@@ -50,42 +69,29 @@
   </div>
   <div id="pauseBlur"></div>
   <div id="pause" class="mc-screen">
-    <div class="mc-title">Game menu</div>
-    <div class="mc-buttons">
-      <button id="btnResume" class="mc-btn">Back to game</button>
-      <button id="btnStats" class="mc-btn">Statistics</button>
-      <button id="btnChangeBlocks" class="mc-btn">Change Blocks...</button>
+    <div class="mc-title">Game Menu</div>
+    <div class="mc-grid">
+      <button id="btnResume" class="mc-btn mc-span2">Back to Game</button>
+      <button id="btnStats" class="mc-btn">Leaderboard</button>
+      <button id="btnChangeBlocks" class="mc-btn">Change Blocks</button>
       <button id="btnControls" class="mc-btn">Controls...</button>
       <button id="btnOptions" class="mc-btn">Options...</button>
-      <button id="btnBackToServerList" class="mc-btn">Back to server list</button>
+      <button id="btnBackToServerList" class="mc-btn mc-span2 mc-gap-top">Back to Server List</button>
     </div>
   </div>
   <div id="options" class="mc-screen">
     <div class="mc-title">Options</div>
-    <div class="mc-row">
-      <span class="mc-label">Sprint</span>
-      <button id="btnToggleSprint" class="mc-btn mc-wide"></button>
-    </div>
-    <div class="mc-row">
-      <span class="mc-label">Mouse Sensitivity</span>
+    <div class="mc-grid mc-grid-opt">
+      <button id="btnToggleSprint" class="mc-btn"></button>
       <div class="mc-slider" id="sldSens"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
-    </div>
-    <div class="mc-row">
-      <span class="mc-label">FOV</span>
       <div class="mc-slider" id="sldFov"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
-    </div>
-    <div class="mc-row">
-      <span class="mc-label">GUI Scale</span>
-      <button id="btnGuiScale" class="mc-btn mc-wide"></button>
-    </div>
-    <div class="mc-row">
-      <span class="mc-label">Master Volume</span>
       <div class="mc-slider" id="sldVolume"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
-    </div>
-    <div class="mc-buttons">
+      <button id="btnGuiScale" class="mc-btn"></button>
       <button id="btnHotbarOpen" class="mc-btn">Customize Hotbar...</button>
       <button id="btnChatSettingsOpen" class="mc-btn">Chat Settings...</button>
       <button id="btnResetSettings" class="mc-btn">Reset to Default</button>
+    </div>
+    <div class="mc-buttons mc-done">
       <button id="btnOptionsDone" class="mc-btn">Done</button>
     </div>
   </div>
@@ -97,7 +103,7 @@
     </div>
   </div>
   <div id="stats" class="mc-screen mc-screen-wide">
-    <div class="mc-title">Statistics</div>
+    <div class="mc-title">Leaderboard</div>
     <div class="mc-buttons mc-buttons-row mc-stats-tabs">
       <button id="btnStatsOnline" class="mc-btn">Online</button>
       <button id="btnStatsOffline" class="mc-btn">Offline</button>
@@ -122,25 +128,16 @@
   </div>
   <div id="chatSettings" class="mc-screen">
     <div class="mc-title">Chat Settings</div>
-    <div class="mc-buttons mc-buttons-row mc-chatpos-tabs">
+    <div class="mc-grid mc-grid-opt">
       <button id="btnChatTL" class="mc-btn">Top Left</button>
       <button id="btnChatTR" class="mc-btn">Top Right</button>
       <button id="btnChatBL" class="mc-btn">Bottom Left</button>
       <button id="btnChatBR" class="mc-btn">Bottom Right</button>
-    </div>
-    <div class="mc-row">
-      <span class="mc-label">Chat Length</span>
       <div class="mc-slider" id="sldChatLen"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
-    </div>
-    <div class="mc-row">
-      <span class="mc-label">Chat Text Opacity</span>
       <div class="mc-slider" id="sldChatTextOpacity"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
-    </div>
-    <div class="mc-row">
-      <span class="mc-label">Text Background Opacity</span>
       <div class="mc-slider" id="sldChatOpacity"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
     </div>
-    <div class="mc-buttons">
+    <div class="mc-buttons mc-done">
       <button id="btnChatSettingsDone" class="mc-btn">Done</button>
     </div>
   </div>

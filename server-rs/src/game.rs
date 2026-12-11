@@ -83,6 +83,9 @@ impl Default for PlayerStats {
 }
 
 pub struct Player {
+    pub account_uid: Option<String>,
+    pub skin: Option<String>,
+    pub skin_revision: u32,
     pub account_stats: Option<tokio::sync::watch::Sender<crate::stats::SavedStats>>,
     pub id: u64,
     pub name: String,
@@ -145,6 +148,9 @@ impl Player {
         Player {
             id,
             name,
+            account_uid: None,
+            skin: None,
+            skin_revision: 0,
             account_stats: None,
             is_bot,
             pos: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
@@ -838,7 +844,7 @@ impl Game {
             p.want_sprint = true;
         }
         p.act.sprint_tap = false;
-        if inp.fwd <= 0.0 || p.sneaking {
+        if inp.fwd <= 0.0 || p.sneaking || p.bow_ticks >= 0 {
             p.want_sprint = false;
         }
         if p.want_sprint && p.h_collide {
@@ -905,6 +911,10 @@ impl Game {
         if p.sneaking {
             strafe *= 0.3;
             fwd *= 0.3;
+        }
+        if p.bow_ticks >= 0 {
+            strafe *= 0.2;
+            fwd *= 0.2;
         }
         let f4 = if p.on_ground { slip * 0.91 } else { 0.91 };
         let mut base = 0.1 * if p.sprinting { 1.3 } else { 1.0 };
@@ -1057,13 +1067,22 @@ impl Game {
         (pos.x - s.x).abs() <= 2.0 && (pos.z - s.z).abs() <= 2.0 && pos.y >= s.y - 1.0 && pos.y <= s.y + 2.0
     }
 
+    fn in_spawn_combat_zone(&self, pos: &Vec3) -> bool {
+        let s = &self.spawn;
+        // Both arena maps share this island footprint at the spawn level.
+        // Include players whose hitbox still overlaps the edge of the platform.
+        let x = ((pos.x - s.x).abs() + 0.2).floor();
+        let z = ((pos.z - s.z).abs() + 0.2).floor();
+        x.max(z) <= 5.0 && x + z <= 7.0 && pos.y >= s.y - 1.0 && pos.y <= s.y + 4.0
+    }
+
     fn hit(&mut self, victim: u64, attacker: u64) -> bool {
         let (vpos, apos) = {
             let v = self.players.get(&victim).unwrap();
             let a = self.players.get(&attacker).unwrap();
             (v.pos, a.pos)
         };
-        if self.is_spawn_protected(&vpos) || self.is_spawn_protected(&apos) {
+        if self.in_spawn_combat_zone(&vpos) || self.in_spawn_combat_zone(&apos) {
             return false;
         }
         let v = self.players.get_mut(&victim).unwrap();
@@ -1631,6 +1650,22 @@ pub fn choose_block(name: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combat_is_blocked_at_the_spawn_island_edges() {
+        let mut game = Game::new();
+        let attacker = game.add_player("Attacker".into());
+        let victim = game.add_player("Victim".into());
+        let outside = Vec3 { x: 8.0, y: 101.0, z: 0.5 };
+        game.players.get_mut(&attacker).unwrap().pos = outside;
+        for (x, y, z) in [(5.75, 101.0, 2.75), (-4.7, 102.3, -1.5), (3.5, 104.0, 3.5)] {
+            game.players.get_mut(&victim).unwrap().pos = Vec3 { x, y, z };
+            assert!(!game.hit(victim, attacker));
+            assert!(!game.hit(attacker, victim));
+        }
+        game.players.get_mut(&victim).unwrap().pos = Vec3 { x: 6.3, y: 101.0, z: 0.5 };
+        assert!(game.hit(victim, attacker));
+    }
 
     #[test]
     fn landing_emits_one_sound_at_the_minecraft_thresholds() {

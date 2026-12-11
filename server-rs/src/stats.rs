@@ -20,6 +20,19 @@ pub struct SavedStats {
     pub blocks_placed: i64,
 }
 
+impl From<&crate::game::PlayerStats> for SavedStats {
+    fn from(stats: &crate::game::PlayerStats) -> Self {
+        Self {
+            kills: stats.kills,
+            deaths: stats.deaths,
+            max_kill_streak: stats.max_kill_streak,
+            death_streak: stats.death_streak,
+            pearls_thrown: stats.pearls_thrown,
+            blocks_placed: stats.blocks_placed,
+        }
+    }
+}
+
 pub struct StatsStore {
     path: PathBuf,
     pub data: Mutex<HashMap<String, SavedStats>>,

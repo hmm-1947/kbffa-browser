@@ -1,4 +1,5 @@
 use crate::stats::SavedStats;
+use crate::local_accounts::LocalAccounts;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -16,6 +17,7 @@ const AUDIENCE: &str = "//iam.googleapis.com/projects/911876914142/locations/glo
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Accounts {
+    local: Option<LocalAccounts>,
     client: Client,
     api_key: String,
     token: Mutex<Option<(Instant, String)>>,
@@ -40,6 +42,23 @@ mod tests {
             .identity(&json!(format!("x.{claims}.x")))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn local_accounts_keep_names_and_stats_across_restarts() {
+        let path = std::env::temp_dir().join(format!("kbffa-account-test-{:032x}.json", rand::random::<u128>()));
+        let local = LocalAccounts::open(path.clone()).await.unwrap();
+        local.claim("google-1", None, "PlayerOne", 12).await.unwrap();
+        assert!(local.claim("google-2", None, "playerone", 13).await.is_err());
+        let initial = SavedStats::default();
+        let next = SavedStats { kills: 3, max_kill_streak: 2, ..SavedStats::default() };
+        local.record("google-1", &initial, &next).await.unwrap();
+        let reopened = LocalAccounts::open(path.clone()).await.unwrap();
+        assert_eq!(reopened.owner("PLAYERONE").await.as_deref(), Some("google-1"));
+        assert_eq!(reopened.get("google-1").await.stats.kills, 3);
+        assert_eq!(reopened.records().await.len(), 1);
+        assert_eq!(Accounts::parse_stats(&json!({"name":{"stringValue":"PlayerOne"}})).unwrap().kills, 0);
+        tokio::fs::remove_file(path).await.unwrap();
     }
 
     #[tokio::test]
@@ -110,6 +129,7 @@ impl Accounts {
         let config: Value =
             serde_json::from_str(include_str!("../../src/firebase-config.json")).unwrap();
         Self {
+            local: None,
             client: Client::builder()
                 .timeout(Duration::from_secs(8))
                 .build()
@@ -122,6 +142,20 @@ impl Accounts {
             profiles: Default::default(),
             owners: Default::default(),
         }
+    }
+
+    pub async fn for_server(root: &std::path::Path) -> std::io::Result<Self> {
+        let mut accounts = Self::new();
+        let cloud = std::env::var_os("VERCEL").is_some()
+            || std::env::var_os("VERCEL_OIDC_TOKEN").is_some()
+            || std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").is_some()
+            || std::env::var("KBFFA_LOCAL_FIREBASE_CLI").as_deref() == Ok("1");
+        if !cloud {
+            let data = root.join("data");
+            tokio::fs::create_dir_all(&data).await?;
+            accounts.local = Some(LocalAccounts::open(data.join("accounts.json")).await?);
+        }
+        Ok(accounts)
     }
 
     pub async fn identity(&self, token: &Value) -> Result<Option<String>> {
@@ -287,15 +321,25 @@ impl Accounts {
     }
 
     pub async fn load(&self, uid: &str) -> Result<SavedStats> {
+        if let Some(local) = &self.local {
+            return Ok(local.get(uid).await.stats);
+        }
         let Some(doc) = self
             .document(&format!("{DOCUMENTS}/kbffaPlayers/{uid}"))
             .await?
         else {
             return Ok(SavedStats::default());
         };
+        Self::parse_stats(&doc["fields"])
+    }
+
+    fn parse_stats(fields: &Value) -> Result<SavedStats> {
         let mut values = serde_json::to_value(SavedStats::default()).unwrap();
         for (key, value) in values.as_object_mut().unwrap() {
-            let n = doc["fields"][key]["integerValue"]
+            if fields[key].is_null() {
+                continue;
+            }
+            let n = fields[key]["integerValue"]
                 .as_str()
                 .and_then(|x| x.parse::<i64>().ok())
                 .ok_or("Invalid saved stats.")?;
@@ -305,6 +349,10 @@ impl Accounts {
     }
 
     pub async fn profile(&self, uid: &str) -> Result<(Option<String>, i64)> {
+        if let Some(local) = &self.local {
+            let row = local.get(uid).await;
+            return Ok(((!row.name.is_empty()).then_some(row.name), row.changed_at));
+        }
         if let Some(p) = self.profiles.lock().unwrap().get(uid) {
             return Ok(p.clone());
         }
@@ -324,6 +372,12 @@ impl Accounts {
     }
 
     pub async fn name_owner(&self, name: &str) -> Result<Option<String>> {
+        if let Some(local) = &self.local {
+            return Ok(local.owner(name).await);
+        }
+        if std::env::var("KBFFA_OFFLINE").as_deref() == Ok("1") && std::env::var_os("VERCEL").is_none() {
+            return Ok(None);
+        }
         let key = name.to_lowercase();
         if let Some((until, owner)) = self.owners.lock().unwrap().get(&key) {
             if *until > Instant::now() {
@@ -339,6 +393,9 @@ impl Accounts {
     }
 
     pub async fn claim_name(&self, uid: &str, old: Option<&str>, name: &str, now: i64) -> Result<()> {
+        if let Some(local) = &self.local {
+            return local.claim(uid, old, name, now).await;
+        }
         let failed = "Could not save your name. Try again.";
         let key = name.to_lowercase();
         let mut writes = Vec::new();
@@ -369,11 +426,40 @@ impl Accounts {
             drop(owners);
             self.profiles.lock().unwrap().insert(uid.to_owned(), (Some(name.to_owned()), now));
             Ok(())
-        } else if r.status().is_client_error() {
+        } else if r.status().as_u16() == 409 {
             Err("That name is already taken.")
         } else {
             Err(failed)
         }
+    }
+
+    pub async fn leaderboard(&self) -> Result<Vec<(String, String, SavedStats)>> {
+        if let Some(local) = &self.local {
+            return Ok(local.records().await.into_iter().map(|(uid, row)| (uid, row.name, row.stats)).collect());
+        }
+        let failed = "Could not load the leaderboard. Try again.";
+        let token = self.bearer().await?;
+        let mut page = String::new();
+        let mut rows = Vec::new();
+        loop {
+            let body: Value = self.client.get(format!("{API}/{DOCUMENTS}/kbffaPlayers"))
+                .bearer_auth(&token)
+                .query(&[("pageSize", "300"), ("pageToken", page.as_str())])
+                .send().await.map_err(|_| failed)?
+                .error_for_status().map_err(|_| failed)?
+                .json().await.map_err(|_| failed)?;
+            for doc in body["documents"].as_array().into_iter().flatten() {
+                let fields = &doc["fields"];
+                if let (Some(path), Some(name)) = (doc["name"].as_str(), fields["name"]["stringValue"].as_str()) {
+                    if let Ok(stats) = Self::parse_stats(fields) {
+                        rows.push((path.rsplit('/').next().unwrap_or_default().to_owned(), name.to_owned(), stats));
+                    }
+                }
+            }
+            let Some(next) = body["nextPageToken"].as_str().filter(|page| !page.is_empty()) else { break };
+            page = next.to_owned();
+        }
+        Ok(rows)
     }
     pub fn record(
         self: &Arc<Self>,
@@ -392,6 +478,14 @@ impl Accounts {
             while rx.changed().await.is_ok() {
                 let next = rx.borrow_and_update().clone();
                 if prior == next {
+                    continue;
+                }
+                if let Some(local) = &service.local {
+                    while let Err(err) = local.record(&uid, &prior, &next).await {
+                        eprintln!("Retrying local account stats save: {err}");
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    prior = next;
                     continue;
                 }
                 sequence += 1;

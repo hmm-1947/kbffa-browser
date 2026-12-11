@@ -24,6 +24,13 @@ export const CONFIG = {
   FOV: 70,
   MOUSE_SENS: 0.15,
   AD: { x: 0, y: 150, z: -75, w: 36, h: 30, width: 300, height: 250, zone: 10, client: '', slot: '', testImage: '/ads/test.png' },
+  MENU_ADS: {
+    client: '',
+    width: 300,
+    height: 250,
+    left: { slot: '', image: '', href: '' },
+    right: { slot: '', image: '', href: '' }
+  },
   HOTBAR: [
     { type: 'stick', item: 'stick' },
     { type: 'bow', item: 'bow_standby' },

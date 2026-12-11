@@ -216,7 +216,7 @@ export class Hud {
   resize() {
     // guiScale 0 = Auto (largest that fits, capped at 3 as before); otherwise the
     // chosen value, clamped so it never exceeds what fits in the window.
-    const s = settings.guiScale > 0 ? Math.min(settings.guiScale, maxGuiScale()) : Math.min(3, maxGuiScale())
+    const s = settings.guiScale > 0 ? Math.min(settings.guiScale, maxGuiScale()) : Math.min(2, maxGuiScale())
     // Set on :root (not just #hud) so the pause/options/controls screens, which
     // live outside #hud, scale together with the HUD at the same "GUI scale"
     // Minecraft would pick for this window size.

@@ -6,17 +6,10 @@ let pending = false
 const button = document.getElementById('googleAccount')
 
 export function setupAccount(label, error, onUser, confirmSignOut) {
-  let restored = false
-  let previousLogin = false
-  try { previousLogin = localStorage.getItem('kbffa_google') === '1' } catch {}
   const show = () => {
     const user = account?.currentUser
     label(button, user ? 'Sign out' : 'Sign in with Google')
     button.title = user ? `Signed in as ${user.displayName || user.email}. Your stats are saved.` : 'Save your stats across games'
-    if (restored) {
-      try { localStorage.setItem('kbffa_google', user ? '1' : '0') } catch {}
-      previousLogin = Boolean(user)
-    }
     onUser(user || null)
   }
   const ready = (async () => {
@@ -27,7 +20,6 @@ export function setupAccount(label, error, onUser, confirmSignOut) {
     authApi = auth
     account = auth.getAuth(app.initializeApp(config))
     await account.authStateReady()
-    restored = true
     show()
     auth.onAuthStateChanged(account, show)
     setInterval(() => {
@@ -53,11 +45,14 @@ export function setupAccount(label, error, onUser, confirmSignOut) {
     }
   })
   return async () => {
-    if (pending) throw new Error('Finish signing in before joining.')
-    if (!previousLogin && !account?.currentUser) return { uid: null }
     await ready
-    if (!restored && previousLogin) throw new Error('Could not restore Google sign-in.')
     const user = account?.currentUser
-    return user ? { uid: user.uid, idToken: await user.getIdToken() } : { uid: null }
+    if (!user && pending) throw new Error('Finish signing in before joining.')
+    if (!user) return { uid: null }
+    try {
+      return { uid: user.uid, idToken: await user.getIdToken() }
+    } catch {
+      throw new Error('Your Google session needs to be refreshed. Sign out and sign in again.')
+    }
   }
 }

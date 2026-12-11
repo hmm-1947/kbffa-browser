@@ -13,6 +13,8 @@ import { Hud, maxGuiScale, blockIcon, itemIcon } from './hud.js'
 import { applyLoadout, commitLoadout, onLoadout, defFor } from './loadout.js'
 import { SkyLight } from './light.js'
 import { createBillboard } from './billboard.js'
+import { mountMenuAds } from './menuads.js'
+import { createSkinPreview, readSkin, savedSkin, savedSkinName, saveSkin, skinTexture } from './skins.js'
 import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
 import { overlapsSolid, playerBox } from './physics.js'
 import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS, keyLabel, CHAT_POSITIONS } from './settings.js'
@@ -237,6 +239,9 @@ async function main() {
   }
 
   const skin = makeTexture('entity', 'steve')
+  let customSkin = savedSkin()
+  let localSkinTexture = skinTexture(customSkin)
+  if (!localSkinTexture) customSkin = null
   const models = new Map()
   const makeNameSprite = (name) => {
     const cvs = makeBitmapTextCanvas(name, 2, '#ffffff')
@@ -257,6 +262,12 @@ async function main() {
     for (const [id, m] of models) {
       if (!game.players.has(id)) {
         scene.remove(m.group)
+        if (m.mat.map !== skin) m.mat.map.dispose()
+        m.group.traverse(child => { if (child.isMesh) child.geometry.dispose() })
+        m.mat.dispose()
+        m.overlay.dispose()
+        m.nameTag.material.map.dispose()
+        m.nameTag.material.dispose()
         models.delete(id)
       }
     }
@@ -282,6 +293,13 @@ async function main() {
         m.group.add(m.nameTag)
       }
       m.group.visible = p.alive
+      if (p.skinRevision && m.skinRevision !== p.skinRevision &&
+          (m.skinRequested !== p.skinRevision || performance.now() - m.skinRequestedAt > 3000) &&
+          socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'get_skin', playerId: p.id }))
+        m.skinRequested = p.skinRevision
+        m.skinRequestedAt = performance.now()
+      }
       const x = lerp(p.prev.x, p.pos.x, alpha)
       const y = lerp(p.prev.y, p.pos.y, alpha)
       const z = lerp(p.prev.z, p.pos.z, alpha)
@@ -361,7 +379,7 @@ async function main() {
   const hand = new THREE.Group()
   hand.matrixAutoUpdate = false
   camera.add(hand)
-  const arm = buildFirstPersonArm(skin)
+  const arm = buildFirstPersonArm(localSkinTexture || skin)
   arm.matrixAutoUpdate = false
   hand.add(arm)
   const itemRig = new THREE.Group()
@@ -508,23 +526,22 @@ async function main() {
     }
     const shown = local.alive && st.init ? st.shown : null
     for (const k in held) held[k].visible = k === shown
-    // Occupied slots render only the large first-person item.  The arm is
-    // reserved for an empty hand so it never overlaps a held item.
     arm.visible = shown === 'empty'
     itemRig.visible = shown !== null && shown !== 'empty'
     if (shown === null) return
     const pi = Math.PI
-    const handScale = Math.tan(70 * D2R / 2) / Math.tan(camera.fov * D2R / 2)
+    const handK = Math.tan(camera.fov * D2R / 2) / Math.tan(70 * D2R / 2)
     const invH = 1 - lerp(st.oh, st.h, alpha)
     const bd = -lerp(st.oWalk, st.walk, alpha)
     const bob = lerp(st.oBob, st.bob, alpha)
     const m = chain(
+      msc(handK, handK, 1),
       mt(Math.sin(bd * pi) * bob * 0.5, -Math.abs(Math.cos(bd * pi) * bob), 0),
       mrz(Math.sin(bd * pi) * bob * 3),
       mrx(Math.abs(Math.cos(bd * pi - 0.2) * bob) * 5),
       mrx(((local.pitch / D2R) - lerp(st.oxb, st.xb, alpha)) * 0.1),
       mry(wrapDeg(local.yaw / D2R - lerp(st.oyb, st.yb, alpha)) * 0.1),
-      msc(handScale, handScale, handScale)
+      msc(1, 1, 1)
     )
     const s = (clientAnimationTick + alpha - local.swingTick) / 6
     const a = s >= 0 && s < 1 ? s : 0
@@ -540,24 +557,29 @@ async function main() {
     arm.matrix.copy(armM.multiply(armModel))
     arm.matrixWorldNeedsUpdate = true
     if (shown === 'empty') {
+      itemRig.visible = false
       return
     }
     const bt = online ? visualBowTicks : local.bowTicks
-    m.multiply(mt(0.56, -0.52 + invH * -0.6, -0.72))
+    const im = m.clone()
     if (handGroup(shown) === 'bow' && bt >= 0) {
       const th = bt + alpha
       let p = th / 20
       p = Math.min(1, (p * p + p * 2) / 3)
-      m.multiply(mt(-0.2785682, 0.18344387, 0.15731531)).multiply(mrx(-13.935)).multiply(mry(35.3)).multiply(mrz(-9.785))
-      if (p > 0.1) m.multiply(mt(0, Math.sin((th - 0.1) * 1.3) * (p - 0.1) * 0.004, 0))
-      m.multiply(mt(0, 0, p * 0.04)).multiply(msc(1, 1, 1 + p * 0.2)).multiply(mry(-45))
+      im.multiply(mt(0.56, -0.52 + invH * -0.6, -0.72))
+      im.multiply(mt(-0.2785682, 0.18344387, 0.15731531)).multiply(mrx(-13.935)).multiply(mry(35.3)).multiply(mrz(-9.785))
+      if (p > 0.1) im.multiply(mt(0, Math.sin((th - 0.1) * 1.3) * (p - 0.1) * 0.004, 0))
+      im.multiply(mt(0, 0, p * 0.04)).multiply(msc(1, 1, 1 + p * 0.2)).multiply(mry(-45))
     } else {
-      m.multiply(mt(-0.4 * Math.sin(sq * pi), 0.2 * Math.sin(sq * pi * 2), -0.2 * Math.sin(a * pi)))
-      m.multiply(mry(45 + Math.sin(a * a * pi) * -20)).multiply(mrz(Math.sin(sq * pi) * -20)).multiply(mrx(Math.sin(sq * pi) * -80)).multiply(mry(-45))
+      const g = Math.sin(sq * pi)
+      im.multiply(mt(-0.4 * g, 0.2 * Math.sin(sq * pi * 2), -0.2 * Math.sin(a * pi)))
+      im.multiply(mt(0.56, -0.52 + invH * -0.6, -0.72))
+      im.multiply(mry(45 + Math.sin(a * a * pi) * -20)).multiply(mrz(g * -20)).multiply(mrx(g * -80)).multiply(mry(-45))
     }
-    itemRig.matrix.copy(m)
+    itemRig.matrix.copy(im)
     itemRig.matrixWorldNeedsUpdate = true
   }
+  const gripFor = () => ({ t: [0, -0.7, 0], r: [0, 0, 0], s: 1, o: [0.37, 0.32, 0] })
 
   const outline = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004)),
@@ -569,6 +591,7 @@ async function main() {
   const menu = document.getElementById('menu')
   const pauseBlur = document.getElementById('pauseBlur')
   const pause = document.getElementById('pause')
+  mountMenuAds(pause)
   const options = document.getElementById('options')
   const controls = document.getElementById('controls')
   const stats = document.getElementById('stats')
@@ -632,7 +655,8 @@ async function main() {
   let lastCloseAt = 0
   let rebindAction = null
   let allPlayerStats = []
-  let statsFilter = 'online'
+  let statsFilter = 'all'
+  let leaderboardStatus = ''
   const STATS_SORT_FIELDS = [
     { key: 'kills', label: 'Kills' },
     { key: 'deaths', label: 'Deaths' },
@@ -674,6 +698,10 @@ async function main() {
   let previousNetworkPlayers = new Map()
 
   const serverList = document.getElementById('serverList')
+  mountMenuAds(menu, serverList)
+  const serverRows = document.createElement('div')
+  serverRows.className = 'sl-inner'
+  serverList.append(serverRows)
   const playerName = document.getElementById('playerName')
   const playerNameBox = document.getElementById('playerNameBox')
   const playerNameView = document.getElementById('playerNameView')
@@ -718,6 +746,75 @@ async function main() {
   mcSet(joinServer, 'Join Server', '#e0e0e0')
   mcSet(statsButton, 'Statistics', '#e0e0e0')
   mcSet(refreshServers, 'Refresh', '#e0e0e0')
+  const skinDialog = document.getElementById('skinDialog')
+  const skinButton = document.getElementById('skinButton')
+  const skinFile = document.getElementById('skinFile')
+  const chooseSkin = document.getElementById('chooseSkin')
+  const resetSkin = document.getElementById('resetSkin')
+  const skinFilename = document.getElementById('skinFilename')
+  const previewCanvas = document.getElementById('skinPreview')
+  const skinStatus = document.getElementById('skinStatus')
+  let skinPreview = null
+  let previewUnavailable = false
+  let currentSkinName = customSkin ? savedSkinName() || 'Custom skin' : 'Default skin'
+  const showSkinFilename = () => {
+    skinFilename.textContent = currentSkinName
+    skinFilename.title = currentSkinName
+  }
+  const sendSkin = () => {
+    if (online && socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'set_skin', pixels: customSkin }))
+    }
+  }
+  const applySkin = (pixels, filename = 'Default skin') => {
+    saveSkin(pixels, filename)
+    localSkinTexture?.dispose()
+    customSkin = pixels
+    localSkinTexture = skinTexture(pixels)
+    const texture = localSkinTexture || skin
+    arm.children[0].material.map = texture
+    arm.children[0].children[0].material.map = texture
+    skinPreview?.setTexture(texture)
+    currentSkinName = filename
+    showSkinFilename()
+    sendSkin()
+  }
+  mcSet(skinButton, 'Skin...', '#e0e0e0')
+  skinButton.addEventListener('click', () => {
+    showSkinFilename()
+    skinDialog.showModal()
+    if (!skinPreview && !previewUnavailable) {
+      try {
+        skinPreview = createSkinPreview(previewCanvas, localSkinTexture || skin)
+      } catch {
+        previewUnavailable = true
+      }
+    }
+    skinStatus.textContent = previewUnavailable ? '3D preview unavailable.' : ''
+  })
+  chooseSkin.addEventListener('click', () => skinFile.click())
+  skinFile.addEventListener('change', async () => {
+    const file = skinFile.files[0]
+    if (!file) return
+    chooseSkin.disabled = resetSkin.disabled = true
+    try {
+      applySkin(await readSkin(file), file.name)
+      skinStatus.textContent = previewUnavailable ? '3D preview unavailable.' : ''
+    } catch (error) {
+      skinStatus.textContent = error.message || 'Could not read that skin.'
+    } finally {
+      skinFile.value = ''
+      chooseSkin.disabled = resetSkin.disabled = false
+    }
+  })
+  resetSkin.addEventListener('click', () => {
+    try {
+      applySkin(null)
+      skinStatus.textContent = previewUnavailable ? '3D preview unavailable.' : ''
+    } catch {
+      skinStatus.textContent = 'Could not update the saved skin.'
+    }
+  })
   let caretOn = true
   const renderName = () => {
     const v = playerName.value
@@ -833,8 +930,8 @@ async function main() {
         return
       }
       if (ws === socket && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...message, idToken }))
-    } catch {
-      joinError.textContent = 'Could not verify your Google session. Please try signing in again.'
+    } catch (error) {
+      joinError.textContent = error.message
     }
   }
   for (const ev of ['input', 'keyup', 'click', 'focus', 'blur', 'select']) playerName.addEventListener(ev, () => { caretOn = true; renderName() })
@@ -854,9 +951,7 @@ async function main() {
     sendAccountMessage(socket, { type: 'join', server: selectedServer, name: playerName.value.trim() })
   }
   const drawServers = (servers) => {
-    serverList.replaceChildren()
-    const inner = document.createElement('div')
-    inner.className = 'sl-inner'
+    const rows = []
     if (selectedServer && !servers.some((s) => s.id === selectedServer)) selectedServer = null
     for (const server of servers) {
       const row = document.createElement('div')
@@ -896,15 +991,15 @@ async function main() {
         selectEntry(server.id)
         if (overJoin || double) joinSelected()
       })
-      inner.appendChild(row)
+      rows.push(row)
     }
-    serverList.appendChild(inner)
+    serverRows.replaceChildren(...rows)
     joinServer.disabled = !selectedServer
     layoutList()
   }
   addEventListener('keydown', (e) => {
-    if (menu.style.display === 'none' || started) return
-    if (e.target.closest?.('button')) return
+    if (menu.style.display === 'none' || started || skinDialog.open || stats.classList.contains('show')) return
+    if (e.target.closest?.('button, a, input')) return
     if (e.code === 'Enter' || e.code === 'NumpadEnter') return joinSelected()
     if (e.code !== 'ArrowUp' && e.code !== 'ArrowDown') return
     const rows = [...serverList.querySelectorAll('.sl-entry')]
@@ -1054,7 +1149,7 @@ async function main() {
       local.yaw = r.yaw
       if (r.stopSprint) local.wantSprint = false
       local.act.sprintTap = !!r.sprint
-      game.move(local, false)
+      game.move(local, false, r.drawingBow)
     }
     game.events.length = eventCount
     local.yaw = cur.yaw
@@ -1237,12 +1332,26 @@ async function main() {
         game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
         sendLoadout()
+        sendSkin()
       }
       if (online && message.type === 'snapshot') {
         syncSnapshot(message)
         connectionStatus.hidden = true
       }
-      if (message.type === 'all_stats') { allPlayerStats = message.players || []; renderStatsList() }
+      if (message.type === 'all_stats') {
+        allPlayerStats = message.players || []
+        leaderboardStatus = message.error || ''
+        renderStatsList()
+      }
+      if (message.type === 'skin') {
+        const model = models.get(message.playerId)
+        if (model && game.players.get(message.playerId)?.skinRevision === message.revision) {
+          if (model.mat.map !== skin) model.mat.map.dispose()
+          model.mat.map = skinTexture(message.pixels) || skin
+          model.overlay.map = model.mat.map
+          model.skinRevision = message.revision
+        }
+      }
     })
     ws.addEventListener('close', () => {
       if (socket === ws) reconnect()
@@ -1527,6 +1636,11 @@ async function main() {
 
   const isPauseLayerOpen = () => paused || options.classList.contains('show') || controls.classList.contains('show') || stats.classList.contains('show') || chatSettings.classList.contains('show') || blockPicker.classList.contains('show') || hotbarEditor.classList.contains('show')
   const showPauseLayer = (el) => {
+    tabList.setVisible(false)
+    if (el !== controls && rebindAction) {
+      rebindAction = null
+      buildControlsList()
+    }
     canvas.classList.remove('resuming')
     pause.classList.remove('show')
     options.classList.remove('show')
@@ -1551,6 +1665,7 @@ async function main() {
 
   const openChat = (initial = '') => {
     if (!started || isPauseLayerOpen()) return
+    tabList.setVisible(false)
     chatOpen = true
     suppressPause = true
     chatInput.value = initial
@@ -1774,7 +1889,7 @@ async function main() {
     if (!rows.length) {
       const empty = document.createElement('div')
       empty.className = 'mc-stats-empty'
-      setPixelText(empty, 'No players to show', 2, '#aaaaaa')
+      setPixelText(empty, leaderboardStatus || 'No ranked players to show', 2, '#aaaaaa')
       statsList.appendChild(empty)
       return
     }
@@ -1783,7 +1898,7 @@ async function main() {
       row.className = 'mc-stats-row'
       const name = document.createElement('span')
       name.className = 'mc-stats-col-name mc-stats-name'
-      setPixelText(name, (p.online ? '* ' : '- ') + p.name, 2, p.online ? '#55ff55' : '#aaaaaa')
+      setPixelText(name, `${p.rank}. ${p.name}`, 2, p.online ? '#55ff55' : '#aaaaaa')
       row.appendChild(name)
       const values = [
         p.kills ?? 0,
@@ -1815,12 +1930,27 @@ async function main() {
     statsSortIndex = (statsSortIndex + 1) % STATS_SORT_FIELDS.length
     renderStatsList()
   })
-  btnStats.addEventListener('click', () => {
+  const requestLeaderboard = () => {
+    allPlayerStats = []
+    const connected = socket?.readyState === WebSocket.OPEN
+    leaderboardStatus = connected ? 'Loading leaderboard...' : 'Waiting for the server.'
     setStatsFilter(statsFilter)
+    if (connected) socket.send(JSON.stringify({ type: 'all_stats' }))
+  }
+  btnStats.addEventListener('click', () => {
     showPauseLayer(stats)
-    if (online && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'all_stats' }))
+    requestLeaderboard()
   })
-  btnStatsDone.addEventListener('click', () => showPauseLayer(pause))
+  const leaderboardButton = document.getElementById('leaderboardButton')
+  mcSet(leaderboardButton, 'Leaderboard', '#e0e0e0')
+  leaderboardButton.addEventListener('click', () => {
+    stats.classList.add('sl-dialog', 'show')
+    requestLeaderboard()
+  })
+  btnStatsDone.addEventListener('click', () => {
+    if (stats.classList.contains('sl-dialog')) stats.classList.remove('sl-dialog', 'show')
+    else showPauseLayer(pause)
+  })
 
   const sensToDeg = (v) => {
     const f = (v / 200) * 0.6 + 0.2
@@ -1829,12 +1959,12 @@ async function main() {
   const refreshOptionsUI = () => {
     setPixelText(btnToggleSprint, 'Sprint: ' + (settings.toggleSprint ? 'Toggle' : 'Hold'), 2, '#e0e0e0')
     setPixelText(btnGuiScale, 'GUI Scale: ' + (settings.guiScale === 0 ? 'Auto' : settings.guiScale), 2, '#e0e0e0')
-    sldSens.querySelector('.mc-slider-fill').style.width = settings.mouseSens / 2 + '%'
+    sldSens.querySelector('.mc-slider-fill').style.setProperty('--p', settings.mouseSens / 200)
     setPixelText(sldSens.querySelector('.mc-slider-label'), 'Sensitivity: ' + settings.mouseSens + '%', 2, '#ffffff')
     const fovPct = ((settings.fov - 30) / (110 - 30)) * 100
-    sldFov.querySelector('.mc-slider-fill').style.width = fovPct + '%'
+    sldFov.querySelector('.mc-slider-fill').style.setProperty('--p', fovPct / 100)
     setPixelText(sldFov.querySelector('.mc-slider-label'), 'FOV: ' + settings.fov, 2, '#ffffff')
-    sldVolume.querySelector('.mc-slider-fill').style.width = settings.masterVolume + '%'
+    sldVolume.querySelector('.mc-slider-fill').style.setProperty('--p', settings.masterVolume / 100)
     setPixelText(sldVolume.querySelector('.mc-slider-label'), 'Volume: ' + settings.masterVolume + '%', 2, '#ffffff')
   }
   // Cycles Auto -> 1 -> 2 ... up to the largest scale that fits the window.
@@ -1854,7 +1984,8 @@ async function main() {
     let dragging = false
     const apply = (clientX) => {
       const r = el.getBoundingClientRect()
-      const t = Math.max(0, Math.min(1, (clientX - r.left) / r.width))
+      const gs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--s')) || 1
+      const t = Math.max(0, Math.min(1, (clientX - r.left - 4 * gs) / (r.width - 8 * gs)))
       set(t)
       onChange()
     }
@@ -1891,12 +2022,12 @@ async function main() {
     btnChatTR.classList.toggle('mc-tab-active', settings.chatPosition === 'top-right')
     btnChatBL.classList.toggle('mc-tab-active', settings.chatPosition === 'bottom-left')
     btnChatBR.classList.toggle('mc-tab-active', settings.chatPosition === 'bottom-right')
-    sldChatLen.querySelector('.mc-slider-fill').style.width = ((settings.chatLength - 4) / (20 - 4)) * 100 + '%'
-    setPixelText(sldChatLen.querySelector('.mc-slider-label'), 'Lines: ' + settings.chatLength, 2, '#ffffff')
-    sldChatTextOpacity.querySelector('.mc-slider-fill').style.width = settings.chatTextOpacity + '%'
-    setPixelText(sldChatTextOpacity.querySelector('.mc-slider-label'), settings.chatTextOpacity + '%', 2, '#ffffff')
-    sldChatOpacity.querySelector('.mc-slider-fill').style.width = settings.chatOpacity + '%'
-    setPixelText(sldChatOpacity.querySelector('.mc-slider-label'), settings.chatOpacity + '%', 2, '#ffffff')
+    sldChatLen.querySelector('.mc-slider-fill').style.setProperty('--p', (settings.chatLength - 4) / (20 - 4))
+    setPixelText(sldChatLen.querySelector('.mc-slider-label'), 'Chat Length: ' + settings.chatLength, 2, '#ffffff')
+    sldChatTextOpacity.querySelector('.mc-slider-fill').style.setProperty('--p', settings.chatTextOpacity / 100)
+    setPixelText(sldChatTextOpacity.querySelector('.mc-slider-label'), 'Text Opacity: ' + settings.chatTextOpacity + '%', 2, '#ffffff')
+    sldChatOpacity.querySelector('.mc-slider-fill').style.setProperty('--p', settings.chatOpacity / 100)
+    setPixelText(sldChatOpacity.querySelector('.mc-slider-label'), 'BG Opacity: ' + settings.chatOpacity + '%', 2, '#ffffff')
     applyChatSettings()
   }
   const setChatPosition = (pos) => {
@@ -1956,6 +2087,8 @@ async function main() {
       setPixelText(label, ACTION_LABELS[action], 2, '#d8d8d8')
       const key = document.createElement('button')
       key.className = 'ctrl-key'
+      key.setAttribute('aria-label', `${ACTION_LABELS[action]}: ${keyLabel(settings.keys[action])}`)
+      key.disabled = action === 'chat' || action === 'command'
       setPixelText(key, keyLabel(settings.keys[action]), 2, '#e0e0e0')
       key.addEventListener('click', () => {
         if (rebindAction) return
@@ -1980,12 +2113,30 @@ async function main() {
     e.preventDefault()
     e.returnValue = ''
   })
-  addEventListener('keydown', (e) => {
+  const onInputDown = (e) => {
+    if (skinDialog.open) return
+    if (stats.classList.contains('sl-dialog')) {
+      if (e.code === 'Escape') stats.classList.remove('sl-dialog', 'show')
+      return
+    }
     if (sprintKeyHeld && e.code !== settings.keys.sprint) sprintCombo = true
     if (rebindAction) {
       e.preventDefault()
-      if (e.code !== 'Escape') settings.keys[rebindAction] = e.code
+      if (e.repeat) return
+      if (e.code === 'KeyT' || e.code === 'Slash' || e.code === 'F5') {
+        const key = controlsList.querySelector('.listening')
+        setPixelText(key, 'Key reserved', 2, '#ffffa0')
+        return
+      }
+      if (e.code !== 'Escape') {
+        const prev = settings.keys[rebindAction]
+        for (const other in settings.keys) {
+          if (other !== rebindAction && settings.keys[other] === e.code) settings.keys[other] = prev === e.code ? '' : prev
+        }
+        settings.keys[rebindAction] = e.code
+      }
       rebindAction = null
+      document.activeElement?.blur?.()
       saveSettings()
       buildControlsList()
       return
@@ -2014,6 +2165,12 @@ async function main() {
     }
     if (isPauseLayerOpen()) return
     if (started && !paused && !invOpen && !chatOpen && !locked) startRelockPoll()
+    if (settings.keys.playerList && e.code === settings.keys.playerList) {
+      if (!started || !locked || invOpen) return
+      e.preventDefault()
+      tabList.setVisible(true)
+      return
+    }
     if (e.key === '/' || e.code === 'Slash' || e.code === settings.keys.command) {
       e.preventDefault()
       openChat('/')
@@ -2024,11 +2181,7 @@ async function main() {
       openChat()
       return
     }
-    if (e.code === 'Tab') {
-      e.preventDefault()
-      if (!invOpen) tabList.setVisible(true)
-      return
-    }
+
     if (e.code === settings.keys.inventory) {
       if (invOpen) closeInventory()
       else if (!game.map?.parkour) {
@@ -2058,11 +2211,20 @@ async function main() {
     for (let n = 1; n <= 9; n++) {
       if (e.code === settings.keys['hotbar' + n]) setSlot(n - 1)
     }
+    if (locked && e.code === settings.keys.attack) {
+      local.act.attack = true
+      local.swingTick = clientAnimationTick
+    }
+    if (locked && e.code === settings.keys.use) {
+      local.act.useHeld = true
+      local.act.useClick = true
+    }
     if (locked && [settings.keys.jump, settings.keys.sprint].includes(e.code)) e.preventDefault()
-  })
-  addEventListener('keyup', (e) => {
+  }
+  const onInputUp = (e) => {
     keys[e.code] = false
-    if (e.code === 'Tab') tabList.setVisible(false)
+    if (e.code === settings.keys.use) local.act.useHeld = false
+    if (e.code === settings.keys.playerList) tabList.setVisible(false)
     if (e.code === settings.keys.sprint && sprintKeyHeld) {
       sprintKeyHeld = false
       if (!sprintCombo && settings.toggleSprint && document.hasFocus()) {
@@ -2074,7 +2236,9 @@ async function main() {
         }
       }
     }
-  })
+  }
+  addEventListener('keydown', onInputDown)
+  addEventListener('keyup', onInputUp)
   addEventListener('blur', () => {
     sprintKeyHeld = false
     tabList.setVisible(false)
@@ -2096,6 +2260,7 @@ async function main() {
       paused = false
       menu.style.display = 'none'
     } else {
+      tabList.setVisible(false)
       local.act.breakHeld = false
       local.act.useHeld = false
       menu.style.display = started ? 'none' : 'flex'
@@ -2112,20 +2277,29 @@ async function main() {
     local.yaw += ((e.movementX * sens) * Math.PI) / 180
     local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + ((e.movementY * sens) * Math.PI) / 180))
   })
+  const mouseInput = (e) => ({ code: 'Mouse' + e.button, key: '', repeat: false, preventDefault: () => e.preventDefault() })
+  let swallowClick = false
   addEventListener('mousedown', (e) => {
-    if (!locked || invOpen || isPauseLayerOpen() || chatOpen) return
-    if (e.code === settings.keys.attack || (settings.keys.attack === 'Mouse0' && e.button === 0)) {
-      local.act.attack = true
-      local.swingTick = clientAnimationTick
+    swallowClick = false
+    if (rebindAction) {
+      e.stopPropagation()
+      swallowClick = e.button === 0
+      onInputDown(mouseInput(e))
+      return
     }
-    if (settings.keys.use === 'Mouse2' && e.button === 2) {
-      local.act.useHeld = true
-      local.act.useClick = true
-    }
-  })
+    if (e.button === 1 || e.button > 2) e.preventDefault()
+    if (locked || invOpen) onInputDown(mouseInput(e))
+  }, true)
   addEventListener('mouseup', (e) => {
-    if (settings.keys.use === 'Mouse2' && e.button === 2) local.act.useHeld = false
-  })
+    if (e.button > 2) e.preventDefault()
+    onInputUp(mouseInput(e))
+  }, true)
+  addEventListener('click', (e) => {
+    if (!swallowClick) return
+    swallowClick = false
+    e.preventDefault()
+    e.stopPropagation()
+  }, true)
   addEventListener('contextmenu', (e) => e.preventDefault())
   addEventListener(
     'wheel',
@@ -2218,10 +2392,11 @@ async function main() {
     rec.target = target
     rec.placeSeq = placeSeq
     rec.seq = ++inputSeq
-    pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint })
+    const drawingBow = slotType === 'bow' && rec.useHeld && (local.bowTicks >= 0 || local.arrows > 0)
+    pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint, drawingBow })
     if (pendingInputs.length > 60) pendingInputs.shift()
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
-    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local, false)
+    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local, false, drawingBow)
   }
 
   const hurtCam = { time: 0, yaw: 0 }
@@ -2350,6 +2525,7 @@ async function main() {
     hud.update(local, game)
     renderer.render(scene, camera)
     billboard.render(camera)
+    if (skinDialog.open) skinPreview?.render(dt)
   }
 
   window.game = game

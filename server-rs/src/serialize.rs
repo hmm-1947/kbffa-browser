@@ -80,6 +80,7 @@ pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
                 "heldItem": p.hotbar[p.slot],
                 "heldBlock": crate::blocks::BLOCK_DEFS[p.block as usize].name,
                 "bowTicks": p.bow_ticks,
+                "skinRevision": p.skin_revision,
                 "pearls": p.pearls,
                 "arrows": p.arrows,
                 "kills": p.kills,

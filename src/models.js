@@ -57,9 +57,9 @@ export function extrudeSprite(image) {
   return geo
 }
 
-function part(w, h, d, u, v, s, texH) {
+function part(w, h, d, u, v, s, texH, inflate = 0) {
   const th = texH || 32
-  const g = new THREE.BoxGeometry(w * s, h * s, d * s)
+  const g = new THREE.BoxGeometry((w + inflate) * s, (h + inflate) * s, (d + inflate) * s)
   const rects = [
     [u + d + w, v + d, d, h],
     [u, v + d, d, h],
@@ -91,38 +91,46 @@ function part(w, h, d, u, v, s, texH) {
 
 export function buildFirstPersonArm(skin) {
   const s = 1.8 / 32
-  const mat = new THREE.MeshBasicMaterial({ map: skin, vertexColors: true, transparent: true, alphaTest: 0.5 })
+  const mat = new THREE.MeshBasicMaterial({ map: skin, vertexColors: true })
   const geo = part(4, 12, 4, 40, 16, s, 64)
   const mesh = new THREE.Mesh(geo, mat)
   mesh.position.y = -6 * s
+  const sleeve = new THREE.Mesh(part(4, 12, 4, 40, 32, s, 64, 0.5), skinOverlay(skin))
+  mesh.add(sleeve)
   const pivot = new THREE.Group()
   pivot.add(mesh)
   return pivot
 }
 
+function skinOverlay(skin) {
+  return new THREE.MeshBasicMaterial({ map: skin, vertexColors: true, alphaTest: 0.5 })
+}
+
 export function buildPlayerModel(skin) {
   const s = 1.8 / 32
-  const mat = new THREE.MeshBasicMaterial({ map: skin, vertexColors: true, transparent: true, alphaTest: 0.5 })
+  const mat = new THREE.MeshBasicMaterial({ map: skin, vertexColors: true })
+  const overlay = skinOverlay(skin)
   const group = new THREE.Group()
-  const mk = (geo, x, y, z, oy) => {
+  const mk = (w, h, d, u, v, outerU, outerV, x, y, z, oy, inflate = 0.5) => {
     const pivot = new THREE.Group()
     pivot.position.set(x * s, y * s, z * s)
-    const m = new THREE.Mesh(geo, mat)
+    const m = new THREE.Mesh(part(w, h, d, u, v, s, 64), mat)
     m.position.y = oy * s
+    m.add(new THREE.Mesh(part(w, h, d, outerU, outerV, s, 64, inflate), overlay))
     pivot.add(m)
     group.add(pivot)
     return pivot
   }
-  const head = mk(part(8, 8, 8, 0, 0, s, 64), 0, 24, 0, 4)
-  const body = mk(part(8, 12, 4, 16, 16, s, 64), 0, 24, 0, -6)
-  const armR = mk(part(4, 12, 4, 40, 16, s, 64), -6, 22, 0, -4)
-  const armL = mk(part(4, 12, 4, 40, 16, s, 64), 6, 22, 0, -4)
+  const head = mk(8, 8, 8, 0, 0, 32, 0, 0, 24, 0, 4, 1)
+  const body = mk(8, 12, 4, 16, 16, 16, 32, 0, 24, 0, -6)
+  const armR = mk(4, 12, 4, 40, 16, 40, 32, -6, 22, 0, -4)
+  const armL = mk(4, 12, 4, 32, 48, 48, 48, 6, 22, 0, -4)
   // Keep the shoulder pivots one pixel inside the arms, as in HumanoidModel.
   armR.position.x = -5 * s
   armL.position.x = 5 * s
   armR.children[0].position.x = -s
   armL.children[0].position.x = s
-  const legR = mk(part(4, 12, 4, 0, 16, s, 64), -2, 12, 0, -6)
-  const legL = mk(part(4, 12, 4, 0, 16, s, 64), 2, 12, 0, -6)
-  return { group, head, body, armR, armL, legR, legL, mat, walk: 0, amp: 0, lx: 0, lz: 0, scale: s }
+  const legR = mk(4, 12, 4, 0, 16, 0, 32, -2, 12, 0, -6)
+  const legL = mk(4, 12, 4, 16, 48, 0, 48, 2, 12, 0, -6)
+  return { group, head, body, armR, armL, legR, legL, mat, overlay, walk: 0, amp: 0, lx: 0, lz: 0, scale: s }
 }

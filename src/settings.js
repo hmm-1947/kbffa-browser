@@ -26,6 +26,7 @@ export const DEFAULT_KEYBINDS = {
   inventory: 'KeyE',
   chat: 'KeyT',
   command: 'Slash',
+  playerList: 'Tab',
   hotbar1: 'Digit1',
   hotbar2: 'Digit2',
   hotbar3: 'Digit3',
@@ -38,6 +39,7 @@ export const DEFAULT_KEYBINDS = {
 }
 
 export const ACTION_LABELS = {
+  playerList: 'Show Player List',
   forward: 'Move Forward',
   back: 'Move Backward',
   left: 'Strafe Left',
@@ -123,6 +125,7 @@ export function keyLabel(code) {
   if (code === 'Mouse0') return 'Left Button'
   if (code === 'Mouse1') return 'Middle Button'
   if (code === 'Mouse2') return 'Right Button'
+  if (code.startsWith('Mouse')) return 'Button ' + (Number(code.slice(5)) + 1)
   if (code.startsWith('Key')) return code.slice(3)
   if (code.startsWith('Digit')) return code.slice(5)
   if (code === 'Space') return 'Space'

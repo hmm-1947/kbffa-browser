@@ -6,3 +6,5 @@ server-rs/target/
 .pkimport/
  
 data/parkour-progress.json
+data/accounts.json
+data/accounts.tmp
