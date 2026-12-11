@@ -62,6 +62,32 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "uses the linked Firebase project and a temporary parkour save"]
+    async fn firestore_restores_parkour_after_disconnect() {
+        let service = Arc::new(Accounts::new());
+        let key = format!("test-{:032x}", rand::random::<u128>());
+        let mut saved = crate::progress::Saved::default();
+        saved.pos = Some((-42.2, 53.2, 860.5, 1.0, 0.2));
+        saved.spawn = Some((-52.5, 52.0, 856.5, 270.0, 0.0));
+        saved.scores.insert("level".into(), 5);
+        saved.revision = 2;
+        let writer = service.parkour_writer(key.clone());
+        writer.send_replace(Some(saved.clone()));
+        drop(writer);
+        let fresh = Accounts::new();
+        tokio::time::timeout(Duration::from_secs(25), async {
+            while fresh.parkour_save(&key).await.unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }).await.unwrap();
+        service.write_parkour(&key, &crate::progress::Saved::default()).await.unwrap();
+        let restored = fresh.parkour_save(&key).await.unwrap();
+        service.client.delete(format!("{API}/{DOCUMENTS}/kbffaParkour/{key}"))
+            .bearer_auth(service.bearer().await.unwrap()).send().await.unwrap().error_for_status().unwrap();
+        assert!(restored == Some(saved));
+    }
+
+    #[tokio::test]
     #[ignore = "uses the linked Firebase project and a temporary stats record"]
     async fn firestore_saves_and_restores_across_sessions() {
         let service = Arc::new(Accounts::new());
@@ -461,6 +487,58 @@ impl Accounts {
         }
         Ok(rows)
     }
+
+    pub fn uses_local_storage(&self) -> bool {
+        self.local.is_some()
+    }
+
+    pub async fn parkour_save(&self, key: &str) -> Result<Option<crate::progress::Saved>> {
+        if self.uses_local_storage() {
+            return Ok(None);
+        }
+        let doc = self.document(&format!("{DOCUMENTS}/kbffaParkour/{key}")).await?;
+        doc.map(|d| Self::decode_parkour(&d)).transpose()
+    }
+
+    fn decode_parkour(doc: &Value) -> Result<crate::progress::Saved> {
+        let text = doc["fields"]["save"]["stringValue"].as_str().ok_or("Invalid parkour save.")?;
+        serde_json::from_str(text).map_err(|_| "Invalid parkour save.")
+    }
+
+    async fn write_parkour(&self, key: &str, saved: &crate::progress::Saved) -> Result<()> {
+        let path = format!("{DOCUMENTS}/kbffaParkour/{key}");
+        let prior = self.document(&path).await?;
+        let condition = if let Some(doc) = prior {
+            if Self::decode_parkour(&doc)?.revision >= saved.revision { return Ok(()); }
+            json!({"updateTime": doc["updateTime"]})
+        } else {
+            json!({"exists": false})
+        };
+        let fields = json!({"save":{"stringValue":serde_json::to_string(saved).map_err(|_| "Invalid parkour save.")?}});
+        self.client.post(format!("{API}/{DOCUMENTS}:commit")).bearer_auth(self.bearer().await?)
+            .json(&json!({"writes":[{"update":{"name":path,"fields":fields},"currentDocument":condition}]}))
+            .send().await.and_then(|r| r.error_for_status()).map_err(|_| "Could not save parkour progress.")?;
+        Ok(())
+    }
+
+    pub fn parkour_writer(self: &Arc<Self>, key: String) -> watch::Sender<Option<crate::progress::Saved>> {
+        let (tx, mut rx) = watch::channel(None);
+        let service = self.clone();
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                // Coalesce movement updates. Closing the session wakes the writer for its final save.
+                let _ = tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|_| false)).await;
+                loop {
+                    let latest = rx.borrow_and_update().clone();
+                    let Some(saved) = latest else { break };
+                    if service.write_parkour(&key, &saved).await.is_ok() { break; }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            }
+        });
+        tx
+    }
+
     pub fn record(
         self: &Arc<Self>,
         uid: String,
