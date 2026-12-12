@@ -8,6 +8,8 @@ pub struct Record {
     pub name: String,
     pub changed_at: i64,
     pub stats: SavedStats,
+    #[serde(default, skip_serializing_if = "crate::account::Moderation::is_empty")]
+    pub moderation: crate::account::Moderation,
 }
 
 pub struct LocalAccounts {
@@ -37,6 +39,28 @@ impl LocalAccounts {
 
     pub async fn records(&self) -> HashMap<String, Record> {
         self.rows.lock().await.clone()
+    }
+
+    pub async fn moderate(&self, key: &str, admin: Option<bool>, ban_until: Option<i64>, rank: Option<&crate::moderation::Rank>) -> io::Result<()> {
+        let mut rows = self.rows.lock().await;
+        let mut updated = rows.clone();
+        let state = &mut updated.entry(key.to_owned()).or_default().moderation;
+        if let Some(admin) = admin { state.admin = admin; }
+        if let Some(until) = ban_until { state.ban_until = until; }
+        if let Some(rank) = rank { state.rank = Some(rank.clone()); }
+        self.save(&updated).await?;
+        *rows = updated;
+        Ok(())
+    }
+
+    pub async fn grant_coins(&self, uid: &str, amount: i64) -> Result<(), &'static str> {
+        let mut rows = self.rows.lock().await;
+        let mut updated = rows.clone();
+        let stats = &mut updated.get_mut(uid).ok_or("Registered player not found.")?.stats;
+        stats.coins = crate::moderation::coin_balance(stats.coins, amount)?;
+        self.save(&updated).await.map_err(|_| "Could not save the coin grant.")?;
+        *rows = updated;
+        Ok(())
     }
 
     pub async fn claim(&self, uid: &str, old: Option<&str>, name: &str, now: i64) -> Result<(), &'static str> {

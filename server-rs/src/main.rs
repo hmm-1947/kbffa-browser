@@ -1,4 +1,5 @@
 mod account;
+mod moderation;
 mod blocks;
 mod config;
 mod game;
@@ -68,6 +69,7 @@ struct Server {
     accounts: Arc<account::Accounts>,
     root: PathBuf,
     game: Mutex<Game>,
+    moderation_gate: Mutex<()>,
     clients: Mutex<HashMap<u64, ClientSession>>,
     outboxes: Mutex<HashMap<u64, mpsc::Sender<Arc<str>>>>,
     stats: Arc<StatsStore>,
@@ -180,8 +182,8 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
         handle_message(&server, conn_id, &tx, m, lan_guest_only).await;
     }
 
-    let mut clients = server.clients.lock().await;
-    if let Some(session) = clients.remove(&conn_id) {
+    let session = server.clients.lock().await.remove(&conn_id);
+    if let Some(session) = session {
         server.remove_player(session.player_id).await;
     }
     server.outboxes.lock().await.remove(&conn_id);
@@ -196,7 +198,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         let result = async {
             account = server.accounts.identity(&m["idToken"]).await?;
             if let Some(uid) = &account {
-                if matches!(mtype, "join" | "list") {
+                if mtype == "list" {
                     let (stats, profile) = tokio::join!(server.accounts.load(uid), server.accounts.profile(uid));
                     saved = stats?;
                     profile?;
@@ -297,6 +299,9 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             if !valid_name(alias) {
                 return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
             }
+            if alias.eq_ignore_ascii_case("JonuMon") {
+                return send_error(tx, "The JonuMon admin name is reserved.").await;
+            }
             if matches!(server.accounts.name_owner(alias).await, Ok(Some(_))) {
                 return send_error(tx, "That name is registered. Sign in or choose a different guest name.").await;
             }
@@ -313,6 +318,21 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 Err(e) => return send_error(tx, e).await,
             }
         } else { None };
+        let _moderation = server.moderation_gate.lock().await;
+        let key = moderation::key(account.as_deref(), guest_stats_key.as_deref());
+        let rank = match server.accounts.moderation(&key).await {
+            Ok(state) if state.ban_until > now_ms() => {
+                return send_error(tx, &moderation::ban_message(state.ban_until)).await;
+            }
+            Err(error) => return send_error(tx, error).await,
+            Ok(state) => state.rank,
+        };
+        if let Some(uid) = &account {
+            match server.accounts.load(uid).await {
+                Ok(stats) => saved = stats,
+                Err(error) => return send_error(tx, error).await,
+            }
+        }
         let player_id = {
             let mut g = server.game.lock().await;
             if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name) || (account.is_some() && p.account_uid == account) || (guest_stats_key.is_some() && p.guest_stats_key == guest_stats_key)) {
@@ -341,6 +361,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             }
             if let Some(p) = g.players.get_mut(&id) {
                 p.progress_key = progress_key;
+                p.rank = rank;
                 p.guest_stats_key = guest_stats_key;
                 p.progress_writer = writer;
                 if let Some(uid) = &account {
@@ -374,6 +395,23 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             None => return,
         }
     };
+    if mtype == "chat" {
+        if let Some(text) = m["text"].as_str() {
+            let text: String = text.chars().take(256).filter(|c| *c != '\u{a7}').collect();
+            if let Some(command) = moderation::Command::parse(&text) {
+                let message = match command {
+                    Ok(command) => moderation::execute(server, player_id, command).await
+                        .unwrap_or_else(|error| error),
+                    Err(usage) => usage.to_owned(),
+                };
+                let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
+            } else {
+                let mut game = server.game.lock().await;
+                if game.players.contains_key(&player_id) { game.command(player_id, &text); }
+            }
+        }
+        return;
+    }
     let mut g = server.game.lock().await;
     if mtype == "get_skin" {
         let target = m["playerId"].as_u64().and_then(|id| g.players.get(&id));
@@ -498,18 +536,6 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                     let _ = tx.try_send(json!({"type":"block_purchase","error":"You need 100 coins."}).to_string().into());
                 }
             }
-        }
-    }
-    if mtype == "chat" {
-        if let Some(text) = m.get("text").and_then(|v| v.as_str()) {
-            let truncated: String = text.chars().take(256).collect();
-            if truncated.trim().eq_ignore_ascii_case("/changemap")
-                && !std::env::var("KBFFA_ADMIN_UID").ok().as_deref().is_some_and(|uid| p.account_uid.as_deref() == Some(uid))
-            {
-                let _ = tx.try_send(json!({"type":"error","message":"Only the server administrator can change the map."}).to_string().into());
-                return;
-            }
-            g.command(player_id, &truncated);
         }
     }
 }
@@ -638,6 +664,7 @@ async fn main() {
         accounts: Arc::new(account::Accounts::for_server(&root).await.expect("open account storage")),
         root: root.clone(),
         game: Mutex::new(game),
+        moderation_gate: Mutex::new(()),
         clients: Mutex::new(HashMap::new()),
         outboxes: Mutex::new(HashMap::new()),
         stats,

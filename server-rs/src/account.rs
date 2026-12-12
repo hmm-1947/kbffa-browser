@@ -16,6 +16,18 @@ const SCOPE: &str = "https://www.googleapis.com/auth/datastore";
 const AUDIENCE: &str = "//iam.googleapis.com/projects/911876914142/locations/global/workloadIdentityPools/kbffa-vercel/providers/production";
 type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct Moderation {
+    pub admin: bool,
+    pub ban_until: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<crate::moderation::Rank>,
+}
+
+impl Moderation {
+    pub fn is_empty(&self) -> bool { !self.admin && self.ban_until == 0 && self.rank.is_none() }
+}
+
 pub struct Accounts {
     local: Option<LocalAccounts>,
     client: Client,
@@ -53,10 +65,15 @@ mod tests {
         let initial = SavedStats::default();
         let next = SavedStats { kills: 3, max_kill_streak: 2, ..SavedStats::default() };
         local.record("google-1", &initial, &next).await.unwrap();
+        local.grant_coins("google-1", 25).await.unwrap();
+        local.moderate("account-google-1", Some(true), Some(4321), None).await.unwrap();
         let reopened = LocalAccounts::open(path.clone()).await.unwrap();
         assert_eq!(reopened.owner("PLAYERONE").await.as_deref(), Some("google-1"));
         assert_eq!(reopened.get("google-1").await.stats.kills, 3);
-        assert_eq!(reopened.records().await.len(), 1);
+        assert_eq!(reopened.get("google-1").await.stats.coins, 25);
+        let state = reopened.get("account-google-1").await.moderation;
+        assert!(state.admin);
+        assert_eq!(state.ban_until, 4321);
         assert_eq!(Accounts::parse_stats(&json!({"name":{"stringValue":"PlayerOne"}})).unwrap().kills, 0);
         tokio::fs::remove_file(path).await.unwrap();
     }
@@ -433,6 +450,14 @@ impl Accounts {
     }
 
     pub async fn claim_name(&self, uid: &str, old: Option<&str>, name: &str, now: i64) -> Result<()> {
+        if old.is_some_and(|old| old.eq_ignore_ascii_case("JonuMon")) && !name.eq_ignore_ascii_case("JonuMon") {
+            return Err("The JonuMon admin name is reserved.");
+        }
+        if name.eq_ignore_ascii_case("JonuMon")
+            && !std::env::var("KBFFA_ADMIN_UID").ok().is_some_and(|admin| admin == uid)
+        {
+            return Err("The JonuMon admin name is reserved.");
+        }
         if let Some(local) = &self.local {
             return local.claim(uid, old, name, now).await;
         }
@@ -475,7 +500,8 @@ impl Accounts {
 
     pub async fn leaderboard(&self) -> Result<Vec<(String, String, SavedStats)>> {
         if let Some(local) = &self.local {
-            return Ok(local.records().await.into_iter().map(|(uid, row)| (uid, row.name, row.stats)).collect());
+            return Ok(local.records().await.into_iter().filter(|(_, row)| !row.name.is_empty())
+                .map(|(uid, row)| (uid, row.name, row.stats)).collect());
         }
         let failed = "Could not load the leaderboard. Try again.";
         let token = self.bearer().await?;
@@ -504,6 +530,62 @@ impl Accounts {
 
     pub fn uses_local_storage(&self) -> bool {
         self.local.is_some()
+    }
+
+    pub async fn moderation(&self, key: &str) -> Result<Moderation> {
+        if let Some(local) = &self.local {
+            return Ok(local.get(key).await.moderation);
+        }
+        let Some(doc) = self.document(&format!("{DOCUMENTS}/kbffaModeration/{key}")).await? else {
+            return Ok(Moderation::default());
+        };
+        let fields = &doc["fields"];
+        Ok(Moderation {
+            admin: fields["admin"]["booleanValue"].as_bool().unwrap_or(false),
+            ban_until: fields["banUntil"]["integerValue"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
+            rank: fields["rank"]["stringValue"].as_str().and_then(|text| serde_json::from_str(text).ok()),
+        })
+    }
+
+    pub async fn update_moderation(&self, key: &str, admin: Option<bool>, ban_until: Option<i64>, rank: Option<&crate::moderation::Rank>) -> Result<()> {
+        let error = "Could not save the moderation change.";
+        if let Some(local) = &self.local {
+            return local.moderate(key, admin, ban_until, rank).await.map_err(|_| error);
+        }
+        let mut request = self.client.patch(format!("{API}/{DOCUMENTS}/kbffaModeration/{key}"))
+            .bearer_auth(self.bearer().await?);
+        let mut fields = serde_json::Map::new();
+        if let Some(admin) = admin {
+            request = request.query(&[("updateMask.fieldPaths", "admin")]);
+            fields.insert("admin".into(), json!({"booleanValue": admin}));
+        }
+        if let Some(until) = ban_until {
+            request = request.query(&[("updateMask.fieldPaths", "banUntil")]);
+            fields.insert("banUntil".into(), json!({"integerValue": until.to_string()}));
+        }
+        if let Some(rank) = rank {
+            request = request.query(&[("updateMask.fieldPaths", "rank")]);
+            fields.insert("rank".into(), json!({"stringValue": serde_json::to_string(rank).map_err(|_| error)?}));
+        }
+        request.json(&json!({"fields": fields})).send().await
+            .and_then(|response| response.error_for_status()).map_err(|_| error)?;
+        Ok(())
+    }
+
+    pub async fn grant_coins(&self, uid: &str, amount: i64) -> Result<()> {
+        if let Some(local) = &self.local { return local.grant_coins(uid, amount).await; }
+        let path = format!("{DOCUMENTS}/kbffaPlayers/{uid}");
+        let doc = self.document(&path).await?.ok_or("Registered player not found.")?;
+        let stats = Self::parse_stats(&doc["fields"])?;
+        let balance = crate::moderation::coin_balance(stats.coins, amount)?;
+        let version = doc["updateTime"].as_str().ok_or("Could not read the account version.")?;
+        self.client.patch(format!("{API}/{path}"))
+            .bearer_auth(self.bearer().await?)
+            .query(&[("updateMask.fieldPaths", "coins"), ("currentDocument.updateTime", version)])
+            .json(&json!({"fields":{"coins":{"integerValue":balance.to_string()}}}))
+            .send().await.and_then(|response| response.error_for_status())
+            .map_err(|_| "Could not confirm the coin grant. Check the balance before retrying.")?;
+        Ok(())
     }
 
     pub async fn parkour_save(&self, key: &str) -> Result<Option<crate::progress::Saved>> {

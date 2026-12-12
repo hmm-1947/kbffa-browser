@@ -79,9 +79,10 @@ export class TabList {
   update(entries, parkour = false) {
     if (!this.visible) return
     const list = entries
-      .map((p) => ({ name: String(p.name), ping: Number.isFinite(p.ping) ? p.ping : 0 }))
+      .map((p) => ({ name: String(p.name), displayName: p.displayName, ping: Number.isFinite(p.ping) ? p.ping : 0 }))
       .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
       .slice(0, MAX_PLAYERS)
+      .map((p) => ({ name: p.displayName || p.name, ping: p.ping }))
     const key = list.map((p) => `${p.name}:${pingRow(p.ping)}`).join('|') + `#${entries.length}${parkour}`
     if (key === this.key) return
     this.key = key

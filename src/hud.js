@@ -268,6 +268,7 @@ export class Hud {
   update(player, game) {
     const parkour = !!game.map?.parkour
     if (parkour !== this.parkour) {
+      this.showHotbarLabel(null)
       this.parkour = parkour
       this.boardText = ''
       for (const sl of this.slots) sl.last = ''

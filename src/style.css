@@ -35,7 +35,7 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .xp-fill { height: 100%; width: 0; background-position: 0 calc(-69px * var(--s)); }
 .xp-level { position: absolute; left: 50%; bottom: calc(26px * var(--s)); transform: translateX(-50%); line-height: 0; }
 .xp-level canvas { image-rendering: pixelated; display: block; }
-.slot.empty > img, .slot.empty > canvas { visibility: hidden; }
+.slot.empty > :is(img, canvas, .enchanted-icon) { visibility: hidden; }
 .selector { position: absolute; top: calc(-1px * var(--s)); width: calc(24px * var(--s)); height: calc(24px * var(--s)); background-size: 100% 100%; image-rendering: pixelated; }
 .slot { position: absolute; top: calc(3px * var(--s)); width: calc(16px * var(--s)); height: calc(16px * var(--s)); }
 .slot > img, .slot > canvas, .inv-slot > img, .inv-slot > canvas { width: 100%; height: 100%; image-rendering: pixelated; display: block; }

@@ -94,6 +94,7 @@ pub struct Player {
     pub account_stats: Option<tokio::sync::watch::Sender<crate::stats::SavedStats>>,
     pub id: u64,
     pub name: String,
+    pub rank: Option<crate::moderation::Rank>,
     pub is_bot: bool,
     pub pos: Vec3,
     pub prev: Vec3,
@@ -154,6 +155,7 @@ impl Player {
             id,
             progress_key: name.to_lowercase(),
             name,
+            rank: None,
             account_uid: None,
             guest_stats_key: None,
             skin: None,
@@ -213,6 +215,10 @@ impl Player {
             parkour: false,
             effects: Vec::new(),
         }
+    }
+
+    pub fn display_name(&self) -> String {
+        self.rank.as_ref().map_or_else(|| self.name.clone(), |rank| rank.display(&self.name))
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -508,7 +514,7 @@ impl Game {
         self.events.push(GameEvent::simple("respawn", p.id));
     }
 
-    fn change_map(&mut self) {
+    pub(crate) fn change_map(&mut self) {
         self.map_revision += 1;
         let (name, spawn_y) = build_map(&mut self.world, self.map_revision as usize);
         self.spawn.y = spawn_y;
@@ -1586,15 +1592,11 @@ impl Game {
             return;
         }
         if !msg.starts_with('/') {
-            let name = self.players.get(&id).map(|p| p.name.clone()).unwrap_or_else(|| "Player".to_string());
+            let name = self.players.get(&id).map(Player::display_name).unwrap_or_else(|| "Player".to_string());
             self.chat_event(format!("<{}> {}", name, msg));
             return;
         }
         let cmd = msg.split_whitespace().next().unwrap_or("").to_lowercase();
-        if cmd == "/changemap" {
-            self.change_map();
-            return;
-        }
         if cmd == "/parkour" || cmd == "/hub" || cmd == "/lobby" || cmd == "/kbffa" {
             let to_parkour = cmd == "/parkour";
             if self.players.get(&id).map(|p| p.parkour) == Some(to_parkour) {
@@ -1933,7 +1935,7 @@ mod tests {
             assert!(game.world.is_solid(0, player.pos.y.floor() as i32 - 1, 0));
             assert!(!game.world.is_solid(0, player.pos.y.floor() as i32, 0));
         }
-        game.command(first, "/changemap");
+        game.change_map();
         assert_eq!(game.map_revision, 2);
     }
 }

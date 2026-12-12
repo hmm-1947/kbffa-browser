@@ -255,7 +255,7 @@ async function main() {
 
   const skin = makeTexture('entity', 'steve')
   let customSkin = savedSkin()
-  let localSkinTexture = skinTexture(customSkin)
+  let localSkinTexture = skinTexture(customSkin, skin.image)
   if (!localSkinTexture) customSkin = null
   const models = new Map()
   let perspective = 0
@@ -264,7 +264,8 @@ async function main() {
   scene.add(localModel.group)
 
   const makeNameSprite = (name) => {
-    const cvs = makeBitmapTextCanvas(name, 2, '#ffffff')
+    const styled = name.includes('\u00a7')
+    const cvs = styled ? makeGlyphCanvas(parseStyled(name)) : makeBitmapTextCanvas(name, 2, '#ffffff')
     const tex = new THREE.CanvasTexture(cvs)
     tex.magFilter = THREE.NearestFilter
     tex.minFilter = THREE.NearestFilter
@@ -273,7 +274,7 @@ async function main() {
     tex.needsUpdate = true
     const mat = new THREE.SpriteMaterial({ map: tex, depthTest: true, depthWrite: false, sizeAttenuation: true })
     const sprite = new THREE.Sprite(mat)
-    const scale = 0.013
+    const scale = styled ? 0.026 : 0.013
     sprite.scale.set(cvs.width * scale, cvs.height * scale, 1)
     sprite.renderOrder = 999
     return sprite
@@ -303,17 +304,17 @@ async function main() {
         models.set(p.id, m)
         m.lx = p.pos.x
         m.lz = p.pos.z
-        m.nameTag = makeNameSprite(p.name)
-        m.nameTagText = p.name
+        m.nameTagText = p.displayName || p.name
+        m.nameTag = makeNameSprite(m.nameTagText)
         m.nameTag.position.y = 2.02
         m.group.add(m.nameTag)
       }
-      if (!self && m.nameTagText !== p.name) {
+      if (!self && m.nameTagText !== (p.displayName || p.name)) {
         m.group.remove(m.nameTag)
         m.nameTag.material.map.dispose()
         m.nameTag.material.dispose()
-        m.nameTag = makeNameSprite(p.name)
-        m.nameTagText = p.name
+        m.nameTagText = p.displayName || p.name
+        m.nameTag = makeNameSprite(m.nameTagText)
         m.nameTag.position.y = 2.02
         m.group.add(m.nameTag)
       }
@@ -406,9 +407,11 @@ async function main() {
   const chain = (...ms) => ms.reduce((a, b) => a.multiply(b), new M4())
   const display = (t, r, s) => chain(mt(t[0] / 16, t[1] / 16, t[2] / 16), mrx(r[0]), mry(r[1]), mrz(r[2]), msc(s, s, s))
 
+  const handScene = new THREE.Scene()
+  const handCamera = new THREE.PerspectiveCamera()
   const hand = new THREE.Group()
   hand.matrixAutoUpdate = false
-  camera.add(hand)
+  handScene.add(hand)
   const arm = buildFirstPersonArm(localSkinTexture || skin)
   arm.matrixAutoUpdate = false
   hand.add(arm)
@@ -807,6 +810,9 @@ async function main() {
       if (v) joinErrorEl.appendChild(mcText(v, '#ff5555'))
     }
   }
+  let moderationNotice = sessionStorage.getItem('kbffaModerationNotice')
+  sessionStorage.removeItem('kbffaModerationNotice')
+  if (moderationNotice) joinError.textContent = moderationNotice
   let lobbyStatsTimer = 0
   const lobbyStats = {
     set textContent(v) {
@@ -851,7 +857,7 @@ async function main() {
     saveSkin(pixels, filename)
     localSkinTexture?.dispose()
     customSkin = pixels
-    localSkinTexture = skinTexture(pixels)
+    localSkinTexture = skinTexture(pixels, skin.image)
     const texture = localSkinTexture || skin
     arm.children[0].material.map = texture
     arm.children[0].children[0].material.map = texture
@@ -1044,7 +1050,9 @@ async function main() {
   }
   const joinSelected = () => {
     if (!selectedServer) return
-    if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦')
+    moderationNotice = null
+    joinError.textContent = ''
+    if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server...')
     sendAccountMessage(socket, { type: 'join', server: selectedServer, name: playerName.value.trim() })
   }
   const drawServers = (servers) => {
@@ -1340,6 +1348,7 @@ async function main() {
       }
       seen.add(p.id)
       p.name = state.name
+      p.displayName = state.displayName
       const prior = oldPlayers.get(state.id)
       if (p !== local) {
         Object.assign(p.pos, state.pos)
@@ -1422,7 +1431,13 @@ async function main() {
     ws.addEventListener('message', ({ data }) => {
       if (socket !== ws) return
       const message = JSON.parse(data)
-      if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'command_result') addChatLine(message.message)
+      if (message.type === 'moderation_removed') {
+        sessionStorage.setItem('kbffaModerationNotice', message.message)
+        location.reload()
+        return
+      }
       if (message.type === 'error') {
         if (renameScreen.classList.contains('show')) showRenameError(message.message)
         else joinError.textContent = message.message
@@ -1484,8 +1499,8 @@ async function main() {
     if (activeServer) {
       receivedMapSnapshot = false
       connectionStatus.hidden = false
-      connectionStatus.textContent = 'Reconnecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
-    } else joinError.textContent = 'Connecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
+      connectionStatus.textContent = 'Reconnecting to server...'
+    } else joinError.textContent = 'Connecting to server...'
     clearTimeout(reconnectTimer)
     reconnectTimer = setTimeout(() => {
       lastNetworkSnapshot = performance.now()
@@ -1521,7 +1536,7 @@ async function main() {
   const setSlot = (n) => {
     const previous = local.slot
     game.setSlot(local, ((n % 9) + 9) % 9)
-    if (local.slot !== previous) hud.showHotbarLabel(C.HOTBAR[local.slot])
+    if (local.slot !== previous) hud.showHotbarLabel(game.map?.parkour ? null : C.HOTBAR[local.slot])
   }
 
   const CHAT_W = 320
@@ -2583,7 +2598,7 @@ async function main() {
       local.act.attack = local.act.useClick = local.act.usePending = false
       if (silence > 750 && connectionStatus.hidden) {
         connectionStatus.hidden = false
-        connectionStatus.textContent = 'Waiting for serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
+        connectionStatus.textContent = 'Waiting for server...'
       }
       if (socket && silence > 5000) reconnect()
       return
@@ -2730,14 +2745,13 @@ async function main() {
         camera.quaternion.multiply(hurtQa.multiply(hurtQz).multiply(hurtQb))
       }
     }
-    if (tabList.visible) tabList.update([...game.players.values()].map((p) => ({ name: p.name, ping: p === local ? local.ping : p.ping })), !!game.map?.parkour)
+    if (tabList.visible) tabList.update([...game.players.values()], !!game.map?.parkour)
     const fov = settings.fov * lerp(fovModOld, fovMod, alpha)
     if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov
       camera.updateProjectionMatrix()
     }
     updateHand(alpha, dt)
-    hand.visible = perspective === 0
     localModel.group.visible = started && local.alive && perspective !== 0
     const d = local.look()
     if (localModel.group.visible) {
@@ -2763,6 +2777,15 @@ async function main() {
     hud.update(local, game)
     glintTime.value = (performance.now() % 3000) / 3000
     renderer.render(scene, camera)
+    if (started && perspective === 0 && local.alive) {
+      // Keep the world color, but give the arm and held item their own depth buffer contents.
+      handCamera.projectionMatrix.copy(camera.projectionMatrix)
+      handCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse)
+      renderer.autoClear = false
+      renderer.clearDepth()
+      renderer.render(handScene, handCamera)
+      renderer.autoClear = true
+    }
     billboard.render(camera)
     if (skinDialog.open) skinPreview?.render(dt)
   }
