@@ -21,6 +21,16 @@ pub fn raycast_blocks(
     dz: f64,
     max_dist: f64,
 ) -> Option<RayHit> {
+    raycast_voxels(world, ox, oy, oz, dx, dy, dz, max_dist, false)
+}
+
+pub fn raycast_voxels(
+    world: &World, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64,
+    max_dist: f64, include_non_solid: bool,
+) -> Option<RayHit> {
+    let hittable = |x, y, z| {
+        if include_non_solid { world.get(x, y, z) != 0 } else { world.is_solid(x, y, z) }
+    };
     let mut x = ox.floor() as i32;
     let mut y = oy.floor() as i32;
     let mut z = oz.floor() as i32;
@@ -56,7 +66,7 @@ pub fn raycast_blocks(
     let mut nz = 0;
     let mut t;
 
-    if world.is_solid(x, y, z) {
+    if hittable(x, y, z) {
         return Some(RayHit { x, y, z, nx, ny, nz, t: 0.0 });
     }
     if !dx.is_finite() || !dy.is_finite() || !dz.is_finite() {
@@ -102,7 +112,7 @@ pub fn raycast_blocks(
             ny = 0;
             nz = -sz;
         }
-        if world.is_solid(x, y, z) {
+        if hittable(x, y, z) {
             return Some(RayHit { x, y, z, nx, ny, nz, t });
         }
     }

@@ -128,6 +128,9 @@ export class Hud {
     this.xpKey = ''
     this.sel = el('div', 'selector', this.hotbar)
     this.sel.style.backgroundImage = `url(${url('gui', 'hotbar_selected')})`
+    this.editorItem = el('div', 'slot editor-item', this.hotbar)
+    this.editorItem.style.left = 'calc(83px * var(--s))'
+    this.editorItem.hidden = true
     this.slots = []
     for (let i = 0; i < 9; i++) {
       const s = el('div', 'slot', this.hotbar)
@@ -300,7 +303,14 @@ export class Hud {
       this.boardTitle.replaceChildren(guiText(parkour ? 'PARKOUR PARADISE' : 'KBFFA', '#ffff55'))
       this.xpKey = ''
     }
-    this.sel.style.left = `calc(${player.slot * 20 - 1}px * var(--s))`
+    this.sel.style.left = `calc(${(player.adminMode ? 4 : player.slot) * 20 - 1}px * var(--s))`
+    this.hotbar.classList.toggle('editing', !!player.adminMode)
+    const editorId = player.adminMode && player.editorBlock ? player.editorBlock + (game.map?.base ?? 0) : 0
+    if (editorId !== this.editorId) {
+      this.editorId = editorId
+      this.editorItem.hidden = !editorId
+      this.editorItem.replaceChildren(...(editorId ? [blockIcon(editorId)] : []))
+    }
     for (const sl of this.slots) {
       const def = parkour ? null : sl.def
       let txt = ''
@@ -367,12 +377,16 @@ export class Hud {
       this.boardPing = Number.isFinite(player.ping) ? String(Math.round(player.ping)) + 'ms' : '0ms'
     }
     const ping = this.boardPing
+    const adminMode = player.adminMode ? [['Admin Mode:', 'ON']] : []
+    if (player.invisible) adminMode.push(['Invisible:', 'ON'])
     const boardState = parkour ? [
+      ...adminMode,
       ['Level:', String(player.level ?? '-')],
       ['Online:', String(online)],
       ['Ping:', ping]
     ] : [
       { section: 'STATS' },
+      ...adminMode,
       ['Kills:', String(kills)],
       ['Deaths:', String(deaths)],
       ['Coins:', String(st.coins ?? player.coins ?? 0)],

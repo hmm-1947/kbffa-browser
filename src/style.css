@@ -364,6 +364,15 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .tab-content { display: flex; flex-direction: column; align-items: center; }
 .touch-device .tablist { max-height: calc(100dvh - 72px); overflow-y: auto; pointer-events: auto; }
 .touch-device .pause-coffee .coffee-link { min-height: 44px; }
+#editorPalette { width: min(92vw, calc(206px * var(--s))); }
+#chestBox[hidden], #editorPalette[hidden], #editorMore[hidden] { display: none; }
+#editorSearch { width: 100%; box-sizing: border-box; margin-bottom: calc(5px * var(--s)); padding: calc(3px * var(--s)); color: white; background: #222; border: 1px solid #555; font: inherit; }
+#editorBlocks { gap: calc(1px * var(--s)); max-height: min(46dvh, calc(122px * var(--s))); }
+#editorBlocks .chest-slot:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+#editorBlockName { color: #242424; font-size: max(12px, calc(7px * var(--s))); overflow-wrap: anywhere; }
+#editorMore { margin-top: calc(4px * var(--s)); width: 100%; }
+.hotbar.editing .slot:not(.editor-item) { visibility: hidden; }
+.editor-item[hidden] { display: none; }
 @media (max-width: 1000px) {
   #menu:has(.sl-profile:not([hidden])) .sl-header { height: calc(55px * var(--s)); }
   #menu:has(.sl-profile:not([hidden])) :is(.sl-list, .sl-sb) { top: calc(55px * var(--s)); }

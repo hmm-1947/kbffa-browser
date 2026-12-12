@@ -15,7 +15,17 @@ const API: &str = "https://firestore.googleapis.com/v1";
 const SCOPE: &str = "https://www.googleapis.com/auth/datastore";
 const AUDIENCE: &str = "//iam.googleapis.com/projects/911876914142/locations/global/workloadIdentityPools/kbffa-vercel/providers/production";
 type Result<T> = std::result::Result<T, &'static str>;
-const ADMIN_EMAIL: &str = "jonathanbiju2010@gmail.com";
+const ADMIN_EMAILS: &[&str] = &[
+    "jonathanbiju2010@gmail.com",
+    "joshuabijupiravom@gmail.com",
+];
+
+fn is_verified_admin(user: &Value) -> bool {
+    user["emailVerified"] == true
+        && user["email"].as_str().is_some_and(|email| {
+            ADMIN_EMAILS.iter().any(|admin| email.eq_ignore_ascii_case(admin))
+        })
+}
 
 #[derive(Clone)]
 pub struct Identity {
@@ -50,6 +60,15 @@ pub struct Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_verified_allowlisted_emails_get_admin_access() {
+        for email in ADMIN_EMAILS {
+            assert!(is_verified_admin(&json!({"email": email.to_ascii_uppercase(), "emailVerified": true})));
+            assert!(!is_verified_admin(&json!({"email": email, "emailVerified": false})));
+        }
+        assert!(!is_verified_admin(&json!({"email": "other@example.com", "emailVerified": true})));
+    }
 
     #[tokio::test]
     async fn guests_and_invalid_tokens_are_distinct() {
@@ -266,8 +285,7 @@ impl Accounts {
         }
         let identity = Identity {
             uid: uid.to_owned(),
-            verified_admin_email: user["emailVerified"] == true
-                && user["email"].as_str().is_some_and(|email| email.eq_ignore_ascii_case(ADMIN_EMAIL)),
+            verified_admin_email: is_verified_admin(user),
         };
         verified.insert(token.to_owned(), (Instant::now() + Duration::from_secs(ttl), identity.clone()));
         Ok(Some(identity))

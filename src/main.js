@@ -492,6 +492,10 @@ async function main() {
   addHeld('plate', new THREE.Mesh(heldPlateGeo, heldPlateMat), thinBlockDisplay)
   const cube = new THREE.Mesh(blockCubeGeometry(atlas, ID[C.PLACE_BLOCK]), chunkMat)
   addHeld('block', cube, blockDisplay)
+  const editorCube = new THREE.Mesh(new THREE.BufferGeometry(), chunkMat)
+  addHeld('editorBlock', editorCube, blockDisplay)
+  let shownEditorBlock = 0
+  const editorBlockId = (player) => player.editorBlock ? player.editorBlock + (game.map?.base ?? 0) : 0
   onLoadout(() => {
     hud.refreshHotbar()
     cube.geometry.dispose()
@@ -504,6 +508,7 @@ async function main() {
   const wrapDeg = (a) => ((((a + 180) % 360) + 360) % 360) - 180
   const handKey = () => {
     if (!local.alive) return null
+    if (local.adminMode) return editorBlockId(local) ? 'editorBlock' : 'empty'
     const def = game.map?.parkour ? null : C.HOTBAR[local.slot]
     if (!def) return 'empty'
     // Out of pearls: show an empty hand instead of a pearl.
@@ -518,10 +523,12 @@ async function main() {
   const remoteBlockGeometry = new Map()
   const syncHeldItem = (model, player) => {
     const replicated = online && player !== local
-    const type = replicated ? player.heldItem : C.HOTBAR[player.slot]?.type
+    const editorId = editorBlockId(player)
+    const type = editorId ? 'block' : replicated ? player.heldItem : C.HOTBAR[player.slot]?.type
     const block = replicated ? player.heldBlock : C.PLACE_BLOCK
     let key = type || 'empty'
-    if (game.map?.parkour || (type === 'pearl' && player.pearls <= 0)) key = 'empty'
+    if (editorId) key = 'editorBlock:' + editorId
+    else if (player.editorBlock != null || game.map?.parkour || (type === 'pearl' && player.pearls <= 0)) key = 'empty'
     else if (type === 'block') key = 'block:' + block
     else if (type === 'bow') {
       const ticks = player.bowTicks ?? -1
@@ -535,7 +542,7 @@ async function main() {
 
     let mesh
     if (type === 'block') {
-      const id = ID[block]
+      const id = editorId || ID[block]
       if (!id) return
       if (!remoteBlockGeometry.has(id)) remoteBlockGeometry.set(id, blockCubeGeometry(atlas, id))
       mesh = new THREE.Mesh(remoteBlockGeometry.get(id), chunkMat)
@@ -605,6 +612,12 @@ async function main() {
     st.yb += wrapDeg(yaw - st.yb) * 0.5
   }
   const updateHand = (alpha) => {
+    const editorId = editorBlockId(local)
+    if (editorId && editorId !== shownEditorBlock) {
+      editorCube.geometry.dispose()
+      editorCube.geometry = blockCubeGeometry(atlas, editorId)
+      shownEditorBlock = editorId
+    }
     const st = handState
     while (st.tick < clientAnimationTick) {
       st.tick++
@@ -1304,6 +1317,12 @@ async function main() {
           chunkMat.needsUpdate = true
           waterMat.map = atlas.texture
           waterMat.needsUpdate = true
+          shownEditorBlock = 0
+          for (const geometry of remoteBlockGeometry.values()) geometry.dispose()
+          remoteBlockGeometry.clear()
+          for (const model of [localModel, ...models.values()]) model.heldKey = null
+          cube.geometry.dispose()
+          cube.geometry = blockCubeGeometry(atlas, ID[C.PLACE_BLOCK])
           parkourMap = m
         }).catch((e) => {
           console.error(e)
@@ -1374,6 +1393,7 @@ async function main() {
         if (Number.isFinite(state.pingAt)) p.ping = Math.max(0, performance.now() - state.pingAt)
         const { pos, prev, vel, yaw, pitch, prevYaw, prevPitch, input, act, swingTick, onGround, sneaking, sprinting, slot, sim, ping, ...serverState } = state
         Object.assign(p, serverState)
+        if (Object.hasOwn(state, 'editorBlock')) p.adminMode = state.editorBlock !== null
         localSync = { state, wasAlive }
       } else Object.assign(p, state)
     }
@@ -1446,8 +1466,15 @@ async function main() {
       if (socket !== ws) return
       const message = JSON.parse(data)
       if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
-      if (message.type === 'command_result') addChatLine(message.message)
+      if (message.type === 'command_result') {
+        if (typeof message.adminMode === 'boolean') local.adminMode = message.adminMode
+        addChatLine(message.message)
+      }
       if (message.type === 'admin_status') joinedAdmin = message.admin === true
+      if (message.type === 'editor_palette' && message.parkour === !!game.map?.parkour) {
+        editorPaletteIds = message.blocks
+        renderEditorPalette()
+      }
       if (message.type === 'moderation_removed') {
         sessionStorage.setItem('kbffaModerationNotice', message.message)
         location.reload()
@@ -1465,6 +1492,8 @@ async function main() {
       if (message.type === 'joined') {
         joinedAccount = message.accountId ?? null
         joinedAdmin = message.admin === true
+        local.adminMode = false
+        local.editorBlock = null
         activeServer = message.server
         lastNetworkSnapshot = performance.now()
         receivedMapSnapshot = false
@@ -1550,6 +1579,7 @@ async function main() {
     }
   }
   const setSlot = (n) => {
+    if (local.adminMode) return
     const previous = local.slot
     game.setSlot(local, ((n % 9) + 9) % 9)
     if (local.slot !== previous) hud.showHotbarLabel(game.map?.parkour ? null : C.HOTBAR[local.slot])
@@ -1737,7 +1767,7 @@ async function main() {
   const updateCompletions = () => {
     const caret = chatInput.selectionStart
     const next = chatOpen && caret === chatInput.selectionEnd
-      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin)
+      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin, local.adminMode)
       : null
     const key = next ? JSON.stringify(next) : ''
     if (key === completionKey) return
@@ -1916,6 +1946,11 @@ async function main() {
     startRelockPoll()
   }
   const toggleInventory = () => {
+    if (local.adminMode && started && !invOpen && !chatOpen && !isPauseLayerOpen()) {
+      openPause()
+      openBlockPicker()
+      return
+    }
     if (invOpen) closeInventory()
     else if (started && !game.map?.parkour) {
       invOpen = true
@@ -2010,6 +2045,64 @@ async function main() {
   })
 
   const chestBox = document.getElementById('chestBox')
+  const editorPalette = document.getElementById('editorPalette')
+  const editorSearch = document.getElementById('editorSearch')
+  const editorBlocks = document.getElementById('editorBlocks')
+  const editorBlockName = document.getElementById('editorBlockName')
+  const editorMore = document.getElementById('editorMore')
+  let editorPaletteIds = []
+  let editorVisibleCount = 72
+  const sendMapEdit = (action, block) => {
+    if (!local.adminMode || socket?.readyState !== WebSocket.OPEN || !receivedMapSnapshot) return
+    socket.send(JSON.stringify({
+      type: 'map_editor', action, block, parkour: !!game.map?.parkour,
+      mapRevision: game.mapRevision ?? 0, yaw: local.yaw, pitch: local.pitch
+    }))
+  }
+  const renderEditorPalette = () => {
+    if (editorPalette.hidden) return
+    const query = editorSearch.value.trim().toLowerCase()
+    const base = game.map?.base ?? 0
+    const matches = editorPaletteIds.flatMap(block => {
+      const def = BLOCK_DEFS[base + block]
+      const state = (game.map?.meta?.palette?.[block] || def?.name || '').replace(/^minecraft:/, '').replaceAll('_', ' ')
+      return def && state.toLowerCase().includes(query) ? [{ block, state }] : []
+    })
+    editorBlocks.replaceChildren()
+    editorBlockName.textContent = matches.length ? 'Select a block' : query ? 'No matching blocks' : 'Loading blocks...'
+    editorMore.hidden = matches.length <= editorVisibleCount
+    const entries = document.createDocumentFragment()
+    for (const { block, state } of matches.slice(0, editorVisibleCount)) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'chest-slot'
+      button.classList.toggle('sel', block === local.editorBlock)
+      button.title = state
+      button.setAttribute('aria-label', state)
+      button.appendChild(blockIcon(base + block))
+      const showName = () => { editorBlockName.textContent = state }
+      button.addEventListener('pointerenter', showName)
+      button.addEventListener('focus', showName)
+      button.addEventListener('click', () => {
+        sendMapEdit('select', block)
+        closePause()
+      })
+      entries.appendChild(button)
+    }
+    editorBlocks.appendChild(entries)
+  }
+  setPixelText(editorMore, 'Show more', 2, '#e0e0e0')
+  editorMore.addEventListener('click', () => {
+    const scrollTop = editorBlocks.scrollTop
+    editorVisibleCount += 72
+    renderEditorPalette()
+    editorBlocks.scrollTop = scrollTop
+  })
+  editorSearch.addEventListener('input', () => {
+    editorVisibleCount = 72
+    editorBlocks.scrollTop = 0
+    renderEditorPalette()
+  })
   const blockShopBalance = document.createElement('div')
   blockShopBalance.className = 'chest-title'
   const blockShopStatus = document.createElement('div')
@@ -2052,11 +2145,22 @@ async function main() {
       slot.classList.toggle('sel', name === settings.placeBlock)
     })
   }
-  btnChangeBlocks.addEventListener('click', () => {
-    blockShopStatus.textContent = ''
-    refreshChestSel()
+  const openBlockPicker = () => {
+    chestBox.hidden = local.adminMode
+    editorPalette.hidden = !local.adminMode
+    if (local.adminMode) {
+      editorPaletteIds = []
+      editorVisibleCount = 72
+      editorSearch.value = ''
+      renderEditorPalette()
+      sendMapEdit('palette')
+    } else {
+      blockShopStatus.textContent = ''
+      refreshChestSel()
+    }
     showPauseLayer(blockPicker)
-  })
+  }
+  btnChangeBlocks.addEventListener('click', openBlockPicker)
   btnBlockPickerDone.addEventListener('click', () => showPauseLayer(pause))
 
   const heBar = document.getElementById('heBar')
@@ -2466,6 +2570,12 @@ async function main() {
       return
     }
     if (e.repeat) return
+    if (local.adminMode && e.code === 'KeyB' && !Object.values(settings.keys).includes(e.code)) {
+      e.preventDefault()
+      openPause()
+      openBlockPicker()
+      return
+    }
     keys[e.code] = true
     if (e.code === settings.keys.forward && !settings.toggleSprint) {
       const now = performance.now()
@@ -2484,13 +2594,17 @@ async function main() {
       if (e.code === settings.keys['hotbar' + n]) setSlot(n - 1)
     }
     if (locked && e.code === settings.keys.attack) {
-      local.act.attack = true
+      if (local.adminMode) sendMapEdit('break')
+      else local.act.attack = true
       local.swingTick = clientAnimationTick
     }
     if (locked && e.code === settings.keys.use) {
-      local.act.useHeld = true
-      local.act.useClick = true
-      parkourUseTarget = parkourAim
+      if (local.adminMode) sendMapEdit(keys[settings.keys.sneak] ? 'replace' : 'place')
+      else {
+        local.act.useHeld = true
+        local.act.useClick = true
+        parkourUseTarget = parkourAim
+      }
     }
     if (locked && [settings.keys.jump, settings.keys.sprint].includes(e.code)) e.preventDefault()
   }
@@ -2562,6 +2676,10 @@ async function main() {
       return
     }
     if (e.button === 1 || e.button > 2) e.preventDefault()
+    if (e.button === 1 && locked && local.adminMode && !chatOpen && !invOpen && !isPauseLayerOpen()) {
+      sendMapEdit('pick')
+      return
+    }
     if (locked || invOpen) onInputDown(mouseInput(e))
   }, true)
   addEventListener('mouseup', (e) => {
@@ -2603,10 +2721,12 @@ async function main() {
     press(action) {
       if (action === 'jump') touchJumpQueued = true
       else if (action === 'attack') {
-        local.act.attack = true
+        if (local.adminMode) sendMapEdit('break')
+        else local.act.attack = true
         local.swingTick = clientAnimationTick
       } else if (action === 'use') {
-        local.act.useClick = true
+        if (local.adminMode) sendMapEdit(touch.held('sneak') ? 'replace' : 'place')
+        else local.act.useClick = true
       }
     },
     chat: () => openChat(),
@@ -2639,7 +2759,7 @@ async function main() {
     const i = local.input
     const k = settings.keys
     const inputLive = started && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
-    if (touchDevice) {
+    if (touchDevice && !local.adminMode) {
       local.act.useHeld = inputLive && touch.held('use')
       if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
         local.act.attack = true
@@ -2689,7 +2809,7 @@ async function main() {
     const useClick = act.useClick
     act.useClick = false
     if (useClick) act.usePending = true
-    const slotType = game.map?.parkour ? undefined : C.HOTBAR[local.slot]?.type
+    const slotType = game.map?.parkour || local.adminMode ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
     if (local.alive && (locked || touchDevice) && !game.map?.parkour && (useClick || act.useHeld || act.usePending)) {
@@ -2697,7 +2817,7 @@ async function main() {
       const d = local.look()
       target = raycastBlocks(world, eye.x, eye.y, eye.z, d.x, d.y, d.z, C.REACH_BLOCK)
     }
-    if (game.map?.parkour && local.alive && (locked || touchDevice) && useClick) {
+    if (game.map?.parkour && !local.adminMode && local.alive && (locked || touchDevice) && useClick) {
       const eye = local.eye()
       const d = local.look()
       const h = parkourUseTarget || raycastOutline(world, [eye.x, eye.y, eye.z], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
@@ -2856,8 +2976,18 @@ async function main() {
       camera.position.set(ex + d.x * distance, ey + d.y * distance, ez + d.z * distance)
       if (perspective === 2) camera.rotation.set(local.pitch, -local.yaw, 0)
     }
-    const h = local.alive ? raycastOutline(world, [ex, ey, ez], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes) : null
-    parkourAim = game.map?.parkour ? h : null
+    let h = null
+    if (local.alive && local.adminMode) {
+      const hit = raycastBlocks(world, ex, ey, ez, d.x, d.y, d.z, C.REACH_BLOCK, true)
+      if (hit) {
+        const id = world.get(hit.x, hit.y, hit.z)
+        const boxes = outlineBoxes(world, id)
+        h = { ...hit, id, boxes: boxes.length ? boxes : [[0, 0, 0, 1, 1, 1]] }
+      }
+    } else if (local.alive) {
+      h = raycastOutline(world, [ex, ey, ez], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
+    }
+    parkourAim = game.map?.parkour && !local.adminMode ? h : null
     outline.visible = !!h
     if (h) {
       const key = h.id + JSON.stringify(h.boxes)

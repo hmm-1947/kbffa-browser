@@ -106,6 +106,12 @@ pub fn build_map(world: &mut World, revision: usize) -> (&'static str, f64) {
     (name, spawn_y)
 }
 
+pub fn arena_index(revision: u64) -> usize { revision as usize % ARENAS.len() }
+
+pub fn arena_palette() -> std::ops::Range<u16> {
+    1..crate::blocks::BLOCK_DEFS.len() as u16
+}
+
 const PARKOUR_BIN: &[u8] = include_bytes!("../../public/maps/parkour.bin");
 pub const PARKOUR_JSON: &str = include_str!("../../public/maps/parkour.json");
 const PARKOUR_SHAPES: &str = include_str!("../../public/maps/parkour-shapes.json");
