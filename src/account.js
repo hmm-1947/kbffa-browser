@@ -12,6 +12,10 @@ export function setupAccount(label, error, onUser, confirmSignOut) {
     onUser(user || null)
   }
   const ready = (async () => {
+    if (!window.isSecureContext) {
+      button.hidden = true
+      return
+    }
     const [app, auth, config] = await Promise.all([
       import(sdk + 'firebase-app.js'), import(sdk + 'firebase-auth.js'),
       fetch('/src/firebase-config.json').then(r => r.json())

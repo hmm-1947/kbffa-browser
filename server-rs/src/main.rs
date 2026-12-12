@@ -130,7 +130,7 @@ impl Server {
     }
 }
 
-async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>) {
+async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool) {
     let (mut write, mut read) = ws_stream.split();
     let conn_id = server.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel::<Arc<str>>(4);
@@ -173,7 +173,11 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
             control_messages += 1;
             if control_messages > 12 { break; }
         }
-        handle_message(&server, conn_id, &tx, m).await;
+        if lan_guest_only && !m["idToken"].is_null() {
+            send_error(&tx, "Sign-in requires HTTPS. You can join this LAN game as a guest.").await;
+            continue;
+        }
+        handle_message(&server, conn_id, &tx, m, lan_guest_only).await;
     }
 
     let mut clients = server.clients.lock().await;
@@ -184,7 +188,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     send_task.abort();
 }
 
-async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value) {
+async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let mut account = None;
     let mut saved = SavedStats::default();
@@ -300,7 +304,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 return send_error(tx, "Guest profile missing. Refresh the page and try again.").await;
             };
             let token = token.to_ascii_lowercase();
-            (format!("{alias} [Guest #{conn_id}]"), format!("guest-token-{token}"), None, Some(format!("guest:{token}")))
+            let namespace = if lan_guest_only { "lan-guest" } else { "guest" };
+            (format!("{alias} [Guest #{conn_id}]"), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
         };
         let cloud = if account.is_some() {
             match server.accounts.parkour_save(&progress_key).await {
@@ -511,22 +516,43 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
-fn valid_websocket_origin(headers: &hyper::HeaderMap) -> bool {
-    let Some(host) = headers.get("host").and_then(|value| value.to_str().ok()) else { return false; };
-    let Some(origin) = headers.get("origin").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<hyper::Uri>().ok()) else { return false; };
-    let Some(authority) = origin.authority() else { return false; };
-    authority.as_str().eq_ignore_ascii_case(host)
-        && origin.path() == "/" && origin.query().is_none()
-        && match origin.scheme_str() {
-            Some("https") => true,
-            Some("http") => matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]"),
-            _ => false,
-        }
+// Returns whether the connection is confined to the opt-in LAN guest mode.
+fn websocket_access(headers: &hyper::HeaderMap, peer: std::net::IpAddr, lan_host: Option<&str>) -> Option<bool> {
+    let host = headers.get("host")?.to_str().ok()?;
+    let origin: hyper::Uri = headers.get("origin")?.to_str().ok()?.parse().ok()?;
+    let authority = origin.authority()?;
+    if !authority.as_str().eq_ignore_ascii_case(host) || origin.path() != "/" || origin.query().is_some() {
+        return None;
+    }
+    if lan_host == Some(host) {
+        return (origin.scheme_str() == Some("http")
+            && matches!(peer, std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_loopback()))
+            .then_some(true);
+    }
+    match origin.scheme_str() {
+        Some("https") => Some(false),
+        Some("http") if peer.is_loopback() && matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]") => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod security_tests {
     use super::*;
+
+    #[test]
+    fn configured_lan_origin_only_allows_private_peers_in_guest_mode() {
+        let host = "192.168.1.20:3000";
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("host", host.parse().unwrap());
+        headers.insert("origin", "http://192.168.1.20:3000".parse().unwrap());
+        let private = "192.168.1.25".parse().unwrap();
+        assert_eq!(websocket_access(&headers, private, Some(host)), Some(true));
+        assert_eq!(websocket_access(&headers, private, None), None);
+        assert_eq!(websocket_access(&headers, "203.0.113.5".parse().unwrap(), Some(host)), None);
+        headers.insert("origin", "https://192.168.1.20:3000".parse().unwrap());
+        assert_eq!(websocket_access(&headers, private, Some(host)), None);
+    }
 
     #[test]
     fn websocket_requires_a_matching_secure_origin_or_loopback() {
@@ -540,7 +566,7 @@ mod security_tests {
             let mut headers = hyper::HeaderMap::new();
             headers.insert("host", host.parse().unwrap());
             if let Some(origin) = origin { headers.insert("origin", origin.parse().unwrap()); }
-            assert_eq!(valid_websocket_origin(&headers), allowed, "{host}: {origin:?}");
+            assert_eq!(websocket_access(&headers, "127.0.0.1".parse().unwrap(), None).is_some(), allowed, "{host}: {origin:?}");
         }
     }
 }
@@ -667,7 +693,7 @@ async fn main() {
     println!("KBFFA multiplayer server listening on http://localhost:{}", addr.port());
 
     loop {
-        let (stream, _) = listener.accept().await.unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
         let io = TokioIo::new(stream);
         let server = server.clone();
         tokio::spawn(async move {
@@ -679,15 +705,16 @@ async fn main() {
                         return Ok::<_, std::io::Error>(Response::builder().status(204).header("cache-control","no-store").body(Full::new(Bytes::new())).unwrap());
                     }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
-                        if !valid_websocket_origin(req.headers()) {
+                        let lan_host = std::env::var("KBFFA_LAN_HOST").ok();
+                        let Some(lan_guest_only) = websocket_access(req.headers(), peer.ip(), lan_host.as_deref()) else {
                             return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
-                        }
+                        };
                         match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(24 * 1024), max_frame_size: Some(24 * 1024), ..Default::default() })) {
                             Ok((response, ws_fut)) => {
                                 let server = server.clone();
                                 tokio::spawn(async move {
                                     if let Ok(ws_stream) = ws_fut.await {
-                                        handle_ws(server, ws_stream).await;
+                                        handle_ws(server, ws_stream, lan_guest_only).await;
                                     }
                                 });
                                 Ok::<_, std::io::Error>(response.map(|_| Full::new(Bytes::new())))

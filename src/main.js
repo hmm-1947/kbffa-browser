@@ -22,6 +22,7 @@ import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth
 import { playSound } from './sounds.js'
 import { setupAccount } from './account.js'
 import { TabList } from './tablist.js'
+import { mountTouchControls } from './touch.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
 const lerpAngle = (a, b, t) => {
@@ -50,11 +51,13 @@ async function main() {
   new SkyLight(world)
 
   const canvas = document.getElementById('c')
+  const touchDevice = matchMedia('(pointer: coarse)').matches
+  document.documentElement.classList.toggle('touch-device', touchDevice)
   document.addEventListener('click', (e) => {
     if (e.target.closest('button')) playSound('ui_click', { volume: 0.35 })
   })
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+  renderer.setPixelRatio(Math.min(devicePixelRatio, touchDevice ? 1.5 : 2))
   // Mip levels remove distant pixel shimmer; anisotropy keeps those mips
   // stable across ground surfaces viewed at a shallow angle.
   atlas.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
@@ -1073,8 +1076,8 @@ async function main() {
       ping.className = 'sl-ping'
       ping.style.backgroundImage = 'url(/textures/gui/server_list/ping_5.png)'
       row.append(icon, name, motd1, motd2, status, ping)
-      row.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return
+      row.addEventListener(touchDevice ? 'click' : 'mousedown', (e) => {
+        if (!touchDevice && e.button !== 0) return
         const r = icon.getBoundingClientRect()
         const overJoin = e.clientX >= r.left + r.width / 2 && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
         const now = performance.now()
@@ -1434,6 +1437,7 @@ async function main() {
         receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
+        if (touchDevice) billboard.start()
         if (settings.placeBlock !== 'sandstone' && !local.stats?.unlockedBlocks?.includes(ID[settings.placeBlock])) {
           commitLoadout(null, 'sandstone')
         } else sendLoadout()
@@ -1500,7 +1504,7 @@ async function main() {
   // normal lock where the browser does not support it.
   let lockPending = false
   const lockPointer = async () => {
-    if (lockPending || document.pointerLockElement === canvas) return
+    if (touchDevice || lockPending || document.pointerLockElement === canvas) return
     lockPending = true
     try {
       await canvas.requestPointerLock({ unadjustedMovement: true })
@@ -1788,8 +1792,10 @@ async function main() {
     chatBox.classList.add('show')
     chatFocusAt = performance.now()
     chatViewKey = ''
-    document.exitPointerLock()
-    requestAnimationFrame(() => { chatInput.focus(); chatInput.setSelectionRange(initial.length, initial.length) })
+    document.exitPointerLock?.()
+    const focusChat = () => { chatInput.focus(); chatInput.setSelectionRange(initial.length, initial.length) }
+    if (touchDevice) focusChat()
+    else requestAnimationFrame(focusChat)
     local.act.breakHeld = false
     local.act.useHeld = false
     updateChat()
@@ -1821,12 +1827,23 @@ async function main() {
     hud.toggleInventory(false)
     canvas.classList.remove('blurred')
     canvas.focus({ preventScroll: true })
-    canvas.classList.toggle('resuming', !locked)
+    canvas.classList.toggle('resuming', !touchDevice && !locked)
     // Escape releases pointer lock as well.  Keep that browser event from
     // being interpreted as a request to open the pause menu.
     suppressPause = true
     lastCloseAt = performance.now()
     startRelockPoll()
+  }
+  const toggleInventory = () => {
+    if (invOpen) closeInventory()
+    else if (started && !game.map?.parkour) {
+      invOpen = true
+      local.act.useHeld = false
+      hud.toggleInventory(true)
+      canvas.classList.remove('resuming')
+      canvas.classList.add('blurred')
+      document.exitPointerLock?.()
+    }
   }
   chatInput.addEventListener('keydown', (e) => {
     e.stopPropagation()
@@ -1843,7 +1860,7 @@ async function main() {
     if (!started || invOpen || chatOpen) return
     paused = true
     showPauseLayer(pause)
-    document.exitPointerLock()
+    document.exitPointerLock?.()
   }
   // Chrome (per the Pointer Lock spec) refuses to re-lock the pointer for
   // ~1s after the user exits it with Escape. Re-requesting during that
@@ -1857,11 +1874,11 @@ async function main() {
     if (relockPoll) { clearInterval(relockPoll); relockPoll = null }
   }
   const tryRelock = () => {
-    if (!started || paused || invOpen || chatOpen || locked) { stopRelockPoll(); return }
+    if (touchDevice || !started || paused || invOpen || chatOpen || locked) { stopRelockPoll(); return }
     lockPointer()
   }
   const startRelockPoll = () => {
-    if (!started || paused || invOpen || chatOpen || locked) return
+    if (touchDevice || !started || paused || invOpen || chatOpen || locked) return
     tryRelock()
     if (!locked && !relockPoll) relockPoll = setInterval(tryRelock, 150)
   }
@@ -1874,14 +1891,14 @@ async function main() {
     paused = false
     hidePauseLayers()
     canvas.focus({ preventScroll: true })
-    canvas.classList.toggle('resuming', !locked)
+    canvas.classList.toggle('resuming', !touchDevice && !locked)
     suppressPause = true
     lastCloseAt = performance.now()
     startRelockPoll()
   }
   btnResume.addEventListener('click', closePause)
   btnBackToServerList.addEventListener('click', () => {
-    document.exitPointerLock()
+    document.exitPointerLock?.()
     try { socket?.close() } catch {}
     location.reload()
   })
@@ -2327,14 +2344,7 @@ async function main() {
     }
 
     if (e.code === settings.keys.inventory) {
-      if (invOpen) closeInventory()
-      else if (!game.map?.parkour) {
-        invOpen = true
-        hud.toggleInventory(true)
-        canvas.classList.remove('resuming')
-        canvas.classList.add('blurred')
-        document.exitPointerLock()
-      }
+      if (!e.repeat) toggleInventory()
       return
     }
     if (invOpen) {
@@ -2405,6 +2415,7 @@ async function main() {
     if (!locked && !isPauseLayerOpen() && !chatOpen && !invOpen) lockPointer()
   })
   document.addEventListener('pointerlockchange', () => {
+    if (touchDevice) return
     locked = document.pointerLockElement === canvas
     if (locked) {
       stopRelockPoll()
@@ -2475,19 +2486,67 @@ async function main() {
     { passive: true }
   )
 
+  let touchJumpQueued = false
+  const touch = mountTouchControls(canvas, {
+    look(dx, dy) {
+      const sensitivity = 0.0045 * settings.mouseSens / 100
+      local.yaw += dx * sensitivity
+      local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + dy * sensitivity))
+    },
+    press(action) {
+      if (action === 'jump') touchJumpQueued = true
+      else if (action === 'attack') {
+        local.act.attack = true
+        local.swingTick = clientAnimationTick
+      } else if (action === 'use') {
+        local.act.useClick = true
+      }
+    },
+    chat: () => openChat(),
+    camera: () => { perspective = (perspective + 1) % 3 },
+    pause: openPause,
+    inventory: toggleInventory,
+    sendChat: () => closeChat(true),
+    cancelChat: () => closeChat(false)
+  })
+  if (touchDevice && window.visualViewport) {
+    const positionKeyboard = () => {
+      const viewport = window.visualViewport
+      const offset = Math.max(0, innerHeight - viewport.height - viewport.offsetTop)
+      document.documentElement.style.setProperty('--touch-keyboard', offset + 'px')
+    }
+    window.visualViewport.addEventListener('resize', positionKeyboard)
+    window.visualViewport.addEventListener('scroll', positionKeyboard)
+  }
+  if (touchDevice) hud.slots.forEach((slot, index) => {
+    slot.s.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'touch' || !started || invOpen || chatOpen || isPauseLayerOpen()) return
+      event.preventDefault()
+      setSlot(index)
+    })
+  })
+
   const pollInput = () => {
     const i = local.input
     const k = settings.keys
-    const inputLive = locked && !invOpen && !chatOpen && !isPauseLayerOpen()
-    i.fwd = inputLive ? (keys[k.forward] ? 1 : 0) - (keys[k.back] ? 1 : 0) : 0
-    i.strafe = inputLive ? (keys[k.left] ? 1 : 0) - (keys[k.right] ? 1 : 0) : 0
-    i.jump = inputLive && !!keys[k.jump]
-    i.sneak = inputLive && !!keys[k.sneak]
+    const inputLive = started && (locked || touchDevice) && !invOpen && !chatOpen && !isPauseLayerOpen()
+    if (touchDevice) {
+      local.act.useHeld = inputLive && touch.held('use')
+      if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
+        local.act.attack = true
+        local.swingTick = clientAnimationTick
+      }
+    }
+    i.fwd = inputLive ? touch.fwd || ((keys[k.forward] ? 1 : 0) - (keys[k.back] ? 1 : 0)) : 0
+    i.strafe = inputLive ? touch.strafe || ((keys[k.left] ? 1 : 0) - (keys[k.right] ? 1 : 0)) : 0
+    i.jump = inputLive && (!!keys[k.jump] || touchJumpQueued || touch.held('jump'))
+    touchJumpQueued = false
+    i.sneak = inputLive && (!!keys[k.sneak] || touch.held('sneak'))
     if (!inputLive) {
       local.act.useHeld = false
       local.wantSprint = false
     }
-    if (settings.toggleSprint && sprintToggled && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
+    if (((settings.toggleSprint && sprintToggled) || touch.held('sprint')) && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
     const rec = {
       fwd: i.fwd,
       strafe: i.strafe,
@@ -2523,12 +2582,12 @@ async function main() {
     const slotType = game.map?.parkour ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
-    if (local.alive && locked && (act.useHeld || act.usePending)) {
+    if (local.alive && (locked || touchDevice) && (useClick || act.useHeld || act.usePending)) {
       const eye = local.eye()
       const d = local.look()
       target = raycastBlocks(world, eye.x, eye.y, eye.z, d.x, d.y, d.z, C.REACH_BLOCK)
     }
-    if (game.map?.parkour && local.alive && locked && useClick) {
+    if (game.map?.parkour && local.alive && (locked || touchDevice) && useClick) {
       const eye = local.eye()
       const d = local.look()
       const h = raycastOutline(world, [eye.x, eye.y, eye.z], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
@@ -2706,6 +2765,7 @@ async function main() {
   document.addEventListener('visibilitychange', () => { fpsStart = 0 })
   const frame = (now) => {
     requestAnimationFrame(frame)
+    touch.update(!started || isPauseLayerOpen() ? '' : chatOpen ? 'chat' : invOpen ? 'inventory' : 'play')
     const showFps = started && settings.showFps
     if (fpsCounter.hidden === showFps) fpsCounter.hidden = !showFps
     if (!showFps) {

@@ -2,7 +2,7 @@
 <html lang="en" class="booting">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>KBFFA</title>
   <style>.booting { background: #000; } .booting #menu { visibility: hidden; }</style>
   <script type="importmap">
@@ -14,6 +14,27 @@
   <canvas id="c" tabindex="-1"></canvas>
   <div id="adLayer"></div>
   <div id="hud"><div id="fpsCounter" hidden></div></div>
+  <div id="touchControls" hidden aria-label="Touch controls">
+    <div class="touch-toolbar">
+      <button type="button" data-touch-action="chat">Chat</button>
+      <button type="button" data-touch-action="camera" aria-label="Change camera">View</button>
+      <button type="button" data-touch-action="pause">Pause</button>
+    </div>
+    <div class="touch-move" data-stick aria-label="Move"><span></span></div>
+    <div class="touch-actions">
+      <button type="button" data-hold="attack">Attack</button>
+      <button type="button" data-hold="use">Use</button>
+      <button type="button" data-hold="sneak">Sneak</button>
+      <button type="button" data-hold="jump">Jump</button>
+    </div>
+    <button class="touch-sprint" type="button" data-hold="sprint">Sprint</button>
+    <button class="touch-inventory" type="button" data-touch-action="inventory">Inventory</button>
+    <button class="touch-close" type="button" data-touch-action="inventory">Close inventory</button>
+    <div class="touch-chat">
+      <button type="button" data-touch-action="cancelChat">Cancel</button>
+      <button type="button" data-touch-action="sendChat">Send</button>
+    </div>
+  </div>
   <div id="connectionStatus" role="status" hidden></div>
   <div id="menu">
     <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
@@ -25,7 +46,7 @@
     <div class="sl-footer">
       <div class="sl-row">
         <button id="joinServer" type="button" class="mc-btn sl-w100">Join Server</button>
-        <div class="sl-edit sl-w100" id="playerNameBox"><input id="playerName" maxlength="16" autocomplete="username" spellcheck="false"><div class="sl-edit-view" id="playerNameView"></div></div>
+        <div class="sl-edit sl-w100" id="playerNameBox"><input id="playerName" autocapitalize="none" maxlength="16" autocomplete="username" spellcheck="false"><div class="sl-edit-view" id="playerNameView"></div></div>
         <button id="statsButton" type="button" class="mc-btn sl-w100">Statistics</button>
       </div>
       <div class="sl-row">
@@ -162,7 +183,7 @@
   <div id="heCursor" class="he-cursor"></div>
   <div id="chatWrap">
     <div id="chatLog"></div>
-    <div id="chatBox"><input id="chatInput" type="text" maxlength="256" autocomplete="off" spellcheck="false"><div id="chatView"></div></div>
+    <div id="chatBox"><input id="chatInput" type="text" enterkeyhint="send" maxlength="256" autocomplete="off" spellcheck="false"><div id="chatView"></div></div>
   </div>
   <script type="module" src="/src/main.js"></script>
 </body>

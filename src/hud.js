@@ -150,7 +150,8 @@ export class Hud {
     addEventListener('pointerup', (event) => {
       const from = this.selectedHotbarSlot
       if (event.button !== 0 || from === null) return
-      const to = this.invHotbarSlots.indexOf(event.target.closest?.('.inv-hotbar-slot'))
+      const target = event.pointerType === 'touch' ? document.elementFromPoint(event.clientX, event.clientY) : event.target
+      const to = this.invHotbarSlots.indexOf(target?.closest?.('.inv-hotbar-slot'))
       if (to >= 0 && to !== from) this.swapHotbarSlots(from, to)
     })
     for (let i = 0; i < 36; i++) {
