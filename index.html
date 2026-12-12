@@ -170,6 +170,12 @@
   <div id="blockPicker" class="mc-screen">
     <div class="mc-title">Change Blocks</div>
     <div id="chestBox" class="chest"></div>
+    <div id="editorPalette" class="chest" hidden>
+      <input id="editorSearch" type="search" placeholder="Search map blocks" aria-label="Search map blocks">
+      <div id="editorBlocks" class="chest-grid"></div>
+      <div id="editorBlockName" class="chest-status" aria-live="polite"></div>
+      <button id="editorMore" type="button" class="mc-btn" hidden>Show more</button>
+    </div>
     <div class="mc-buttons">
       <button id="btnBlockPickerDone" class="mc-btn">Done</button>
     </div>

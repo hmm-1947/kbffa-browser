@@ -46,6 +46,8 @@ pub fn coin_balance(balance: i64, amount: i64) -> Result<i64, &'static str> {
 }
 
 pub enum Command<'a> {
+    AdminMode(Option<bool>),
+    Invis,
     Give(&'a str, i64),
     Kick(&'a str),
     Ban(&'a str, i64),
@@ -59,6 +61,12 @@ impl<'a> Command<'a> {
         let command = words.next()?.to_ascii_lowercase();
         let args: Vec<_> = words.collect();
         Some(match (command.as_str(), args.as_slice()) {
+            ("/adminmode", []) => Ok(Self::AdminMode(None)),
+            ("/adminmode", [mode]) if mode.eq_ignore_ascii_case("on") => Ok(Self::AdminMode(Some(true))),
+            ("/adminmode", [mode]) if mode.eq_ignore_ascii_case("off") => Ok(Self::AdminMode(Some(false))),
+            ("/adminmode", _) => Err("Usage: /adminmode [on|off]"),
+            ("/invis", []) => Ok(Self::Invis),
+            ("/invis", _) => Err("Usage: /invis"),
             ("/give", [coin, name, amount]) if coin.eq_ignore_ascii_case("coin") => {
                 amount.parse().ok().filter(|amount| (1..=MAX_COINS).contains(amount))
                     .map(|amount| Self::Give(name, amount))
@@ -121,11 +129,11 @@ async fn remove(server: &Server, player_id: u64, message: &str) {
 
 pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Result<String, String> {
     let _gate = server.moderation_gate.lock().await;
-    let (uid, name, verified_admin_email) = {
+    let (uid, name, verified_admin_email, admin_mode) = {
         let game = server.game.lock().await;
         let player = game.players.get(&actor).ok_or("You are no longer in the game.")?;
         (player.account_uid.clone().ok_or("Only signed-in administrators can use this command.")?,
-            player.name.clone(), player.verified_admin_email)
+            player.name.clone(), player.verified_admin_email, player.admin_mode)
     };
     if !verified_admin_email && !owner(&uid, &name)
         && !server.accounts.moderation(&key(Some(&uid), None)).await?.admin
@@ -133,9 +141,35 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
         return Err("Only administrators can use this command.".into());
     }
 
+    if let Command::AdminMode(mode) = command {
+        let mut game = server.game.lock().await;
+        let player = game.players.get_mut(&actor).ok_or("You are no longer in the game.")?;
+        player.admin_mode = mode.unwrap_or(!player.admin_mode);
+        if !player.admin_mode { player.invisible = false; }
+        return Ok(if player.admin_mode { "Admin Mode: ON" } else { "Admin Mode: OFF" }.into());
+    }
+    if !admin_mode {
+        return Err("Enable admin mode with /adminmode on first.".into());
+    }
+    if let Command::Invis = command {
+        let mut game = server.game.lock().await;
+        let player = game.players.get_mut(&actor).ok_or("You are no longer in the game.")?;
+        player.invisible = !player.invisible;
+        let invisible = player.invisible;
+        if invisible {
+            player.last_attacker = None;
+            player.plate = None;
+            game.arrows.retain(|arrow| arrow.owner != actor);
+            game.pearls.retain(|pearl| pearl.owner != actor);
+            game.plates.retain(|plate| plate.owner != actor);
+        }
+        return Ok(if invisible { "Invisibility: ON" } else { "Invisibility: OFF" }.into());
+    }
+
     let target = match command {
         Command::Give(target, _) | Command::Kick(target) | Command::Ban(target, _)
         | Command::Admin(target) | Command::Rank(target, _) => target,
+        Command::AdminMode(_) | Command::Invis => unreachable!(),
     };
     let online = {
         let game = server.game.lock().await;
@@ -159,6 +193,7 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
         }
     };
     match command {
+        Command::AdminMode(_) | Command::Invis => unreachable!(),
         Command::Give(_, amount) => {
             if let Some((id, _, _, name)) = online {
                 let mut game = server.game.lock().await;
@@ -228,6 +263,49 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn admin_commands_require_mode_and_guests_cannot_enable_it() {
+        let mut game = crate::game::Game::new();
+        let admin = game.add_player("Admin".into());
+        let guest = game.add_player("Guest".into());
+        let player = game.players.get_mut(&admin).unwrap();
+        player.account_uid = Some("admin-uid".into());
+        player.verified_admin_email = true;
+        let root = std::env::temp_dir().join(format!("kbffa-admin-mode-{:032x}", rand::random::<u128>()));
+        let server = Server {
+            accounts: std::sync::Arc::new(crate::account::Accounts::new()),
+            stats: crate::stats::StatsStore::load(&root).await,
+            root,
+            game: tokio::sync::Mutex::new(game),
+            moderation_gate: Default::default(),
+            clients: Default::default(),
+            outboxes: Default::default(),
+            next_conn_id: Default::default(),
+        };
+
+        assert!(execute(&server, guest, Command::AdminMode(Some(true))).await.is_err());
+        assert!(execute(&server, admin, Command::Invis).await.is_err());
+        assert!(execute(&server, admin, Command::Give("Admin", 5)).await.is_err());
+        assert_eq!(execute(&server, admin, Command::AdminMode(Some(true))).await.unwrap(), "Admin Mode: ON");
+        assert_eq!(execute(&server, admin, Command::Invis).await.unwrap(), "Invisibility: ON");
+        {
+            let mut game = server.game.lock().await;
+            game.command(admin, "hidden chat");
+            let public = crate::serialize::serialize_snapshot(&game, false);
+            let own = crate::serialize::serialize_snapshot_for(&game, false, Some(admin));
+            assert!(!public["players"].as_array().unwrap().iter().any(|p| p["id"] == admin));
+            assert!(own["players"].as_array().unwrap().iter().any(|p| p["id"] == admin));
+            assert!(!public["events"].as_array().unwrap().iter().any(|e| e["text"] == "<Admin> hidden chat"));
+            assert!(own["events"].as_array().unwrap().iter().any(|e| e["text"] == "<Admin> hidden chat"));
+        }
+        assert!(execute(&server, admin, Command::Give("Admin", 5)).await.is_ok());
+        assert_eq!(execute(&server, admin, Command::AdminMode(None)).await.unwrap(), "Admin Mode: OFF");
+        assert!(execute(&server, admin, Command::Give("Admin", 5)).await.is_err());
+        let game = server.game.lock().await;
+        assert!(!game.players[&admin].invisible);
+        assert_eq!(game.players[&admin].stats.coins, 5);
+    }
 
     #[test]
     fn commands_check_names_arguments_and_positive_amounts() {

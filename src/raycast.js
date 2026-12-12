@@ -1,4 +1,5 @@
-export function raycastBlocks(world, ox, oy, oz, dx, dy, dz, maxDist) {
+export function raycastBlocks(world, ox, oy, oz, dx, dy, dz, maxDist, includeNonSolid = false) {
+  const hittable = (x, y, z) => includeNonSolid ? world.get(x, y, z) !== 0 : world.isSolid(x, y, z)
   let x = Math.floor(ox)
   let y = Math.floor(oy)
   let z = Math.floor(oz)
@@ -15,7 +16,7 @@ export function raycastBlocks(world, ox, oy, oz, dx, dy, dz, maxDist) {
   let ny = 0
   let nz = 0
   let t = 0
-  if (world.isSolid(x, y, z)) return { x, y, z, nx, ny, nz, t: 0 }
+  if (hittable(x, y, z)) return { x, y, z, nx, ny, nz, t: 0 }
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return null
   // Bound iterations defensively so a pathological input can never hang
   // the caller: one step per unit of maxDist is always enough headroom.
@@ -47,7 +48,7 @@ export function raycastBlocks(world, ox, oy, oz, dx, dy, dz, maxDist) {
       ny = 0
       nz = -sz
     }
-    if (world.isSolid(x, y, z)) return { x, y, z, nx, ny, nz, t }
+    if (hittable(x, y, z)) return { x, y, z, nx, ny, nz, t }
   }
 }
 

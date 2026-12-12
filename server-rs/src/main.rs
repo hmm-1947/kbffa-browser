@@ -102,9 +102,10 @@ impl Server {
 
     async fn list_servers(&self) -> Value {
         let game = self.game.lock().await;
-        let parkour = game.players.values().filter(|p| p.parkour).count();
+        let parkour = game.players.values().filter(|p| p.parkour && !p.invisible).count();
+        let arena = game.players.values().filter(|p| !p.parkour && !p.invisible).count();
         json!([
-            { "id": "kbffa", "name": "KBFFA", "players": game.players.len() - parkour },
+            { "id": "kbffa", "name": "KBFFA", "players": arena },
             { "id": "parkour", "name": "Parkour Paradise 3", "players": parkour }
         ])
     }
@@ -114,7 +115,7 @@ impl Server {
             .map(|(uid, name, stats)| (uid, (name, stats, false))).collect();
         let game = self.game.lock().await;
         for player in game.players.values() {
-            if let Some(uid) = &player.account_uid {
+            if let Some(uid) = player.account_uid.as_ref().filter(|_| !player.invisible) {
                 scores.insert(uid.clone(), (player.name.clone(), SavedStats::from(&player.stats), true));
             }
         }
@@ -417,7 +418,9 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                         .unwrap_or_else(|error| error),
                     Err(usage) => usage.to_owned(),
                 };
-                let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
+                let admin_mode = server.game.lock().await.players.get(&player_id).is_some_and(|player| player.admin_mode);
+                let result = json!({"type":"command_result","message":message,"adminMode":admin_mode}).to_string().into();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), tx.send(result)).await;
             } else {
                 let mut game = server.game.lock().await;
                 if game.players.contains_key(&player_id) { game.command(player_id, &text); }
@@ -426,11 +429,36 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         return;
     }
     let mut g = server.game.lock().await;
+    if mtype == "map_editor" {
+        let Some(player) = g.players.get(&player_id).filter(|player| player.admin_mode) else { return; };
+        let parkour = player.parkour;
+        if m["parkour"].as_bool() != Some(parkour)
+            || (!parkour && m["mapRevision"].as_u64() != Some(g.map_revision)) { return; }
+        match m["action"].as_str() {
+            Some("palette") => {
+                let message = json!({"type":"editor_palette","parkour":parkour,"blocks":g.editor_palette(parkour)});
+                drop(g);
+                let _ = tx.try_send(message.to_string().into());
+            }
+            Some("select") => {
+                if let Some(block) = m["block"].as_u64().and_then(|id| u16::try_from(id).ok()) {
+                    g.select_editor_block(player_id, block);
+                }
+            }
+            Some(action @ ("pick" | "break" | "place" | "replace")) => {
+                if let (Some(yaw), Some(pitch)) = (m["yaw"].as_f64(), m["pitch"].as_f64()) {
+                    g.edit_map(player_id, action, yaw, pitch);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
     if mtype == "get_skin" {
         let target = m["playerId"].as_u64().and_then(|id| g.players.get(&id));
         let requester = g.players.get(&player_id);
         if let (Some(target), Some(requester)) = (target, requester) {
-            if target.parkour == requester.parkour {
+            if target.parkour == requester.parkour && (!target.invisible || target.id == requester.id) {
                 let response = json!({
                     "type": "skin", "playerId": target.id,
                     "revision": target.skin_revision, "pixels": target.skin
@@ -693,6 +721,7 @@ async fn main() {
                 interval.tick().await;
                 {
                     let snapshot_values;
+                    let private_snapshots: HashMap<u64, Arc<str>>;
                     let parkour_ids: std::collections::HashSet<u64>;
                     {
                         let mut g = server.game.lock().await;
@@ -714,13 +743,18 @@ async fn main() {
                         }
                         parkour_ids = g.players.values().filter(|p| p.parkour).map(|p| p.id).collect();
                         snapshot_values = [false, true].map(|w| Arc::<str>::from(serialize::serialize_snapshot(&g, w).to_string()));
+                        private_snapshots = g.players.values().filter(|p| p.invisible)
+                            .map(|p| (p.id, Arc::from(serialize::serialize_snapshot_for(&g, p.parkour, Some(p.id)).to_string())))
+                            .collect();
                         g.events.clear();
                     }
                     let clients = server.clients.lock().await;
                     let outboxes = server.outboxes.lock().await;
                     for (conn_id, session) in clients.iter() {
                         if let Some(tx) = outboxes.get(conn_id) {
-                            let _ = tx.try_send(snapshot_values[parkour_ids.contains(&session.player_id) as usize].clone());
+                            let snapshot = private_snapshots.get(&session.player_id)
+                                .unwrap_or(&snapshot_values[parkour_ids.contains(&session.player_id) as usize]);
+                            let _ = tx.try_send(snapshot.clone());
                         }
                     }
                 }

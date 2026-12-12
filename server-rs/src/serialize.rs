@@ -11,9 +11,15 @@ struct Vec3Out {
 }
 
 pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
+    serialize_snapshot_for(game, parkour, None)
+}
+
+pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -> Value {
+    let visible = |id| game.players.get(&id).is_none_or(|p| !p.invisible || viewer == Some(id));
     let blocks: Vec<Value> = game
         .placed
         .keys()
+        .chain(game.arena_edit_positions().filter(|pos| !game.placed.contains_key(pos)))
         .filter(|_| !parkour)
         .map(|&(x, y, z)| {
             json!({ "x": x, "y": y, "z": z, "id": game.world.get(x, y, z) })
@@ -23,14 +29,14 @@ pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
     let plates: Vec<Value> = game
         .plates
         .iter()
-        .filter(|_| !parkour)
+        .filter(|pl| !parkour && visible(pl.owner))
         .map(|pl| json!({ "id": format!("plate-{}", pl.id), "x": pl.x, "y": pl.y, "z": pl.z, "owner": pl.owner, "expire": pl.expire }))
         .collect();
 
     let arrows: Vec<Value> = game
         .arrows
         .iter()
-        .filter(|_| !parkour)
+        .filter(|a| !parkour && visible(a.owner))
         .map(|a| {
             json!({
                 "id": format!("arrow-{}", a.id),
@@ -46,7 +52,7 @@ pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
     let pearls: Vec<Value> = game
         .pearls
         .iter()
-        .filter(|_| !parkour)
+        .filter(|pr| !parkour && visible(pr.owner))
         .map(|pr| {
             json!({
                 "id": format!("pearl-{}", pr.id),
@@ -61,11 +67,13 @@ pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
     let players: Vec<Value> = game
         .players
         .values()
-        .filter(|p| p.parkour == parkour)
+        .filter(|p| p.parkour == parkour && visible(p.id))
         .map(|p| {
             json!({
                 "id": p.id,
                 "name": p.name,
+                "editorBlock": p.admin_mode.then_some(p.editor_block),
+                "invisible": p.invisible,
                 "displayName": p.rank.as_ref().map(|rank| rank.display(&p.name)),
                 "pos": Vec3Out { x: p.pos.x, y: p.pos.y, z: p.pos.z },
                 "prev": Vec3Out { x: p.prev.x, y: p.prev.y, z: p.prev.z },
@@ -106,6 +114,10 @@ pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
         .events
         .iter()
         .filter(|e| {
+            if e.private && e.to != viewer { return false; }
+            if [e.id, e.victim, e.killer, e.to].into_iter().flatten().any(|id| !visible(id)) {
+                return false;
+            }
             e.world.unwrap_or_else(|| {
                 e.kind.starts_with("pk_")
                     || e.id.or(e.victim).or(e.to).and_then(|i| game.players.get(&i)).map(|p| p.parkour).unwrap_or(false)
