@@ -375,8 +375,8 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 #editorBlocks .chest-slot:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
 #editorBlockName { color: #242424; font-size: max(12px, calc(7px * var(--s))); overflow-wrap: anywhere; }
 #editorMore { margin-top: calc(4px * var(--s)); width: 100%; }
-.hotbar.editing .slot:not(.editor-item) { visibility: hidden; }
-.editor-item[hidden] { display: none; }
+.hotbar.editing .slot > :not(.creative-icon) { visibility: hidden; }
+.creative-icon, .creative-icon canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
 @media (max-width: 1000px) {
   .sl-header { height: calc(55px * var(--s)); }
   :is(.sl-list, .sl-sb) { top: calc(55px * var(--s)); }

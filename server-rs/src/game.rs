@@ -40,6 +40,7 @@ pub struct InputRec {
     pub fwd: f64,
     pub strafe: f64,
     pub jump: bool,
+    pub toggle_flight: bool,
     pub sneak: bool,
     pub yaw: f64,
     pub pitch: f64,
@@ -88,9 +89,11 @@ impl Default for PlayerStats {
 pub struct Player {
     pub account_uid: Option<String>,
     pub verified_admin_email: bool,
-    pub admin_mode: bool,
+    pub local_admin: bool,
+    pub creative: bool,
+    pub flying: bool,
     pub invisible: bool,
-    pub editor_block: u16,
+    pub creative_slots: [u16; 9],
     pub guest_stats_key: Option<String>,
     pub skin: Option<String>,
     pub skin_revision: u32,
@@ -163,9 +166,11 @@ impl Player {
             rank: None,
             account_uid: None,
             verified_admin_email: false,
-            admin_mode: false,
+            local_admin: false,
+            creative: false,
+            flying: false,
             invisible: false,
-            editor_block: 0,
+            creative_slots: [0; 9],
             guest_stats_key: None,
             skin: None,
             skin_revision: 0,
@@ -838,6 +843,10 @@ impl Game {
             p.input.strafe = r.strafe;
             p.input.jump = r.jump;
             p.input.sneak = r.sneak;
+            if p.creative && r.toggle_flight {
+                p.flying = !p.flying;
+                p.vel.y = 0.0;
+            }
             p.yaw = r.yaw;
             p.pitch = r.pitch;
         }
@@ -866,8 +875,10 @@ impl Game {
     }
 
     fn actions(&mut self, id: u64) {
-        if let Some(p) = self.players.get_mut(&id).filter(|p| p.admin_mode) {
-            p.act = Actions::default();
+        if let Some(p) = self.players.get_mut(&id).filter(|p| p.creative) {
+            p.act.attack = false;
+            p.act.use_pending = false;
+            p.act.use_held = false;
             p.pending_target = None;
             p.action_target = None;
             p.place_ack = p.place_seq;
@@ -986,23 +997,31 @@ impl Game {
         if p.hurt_anim > 0 {
             p.hurt_anim -= 1;
         }
-        if p.admin_mode {
-            let speed = 0.65 / inp.fwd.hypot(inp.strafe).max(1.0);
+        if p.creative && p.flying {
+            if p.act.sprint_tap && inp.fwd > 0.0 { p.want_sprint = true; }
+            if inp.fwd <= 0.0 { p.want_sprint = false; }
+            p.act.sprint_tap = false;
+            let speed = (if p.want_sprint { 1.05 } else { 0.55 }) / inp.fwd.hypot(inp.strafe).max(1.0);
             let (sin, cos) = p.yaw.sin_cos();
             let dx = (inp.strafe * cos - inp.fwd * sin) * speed;
             let dz = (inp.fwd * cos + inp.strafe * sin) * speed;
-            let dy = (i32::from(inp.jump) - i32::from(inp.sneak)) as f64 * 0.45;
+            let dy = (i32::from(inp.jump) - i32::from(inp.sneak)) as f64 * 0.35;
             let w = &self.world;
             p.sneaking = false;
-            p.sprinting = false;
-            p.want_sprint = false;
+            p.sprinting = p.want_sprint;
             p.fall_distance = 0.0;
-            p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-            let res = move_entity(w, &mut p.pos, false, false, dx, dy, dz);
+            p.vel.x = p.vel.x * 0.6 + dx * 0.4;
+            p.vel.y = p.vel.y * 0.6 + dy * 0.4;
+            p.vel.z = p.vel.z * 0.6 + dz * 0.4;
+            let res = move_entity(w, &mut p.pos, false, false, p.vel.x, p.vel.y, p.vel.z);
+            if res.stopped_x { p.vel.x = 0.0; }
+            if res.stopped_y { p.vel.y = 0.0; }
+            if res.stopped_z { p.vel.z = 0.0; }
             p.pos.x = p.pos.x.clamp((-w.ox - 16) as f64, (w.sx - w.ox + 16) as f64);
             p.pos.z = p.pos.z.clamp((-w.oz - 16) as f64, (w.sz - w.oz + 16) as f64);
             p.pos.y = p.pos.y.clamp(-8.0, (w.sy + 64) as f64);
             p.on_ground = res.on_ground;
+            if p.on_ground && inp.sneak { p.flying = false; }
             p.h_collide = res.h_collide;
             return;
         }
@@ -1383,39 +1402,44 @@ impl Game {
         }
     }
 
-    pub fn select_editor_block(&mut self, id: u64, block: u16) {
-        let Some(p) = self.players.get_mut(&id).filter(|p| p.admin_mode) else { return; };
+    pub fn select_editor_block(&mut self, id: u64, block: u16, held: usize) -> Option<(usize, u16)> {
+        let p = self.players.get_mut(&id).filter(|p| p.creative)?;
         let valid = if p.parkour {
             block > 0 && usize::from(block) < self.parkour_meta.palette.len()
         } else {
             crate::world::arena_palette().contains(&block)
         };
-        if valid { p.editor_block = block; }
+        if !valid { return None; }
+        let slot = p.creative_slots.iter().position(|&id| id == block)
+            .or_else(|| (0..9).map(|offset| (held + offset) % 9).find(|&slot| p.creative_slots[slot] == 0))
+            .unwrap_or(held);
+        p.creative_slots[slot] = block;
+        p.slot = slot;
+        Some((slot, block))
     }
 
-    pub fn edit_map(&mut self, id: u64, action: &str, yaw: f64, pitch: f64) {
-        let Some(p) = self.players.get(&id).filter(|p| p.admin_mode && p.alive) else { return; };
+    pub fn edit_map(&mut self, id: u64, action: &str, yaw: f64, pitch: f64, slot: usize) -> Option<(usize, u16)> {
+        let p = self.players.get(&id).filter(|p| p.creative && p.alive)?;
         let world = if p.parkour { &self.parkour } else { &self.world };
         let parkour = p.parkour;
         let eye = p.eye();
-        let selected = p.editor_block;
+        let selected = p.creative_slots[slot];
         let pitch = pitch.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
         let cp = pitch.cos();
-        let Some(hit) = crate::raycast::raycast_voxels(world, eye.x, eye.y, eye.z,
-            -yaw.sin() * cp, -pitch.sin(), yaw.cos() * cp, REACH_BLOCK, true) else { return; };
+        let hit = crate::raycast::raycast_voxels(world, eye.x, eye.y, eye.z,
+            -yaw.sin() * cp, -pitch.sin(), yaw.cos() * cp, REACH_BLOCK, true)?;
         let (x, y, z) = (hit.x, hit.y, hit.z);
         let (x, y, z, block) = match action {
             "pick" => {
                 let block = world.get(x, y, z);
-                self.select_editor_block(id, block);
-                return;
+                return self.select_editor_block(id, block, slot);
             }
             "break" => (x, y, z, 0),
             "place" if selected != 0 => (x + hit.nx, y + hit.ny, z + hit.nz, selected),
             "replace" if selected != 0 => (x, y, z, selected),
-            _ => return,
+            _ => return None,
         };
-        if !world.in_bounds(x, y, z) { return; }
+        if !world.in_bounds(x, y, z) { return None; }
         if block != 0 {
             if (action == "place" && world.get(x, y, z) != 0) || self.players.values().any(|p| {
                 if !p.alive || p.parkour != parkour || (p.invisible && p.id != id) { return false; }
@@ -1423,7 +1447,7 @@ impl Game {
                 b.min_x < (x + 1) as f64 && b.max_x > x as f64
                     && b.min_y < (y + 1) as f64 && b.max_y > y as f64
                     && b.min_z < (z + 1) as f64 && b.max_z > z as f64
-            }) { return; }
+            }) { return None; }
         }
         if parkour {
             self.parkour_env(|mcf, env| mcf.set_block(env, x, y, z, block));
@@ -1433,6 +1457,7 @@ impl Game {
             self.arena_edits.entry(crate::world::arena_index(self.map_revision))
                 .or_default().insert((x, y, z), block);
         }
+        None
     }
 
     fn place_block(&mut self, id: u64) -> bool {
@@ -1824,7 +1849,7 @@ impl Game {
                 self.arrows.retain(|a| a.owner != id);
                 self.pearls.retain(|a| a.owner != id);
                 p.parkour = to_parkour;
-                p.editor_block = 0;
+                p.creative_slots = [0; 9];
                 p.queue.clear();
                 p.act = Actions::default();
                 p.input = Input::default();
@@ -1917,24 +1942,24 @@ mod tests {
         let block = crate::world::arena_palette().next().unwrap();
         game.world.set(0, 151, 3, block);
         game.world.set(0, 151, 4, block);
-        game.edit_map(id, "break", 0.0, 0.0);
+        game.edit_map(id, "break", 0.0, 0.0, 0);
         assert_eq!(game.world.get(0, 151, 3), block);
 
-        game.players.get_mut(&id).unwrap().admin_mode = true;
-        game.edit_map(id, "pick", 0.0, 0.0);
-        assert_eq!(game.players[&id].editor_block, block);
-        game.select_editor_block(id, u16::MAX);
-        assert_eq!(game.players[&id].editor_block, block);
-        game.edit_map(id, "break", 0.0, 0.0);
+        game.players.get_mut(&id).unwrap().creative = true;
+        assert_eq!(game.edit_map(id, "pick", 0.0, 0.0, 0), Some((0, block)));
+        assert_eq!(game.select_editor_block(id, u16::MAX, 0), None);
+        assert_eq!(game.players[&id].creative_slots[0], block);
+        game.edit_map(id, "break", 0.0, 0.0, 0);
         let snapshot = crate::serialize::serialize_snapshot(&game, false);
         assert!(snapshot["blocks"].as_array().unwrap().contains(
             &serde_json::json!({"x": 0, "y": 151, "z": 3, "id": 0})
         ));
-        game.edit_map(id, "place", 0.0, 0.0);
+        game.edit_map(id, "place", 0.0, 0.0, 0);
         assert_eq!(game.world.get(0, 151, 3), block);
         let replacement = crate::world::arena_palette().nth(1).unwrap();
-        game.select_editor_block(id, replacement);
-        game.edit_map(id, "replace", 0.0, 0.0);
+        assert_eq!(game.select_editor_block(id, replacement, 0), Some((1, replacement)));
+        assert_eq!(game.players[&id].creative_slots[..2], [block, replacement]);
+        game.edit_map(id, "replace", 0.0, 0.0, 1);
         assert_eq!(game.world.get(0, 151, 3), replacement);
         while crate::world::arena_index(game.map_revision + 1) != 0 { game.change_map(); }
         game.change_map();
@@ -1942,23 +1967,26 @@ mod tests {
     }
 
     #[test]
-    fn admin_editor_flight_hovers_and_uses_jump_and_sneak() {
+    fn creative_flight_toggles_and_uses_jump_and_sneak() {
         let mut game = Game::new();
         let id = game.add_player("Editor".into());
         let player = game.players.get_mut(&id).unwrap();
         player.pos = Vec3 { x: 0.5, y: 150.0, z: 0.5 };
-        player.admin_mode = true;
-        player.input.jump = true;
+        player.creative = true;
+        assert!(!player.flying);
+        game.apply_input(id, InputRec { toggle_flight: true, jump: true, ..Default::default() });
+        assert!(game.players[&id].flying);
         game.mv(id);
-        assert!(game.players[&id].pos.y > 150.4);
+        assert!(game.players[&id].pos.y > 150.1);
         let player = game.players.get_mut(&id).unwrap();
+        let height = player.pos.y;
         player.input.jump = false;
         player.input.sneak = true;
         game.mv(id);
-        assert!((game.players[&id].pos.y - 150.0).abs() < 1e-8);
+        assert!(game.players[&id].pos.y < height);
+        game.apply_input(id, InputRec { toggle_flight: true, ..Default::default() });
+        assert!(!game.players[&id].flying);
         game.players.get_mut(&id).unwrap().input.sneak = false;
-        game.mv(id);
-        assert!((game.players[&id].pos.y - 150.0).abs() < 1e-8);
     }
 
     #[test]

@@ -287,19 +287,25 @@ export class Game {
     p.sneaking = inp.sneak
     if (p.hurtTime > 0) p.hurtTime--
     if (p.hurtAnim > 0) p.hurtAnim--
-    if (p.adminMode) {
+    if (p.creative && p.flying) {
       const w = this.world
-      const speed = 0.65 / Math.max(1, Math.hypot(inp.fwd, inp.strafe))
+      if (p.act.sprintTap && inp.fwd > 0) p.wantSprint = true
+      if (inp.fwd <= 0) p.wantSprint = false
+      p.act.sprintTap = false
+      const speed = (p.wantSprint ? 1.05 : 0.55) / Math.max(1, Math.hypot(inp.fwd, inp.strafe))
       const sin = Math.sin(p.yaw)
       const cos = Math.cos(p.yaw)
-      p.sneaking = p.sprinting = p.wantSprint = false
+      p.sneaking = false
+      p.sprinting = p.wantSprint
       p.onGround = false
-      v.x = v.y = v.z = 0
-      moveEntity(w, p, (inp.strafe * cos - inp.fwd * sin) * speed,
-        (Number(inp.jump) - Number(inp.sneak)) * 0.45, (inp.fwd * cos + inp.strafe * sin) * speed)
+      v.x = v.x * 0.6 + (inp.strafe * cos - inp.fwd * sin) * speed * 0.4
+      v.y = v.y * 0.6 + (Number(inp.jump) - Number(inp.sneak)) * 0.35 * 0.4
+      v.z = v.z * 0.6 + (inp.fwd * cos + inp.strafe * sin) * speed * 0.4
+      moveEntity(w, p, v.x, v.y, v.z)
       p.pos.x = Math.max(-w.ox - 16, Math.min(w.sx - w.ox + 16, p.pos.x))
       p.pos.z = Math.max(-w.oz - 16, Math.min(w.sz - w.oz + 16, p.pos.z))
       p.pos.y = Math.max(-8, Math.min(w.sy + 64, p.pos.y))
+      if (p.onGround && inp.sneak) p.flying = false
       return
     }
     if (p.act.sprintTap && inp.fwd > 0 && !p.sneaking) p.wantSprint = true

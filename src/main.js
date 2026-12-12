@@ -497,7 +497,10 @@ async function main() {
   const editorCube = new THREE.Mesh(new THREE.BufferGeometry(), chunkMat)
   addHeld('editorBlock', editorCube, blockDisplay)
   let shownEditorBlock = 0
-  const editorBlockId = (player) => player.editorBlock ? player.editorBlock + (game.map?.base ?? 0) : 0
+  const editorBlockId = (player) => {
+    const block = player.creativeSlots?.[player.slot]
+    return block ? block + (game.map?.base ?? 0) : 0
+  }
   onLoadout(() => {
     hud.refreshHotbar()
     cube.geometry.dispose()
@@ -510,7 +513,7 @@ async function main() {
   const wrapDeg = (a) => ((((a + 180) % 360) + 360) % 360) - 180
   const handKey = () => {
     if (!local.alive) return null
-    if (local.adminMode) return editorBlockId(local) ? 'editorBlock' : 'empty'
+    if (local.creative) return editorBlockId(local) ? 'editorBlock' : 'empty'
     const def = game.map?.parkour ? null : C.HOTBAR[local.slot]
     if (!def) return 'empty'
     // Out of pearls: show an empty hand instead of a pearl.
@@ -530,7 +533,7 @@ async function main() {
     const block = replicated ? player.heldBlock : C.PLACE_BLOCK
     let key = type || 'empty'
     if (editorId) key = 'editorBlock:' + editorId
-    else if (player.editorBlock != null || game.map?.parkour || (type === 'pearl' && player.pearls <= 0)) key = 'empty'
+    else if (player.creativeSlots != null || game.map?.parkour || (type === 'pearl' && player.pearls <= 0)) key = 'empty'
     else if (type === 'block') key = 'block:' + block
     else if (type === 'bow') {
       const ticks = player.bowTicks ?? -1
@@ -1221,6 +1224,12 @@ async function main() {
     world.set(x, y, z, ID[C.PLACE_BLOCK])
     local.swingTick = clientAnimationTick
   }
+  const applyFlightToggle = (requested) => {
+    if (local.creative && requested) {
+      local.flying = !local.flying
+      local.vel.y = 0
+    }
+  }
   const reconcileLocal = (s, wasAlive) => {
     if (!Number.isInteger(s.inputAck)) {
       pendingInputs.length = 0
@@ -1234,6 +1243,8 @@ async function main() {
     }
     while (pendingInputs.length && pendingInputs[0].seq <= s.inputAck) pendingInputs.shift()
     const sim = s.sim || {}
+    const wasFlying = local.flying
+    local.flying = !!sim.flying
     if (!local.alive) {
       pendingInputs.length = 0
       return
@@ -1282,6 +1293,7 @@ async function main() {
       local.yaw = r.yaw
       if (r.stopSprint) local.wantSprint = false
       local.act.sprintTap = !!r.sprint
+      applyFlightToggle(r.toggleFlight)
       game.move(local, false, r.drawingBow)
     }
     game.events.length = eventCount
@@ -1290,7 +1302,7 @@ async function main() {
     local.act.sprintTap = cur.tap
     local.stepDistance = cur.stepDistance
     const error = Math.hypot(local.pos.x - cur.pos.x, local.pos.y - cur.pos.y, local.pos.z - cur.pos.z)
-    if (error < 0.03) {
+    if (error < 0.03 && wasFlying === local.flying) {
       Object.assign(local.pos, cur.pos)
       Object.assign(local.vel, cur.vel)
       local.onGround = cur.onGround
@@ -1398,7 +1410,7 @@ async function main() {
         if (Number.isFinite(state.pingAt)) p.ping = Math.max(0, performance.now() - state.pingAt)
         const { pos, prev, vel, yaw, pitch, prevYaw, prevPitch, input, act, swingTick, onGround, sneaking, sprinting, slot, sim, ping, ...serverState } = state
         Object.assign(p, serverState)
-        if (Object.hasOwn(state, 'editorBlock')) p.adminMode = state.editorBlock !== null
+        p.creative = Array.isArray(state.creativeSlots)
         localSync = { state, wasAlive }
       } else Object.assign(p, state)
     }
@@ -1472,10 +1484,20 @@ async function main() {
       const message = JSON.parse(data)
       if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
       if (message.type === 'command_result') {
-        if (typeof message.adminMode === 'boolean') local.adminMode = message.adminMode
+        if (typeof message.creative === 'boolean' && local.creative !== message.creative) {
+          local.creative = message.creative
+          local.flying = false
+          lastCreativeJump = -Infinity
+          flightToggleQueued = false
+        }
         addChatLine(message.message)
       }
       if (message.type === 'admin_status') joinedAdmin = message.admin === true
+      if (message.type === 'editor_selection' && local.creative && message.parkour === !!game.map?.parkour) {
+        local.creativeSlots ??= Array(9).fill(0)
+        local.creativeSlots[message.slot] = message.block
+        setSlot(message.slot)
+      }
       if (message.type === 'editor_palette' && message.parkour === !!game.map?.parkour) {
         editorPaletteIds = message.blocks
         renderEditorPalette()
@@ -1497,8 +1519,9 @@ async function main() {
       if (message.type === 'joined') {
         joinedAccount = message.accountId ?? null
         joinedAdmin = message.admin === true
-        local.adminMode = false
-        local.editorBlock = null
+        local.creative = false
+        local.creativeSlots = null
+        local.flying = false
         activeServer = message.server
         lastNetworkSnapshot = performance.now()
         receivedMapSnapshot = false
@@ -1584,9 +1607,13 @@ async function main() {
     }
   }
   const setSlot = (n) => {
-    if (local.adminMode) return
     const previous = local.slot
     game.setSlot(local, ((n % 9) + 9) % 9)
+    if (local.creative) {
+      const def = BLOCK_DEFS[editorBlockId(local)]
+      hud.showHotbarLabel(def ? { label: def.name.replaceAll('_', ' ') } : null)
+      return
+    }
     if (local.slot !== previous) hud.showHotbarLabel(game.map?.parkour ? null : C.HOTBAR[local.slot])
   }
 
@@ -1772,7 +1799,7 @@ async function main() {
   const updateCompletions = () => {
     const caret = chatInput.selectionStart
     const next = chatOpen && caret === chatInput.selectionEnd
-      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin, local.adminMode)
+      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin)
       : null
     const key = next ? JSON.stringify(next) : ''
     if (key === completionKey) return
@@ -1951,7 +1978,7 @@ async function main() {
     startRelockPoll()
   }
   const toggleInventory = () => {
-    if (local.adminMode && started && !invOpen && !chatOpen && !isPauseLayerOpen()) {
+    if (local.creative && started && !invOpen && !chatOpen && !isPauseLayerOpen()) {
       openPause()
       openBlockPicker()
       return
@@ -2058,10 +2085,10 @@ async function main() {
   let editorPaletteIds = []
   let editorVisibleCount = 72
   const sendMapEdit = (action, block) => {
-    if (!local.adminMode || socket?.readyState !== WebSocket.OPEN || !receivedMapSnapshot) return
+    if (!local.creative || socket?.readyState !== WebSocket.OPEN || !receivedMapSnapshot) return
     socket.send(JSON.stringify({
       type: 'map_editor', action, block, parkour: !!game.map?.parkour,
-      mapRevision: game.mapRevision ?? 0, yaw: local.yaw, pitch: local.pitch
+      mapRevision: game.mapRevision ?? 0, yaw: local.yaw, pitch: local.pitch, slot: local.slot
     }))
   }
   const renderEditorPalette = () => {
@@ -2081,7 +2108,7 @@ async function main() {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'chest-slot'
-      button.classList.toggle('sel', block === local.editorBlock)
+      button.classList.toggle('sel', block === local.creativeSlots?.[local.slot])
       button.title = state
       button.setAttribute('aria-label', state)
       button.appendChild(blockIcon(base + block))
@@ -2151,9 +2178,9 @@ async function main() {
     })
   }
   const openBlockPicker = () => {
-    chestBox.hidden = local.adminMode
-    editorPalette.hidden = !local.adminMode
-    if (local.adminMode) {
+    chestBox.hidden = local.creative
+    editorPalette.hidden = !local.creative
+    if (local.creative) {
       editorPaletteIds = []
       editorVisibleCount = 72
       editorSearch.value = ''
@@ -2575,7 +2602,8 @@ async function main() {
       return
     }
     if (e.repeat) return
-    if (local.adminMode && e.code === 'KeyB' && !Object.values(settings.keys).includes(e.code)) {
+    if (e.code === settings.keys.jump) registerJumpTap()
+    if (local.creative && e.code === 'KeyB' && !Object.values(settings.keys).includes(e.code)) {
       e.preventDefault()
       openPause()
       openBlockPicker()
@@ -2599,12 +2627,12 @@ async function main() {
       if (e.code === settings.keys['hotbar' + n]) setSlot(n - 1)
     }
     if (locked && e.code === settings.keys.attack) {
-      if (local.adminMode) sendMapEdit('break')
+      if (local.creative) sendMapEdit('break')
       else local.act.attack = true
       local.swingTick = clientAnimationTick
     }
     if (locked && e.code === settings.keys.use) {
-      if (local.adminMode) sendMapEdit(keys[settings.keys.sneak] ? 'replace' : 'place')
+      if (local.creative) sendMapEdit(keys[settings.keys.sneak] ? 'replace' : 'place')
       else {
         local.act.useHeld = true
         local.act.useClick = true
@@ -2681,7 +2709,7 @@ async function main() {
       return
     }
     if (e.button === 1 || e.button > 2) e.preventDefault()
-    if (e.button === 1 && locked && local.adminMode && !chatOpen && !invOpen && !isPauseLayerOpen()) {
+    if (e.button === 1 && locked && local.creative && !chatOpen && !invOpen && !isPauseLayerOpen()) {
       sendMapEdit('pick')
       return
     }
@@ -2717,6 +2745,18 @@ async function main() {
   )
 
   let touchJumpQueued = false
+  let lastCreativeJump = -Infinity
+  let flightToggleQueued = false
+  const registerJumpTap = () => {
+    if (!local.creative) return
+    const now = performance.now()
+    if (now - lastCreativeJump <= 350) {
+      flightToggleQueued = !flightToggleQueued
+      lastCreativeJump = -Infinity
+    } else {
+      lastCreativeJump = now
+    }
+  }
   const touch = mountTouchControls(canvas, {
     look(dx, dy) {
       const sensitivity = 0.0045 * settings.mouseSens / 100
@@ -2724,13 +2764,16 @@ async function main() {
       local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + dy * sensitivity))
     },
     press(action) {
-      if (action === 'jump') touchJumpQueued = true
+      if (action === 'jump') {
+        touchJumpQueued = true
+        registerJumpTap()
+      }
       else if (action === 'attack') {
-        if (local.adminMode) sendMapEdit('break')
+        if (local.creative) sendMapEdit('break')
         else local.act.attack = true
         local.swingTick = clientAnimationTick
       } else if (action === 'use') {
-        if (local.adminMode) sendMapEdit(touch.held('sneak') ? 'replace' : 'place')
+        if (local.creative) sendMapEdit(touch.held('sneak') ? 'replace' : 'place')
         else local.act.useClick = true
       }
     },
@@ -2764,7 +2807,7 @@ async function main() {
     const i = local.input
     const k = settings.keys
     const inputLive = started && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
-    if (touchDevice && !local.adminMode) {
+    if (touchDevice && !local.creative) {
       local.act.useHeld = inputLive && touch.held('use')
       if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
         local.act.attack = true
@@ -2785,6 +2828,7 @@ async function main() {
       fwd: i.fwd,
       strafe: i.strafe,
       jump: i.jump,
+      toggleFlight: inputLive && local.creative && flightToggleQueued,
       sneak: i.sneak,
       yaw: local.yaw,
       pitch: local.pitch,
@@ -2795,6 +2839,7 @@ async function main() {
       ping: Math.round(local.ping || 0)
     }
     sprintStopPending = false
+    flightToggleQueued = false
     return rec
   }
 
@@ -2814,7 +2859,7 @@ async function main() {
     const useClick = act.useClick
     act.useClick = false
     if (useClick) act.usePending = true
-    const slotType = game.map?.parkour || local.adminMode ? undefined : C.HOTBAR[local.slot]?.type
+    const slotType = game.map?.parkour || local.creative ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
     if (local.alive && (locked || touchDevice) && !game.map?.parkour && (useClick || act.useHeld || act.usePending)) {
@@ -2822,7 +2867,7 @@ async function main() {
       const d = local.look()
       target = raycastBlocks(world, eye.x, eye.y, eye.z, d.x, d.y, d.z, C.REACH_BLOCK)
     }
-    if (game.map?.parkour && !local.adminMode && local.alive && (locked || touchDevice) && useClick) {
+    if (game.map?.parkour && !local.creative && local.alive && (locked || touchDevice) && useClick) {
       const eye = local.eye()
       const d = local.look()
       const h = parkourUseTarget || raycastOutline(world, [eye.x, eye.y, eye.z], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
@@ -2844,10 +2889,13 @@ async function main() {
     rec.placeSeq = placeSeq
     rec.seq = ++inputSeq
     const drawingBow = slotType === 'bow' && rec.useHeld && (local.bowTicks >= 0 || local.arrows > 0)
-    pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint, drawingBow })
+    pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, toggleFlight: rec.toggleFlight, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint, drawingBow })
     if (pendingInputs.length > 60) pendingInputs.shift()
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
-    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local, true, drawingBow)
+    if (local.alive && local.pos.y >= C.VOID_Y) {
+      applyFlightToggle(rec.toggleFlight)
+      game.move(local, true, drawingBow)
+    }
   }
 
   const hurtCam = { time: 0, yaw: 0 }
@@ -2982,7 +3030,7 @@ async function main() {
       if (perspective === 2) camera.rotation.set(local.pitch, -local.yaw, 0)
     }
     let h = null
-    if (local.alive && local.adminMode) {
+    if (local.alive && local.creative) {
       const hit = raycastBlocks(world, ex, ey, ez, d.x, d.y, d.z, C.REACH_BLOCK, true)
       if (hit) {
         const id = world.get(hit.x, hit.y, hit.z)
@@ -2992,7 +3040,7 @@ async function main() {
     } else if (local.alive) {
       h = raycastOutline(world, [ex, ey, ez], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
     }
-    parkourAim = game.map?.parkour && !local.adminMode ? h : null
+    parkourAim = game.map?.parkour && !local.creative ? h : null
     outline.visible = !!h
     if (h) {
       const key = h.id + JSON.stringify(h.boxes)

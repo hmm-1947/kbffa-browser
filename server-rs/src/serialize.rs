@@ -72,7 +72,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
             json!({
                 "id": p.id,
                 "name": p.name,
-                "editorBlock": p.admin_mode.then_some(p.editor_block),
+                "creativeSlots": p.creative.then_some(p.creative_slots),
                 "invisible": p.invisible,
                 "displayName": p.rank.as_ref().map(|rank| rank.display(&p.name)),
                 "pos": Vec3Out { x: p.pos.x, y: p.pos.y, z: p.pos.z },
@@ -105,7 +105,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "health": p.health,
                 "inputAck": p.input_ack,
                 "placeAck": p.place_ack,
-                "sim": { "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects }
+                "sim": { "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects, "flying": p.flying }
             })
         })
         .collect();

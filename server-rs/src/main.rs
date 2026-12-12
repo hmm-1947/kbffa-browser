@@ -133,7 +133,7 @@ impl Server {
     }
 }
 
-async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool) {
+async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool, local_admin: bool) {
     let (mut write, mut read) = ws_stream.split();
     let conn_id = server.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel::<Arc<str>>(4);
@@ -180,7 +180,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
             send_error(&tx, "Sign-in requires HTTPS. You can join this LAN game as a guest.").await;
             continue;
         }
-        handle_message(&server, conn_id, &tx, m, lan_guest_only).await;
+        handle_message(&server, conn_id, &tx, m, lan_guest_only, local_admin).await;
     }
 
     let session = server.clients.lock().await.remove(&conn_id);
@@ -191,7 +191,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     send_task.abort();
 }
 
-async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool) {
+async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool, local_admin: bool) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let mut account = None;
     let mut verified_admin_email = false;
@@ -332,7 +332,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             Err(error) => return send_error(tx, error).await,
             Ok(state) => state,
         };
-        let admin = account.as_deref().is_some_and(|uid| {
+        let admin = local_admin || account.as_deref().is_some_and(|uid| {
             verified_admin_email || state.admin || moderation::owner(uid, &name)
         });
         if let Some(uid) = &account {
@@ -371,6 +371,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 p.progress_key = progress_key;
                 p.rank = state.rank;
                 p.verified_admin_email = verified_admin_email;
+                p.local_admin = local_admin;
                 p.guest_stats_key = guest_stats_key;
                 p.progress_writer = writer;
                 if let Some(uid) = &account {
@@ -418,8 +419,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                         .unwrap_or_else(|error| error),
                     Err(usage) => usage.to_owned(),
                 };
-                let admin_mode = server.game.lock().await.players.get(&player_id).is_some_and(|player| player.admin_mode);
-                let result = json!({"type":"command_result","message":message,"adminMode":admin_mode}).to_string().into();
+                let creative = server.game.lock().await.players.get(&player_id).is_some_and(|player| player.creative);
+                let result = json!({"type":"command_result","message":message,"creative":creative}).to_string().into();
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(1), tx.send(result)).await;
             } else {
                 let mut game = server.game.lock().await;
@@ -430,27 +431,30 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     }
     let mut g = server.game.lock().await;
     if mtype == "map_editor" {
-        let Some(player) = g.players.get(&player_id).filter(|player| player.admin_mode) else { return; };
+        let Some(player) = g.players.get(&player_id).filter(|player| player.creative) else { return; };
         let parkour = player.parkour;
         if m["parkour"].as_bool() != Some(parkour)
             || (!parkour && m["mapRevision"].as_u64() != Some(g.map_revision)) { return; }
-        match m["action"].as_str() {
+        let slot = m["slot"].as_u64().filter(|&slot| slot < 9).map_or(player.slot, |slot| slot as usize);
+        let selected = match m["action"].as_str() {
             Some("palette") => {
                 let message = json!({"type":"editor_palette","parkour":parkour,"blocks":g.editor_palette(parkour)});
                 drop(g);
                 let _ = tx.try_send(message.to_string().into());
+                return;
             }
-            Some("select") => {
-                if let Some(block) = m["block"].as_u64().and_then(|id| u16::try_from(id).ok()) {
-                    g.select_editor_block(player_id, block);
-                }
-            }
+            Some("select") => m["block"].as_u64().and_then(|id| u16::try_from(id).ok())
+                .and_then(|block| g.select_editor_block(player_id, block, slot)),
             Some(action @ ("pick" | "break" | "place" | "replace")) => {
-                if let (Some(yaw), Some(pitch)) = (m["yaw"].as_f64(), m["pitch"].as_f64()) {
-                    g.edit_map(player_id, action, yaw, pitch);
-                }
+                m["yaw"].as_f64().zip(m["pitch"].as_f64())
+                    .and_then(|(yaw, pitch)| g.edit_map(player_id, action, yaw, pitch, slot))
             }
-            _ => {}
+            _ => None,
+        };
+        drop(g);
+        if let Some((slot, block)) = selected {
+            let result = json!({"type":"editor_selection","slot":slot,"block":block,"parkour":parkour}).to_string().into();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), tx.send(result)).await;
         }
         return;
     }
@@ -525,6 +529,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             fwd: num("fwd", 0.0).clamp(-1.0, 1.0),
             strafe: num("strafe", 0.0).clamp(-1.0, 1.0),
             jump: flag("jump"),
+            toggle_flight: flag("toggleFlight"),
             sneak: flag("sneak"),
             yaw: num("yaw", p.yaw).rem_euclid(std::f64::consts::TAU),
             pitch: num("pitch", p.pitch).clamp(-half_pi, half_pi),
@@ -785,12 +790,17 @@ async fn main() {
                         let Some(lan_guest_only) = websocket_access(req.headers(), peer.ip(), lan_host.as_deref()) else {
                             return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
                         };
+                        let local_admin = server.accounts.uses_local_storage()
+                            && std::env::var("KBFFA_LOCAL_ADMIN").as_deref() == Ok("1")
+                            && (lan_guest_only || (peer.ip().is_loopback()
+                                && req.headers().get("origin").and_then(|v| v.to_str().ok())
+                                    .is_some_and(|origin| origin.starts_with("http://"))));
                         match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(24 * 1024), max_frame_size: Some(24 * 1024), ..Default::default() })) {
                             Ok((response, ws_fut)) => {
                                 let server = server.clone();
                                 tokio::spawn(async move {
                                     if let Ok(ws_stream) = ws_fut.await {
-                                        handle_ws(server, ws_stream, lan_guest_only).await;
+                                        handle_ws(server, ws_stream, lan_guest_only, local_admin).await;
                                     }
                                 });
                                 Ok::<_, std::io::Error>(response.map(|_| Full::new(Bytes::new())))
