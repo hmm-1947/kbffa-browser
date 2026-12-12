@@ -317,7 +317,7 @@ pub struct Game {
 impl Game {
     pub fn new() -> Self {
         let mut world = World::new();
-        build_map(&mut world, false);
+        build_map(&mut world, 0);
         let (parkour, parkour_meta) = build_parkour();
         let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
         let mcf = Mcf::new(&json(PARKOUR_PACKS), &json(PARKOUR_JSON), &json(PARKOUR_STATE), parkour.data.clone());
@@ -494,8 +494,9 @@ impl Game {
 
     fn change_map(&mut self) {
         self.map_revision += 1;
-        let desert = self.map_revision % 2 == 1;
-        build_map(&mut self.world, desert);
+        let index = self.map_revision % 4;
+        self.spawn = Spawn { x: 0.5, y: if index == 2 { 138.0 } else { 101.0 }, z: 0.5 };
+        build_map(&mut self.world, index);
         self.next_rotation = std::time::Instant::now() + std::time::Duration::from_secs(600);
         self.placed.clear();
         self.arrows.clear();
@@ -518,7 +519,7 @@ impl Game {
             player.action_target = None;
         }
         self.players = players;
-        let name = if desert { "Red Desert" } else { "Natural" };
+        let name = ["Natural", "Red Desert", "Turtle Isles", "Terracotta Isles"][index as usize];
         self.world_chat(false, format!("Map changed to {name}"));
     }
 
@@ -652,7 +653,8 @@ impl Game {
         for x in (p.pos.x - 0.299).floor() as i32..=(p.pos.x + 0.299).floor() as i32 {
             for z in (p.pos.z - 0.299).floor() as i32..=(p.pos.z + 0.299).floor() as i32 {
                 for y in (p.pos.y + 0.001).floor() as i32..=(p.pos.y + 1.799).floor() as i32 {
-                    let flags = self.parkour.flags_at(x, y, z);
+                    // The parkour map is installed in world during this player's tick.
+                    let flags = self.world.flags_at(x, y, z);
                     lava |= flags & 4 != 0;
                     water |= flags & 2 != 0;
                 }
@@ -1017,9 +1019,9 @@ impl Game {
             }
         }
         let walked = ((p.pos.x - p.prev.x).powi(2) + (p.pos.z - p.prev.z).powi(2)).sqrt();
-        if p.on_ground && walked > 0.0 {
+        if walked > 0.0 {
             p.step_distance += walked;
-            if p.step_distance >= 1.65 {
+            if p.on_ground && p.step_distance >= 1.65 {
                 p.step_distance %= 1.65;
                 self.events.push(GameEvent::footstep("step", id, &self.world, p.pos));
             }
@@ -1743,6 +1745,111 @@ mod tests {
                 assert_eq!(env.world.get(0, 10, 766), off);
             }
             assert_eq!(mcf.score("temp", "#button"), Some(2));
+        });
+    }
+
+    #[test]
+    fn parkour_button_input_opens_the_map_iron_door_until_release() {
+        let mut game = Game::new();
+        let id = game.add_player("A".into());
+        game.command(id, "/parkour");
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x: -113.5, y: 59.0, z: 971.5 };
+        player.act.use_pending = true;
+        player.pending_target = Some(BlockTarget { x: -114, y: 60, z: 969, nx: 0, ny: 0, nz: 0 });
+        let closed = game.parkour.get(-114, 58, 968);
+        let closed_upper = game.parkour.get(-114, 59, 968);
+        std::mem::swap(&mut game.world, &mut game.parkour);
+        game.actions(id);
+        std::mem::swap(&mut game.world, &mut game.parkour);
+        assert_ne!(game.parkour.get(-114, 58, 968), closed);
+        assert_ne!(game.parkour.get(-114, 59, 968), closed_upper);
+        game.parkour_env(|mcf, env| {
+            mcf.tick += 30;
+            mcf.step_triggers(env);
+        });
+        assert_eq!(game.parkour.get(-114, 58, 968), closed);
+        assert_eq!(game.parkour.get(-114, 59, 968), closed_upper);
+    }
+
+    #[test]
+    fn level_five_stone_button_moves_the_original_gold_footholds_in_sequence() {
+        let mut game = Game::new();
+        game.parkour_env(|mcf, env| {
+            let ctx = crate::mcf::Ctx::at((-52.0, 45.0, 858.0));
+            let gold = mcf.block_id("gold_block").unwrap();
+            mcf.load(env);
+            mcf.interact(env, 1, -52, 45, 858);
+            // The original tick function reads the button before its release is processed.
+            for tick in 0..=71 {
+                mcf.tick = tick;
+                mcf.line(env, "function main:levels/level5/tick", &ctx);
+                mcf.step_triggers(env);
+                for (y, z, delay) in [(43, 854, 18), (42, 849, 34), (43, 846, 50)] {
+                    let extended = (delay..delay + 21).contains(&tick);
+                    for (rest, pushed) in [(-55, -54), (-49, -50)] {
+                        assert_eq!(env.world.get(pushed, y, z), if extended { gold } else { 0 }, "tick {tick}, foothold {pushed} {y} {z}");
+                        assert_eq!(env.world.get(rest, y, z) == gold, !extended);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn level_five_lava_returns_the_player_to_the_original_checkpoint() {
+        let mut game = Game::new();
+        let id = game.add_player("Runner".into());
+        game.command(id, "/parkour");
+        for _ in 0..20 {
+            game.update();
+        }
+        game.mcf.set_score("level", "Runner", 5);
+        game.parkour_env(|mcf, env| {
+            let ctx = crate::mcf::Ctx::at((0.0, 0.0, 0.0));
+            mcf.line(env, "tag Runner remove spawn", &ctx);
+            mcf.line(env, "tag Runner add ingame", &ctx);
+            mcf.line(env, "function main:set_spawnpoint", &ctx);
+        });
+        let checkpoint = game.mcf.spawn_of(id).unwrap();
+        assert_eq!((checkpoint.0, checkpoint.1, checkpoint.2), (-52.5, 52.0, 856.5));
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x: -36.5, y: 44.5, z: 858.5 };
+        player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        game.update();
+        assert_eq!(game.players[&id].health, 16.0);
+        for _ in 0..100 {
+            game.update();
+            let player = &game.players[&id];
+            if (player.pos.x, player.pos.y, player.pos.z) == (checkpoint.0, checkpoint.1, checkpoint.2) {
+                assert_eq!(player.health, 20.0);
+                assert_eq!(player.fire, 0);
+                return;
+            }
+        }
+        let player = &game.players[&id];
+        panic!("lava recovery ended at ({}, {}, {}) with {} health, level {:?}, checkpoint {:?}",
+            player.pos.x, player.pos.y, player.pos.z, player.health, game.mcf.score("level", "Runner"), game.mcf.spawn_of(id));
+    }
+
+    #[test]
+    fn level_eleven_button_lifts_and_retracts_the_birch_step() {
+        let mut game = Game::new();
+        let id = game.add_player("Runner".into());
+        game.command(id, "/parkour");
+        game.players.get_mut(&id).unwrap().pos = Vec3 { x: 57.5, y: 41.0, z: 877.5 };
+        game.parkour_env(|mcf, env| {
+            let birch = env.world.get(57, 40, 877);
+            assert_eq!(Some(birch), mcf.block_id("stripped_birch_wood"));
+            mcf.interact(env, id, 60, 41, 884);
+            for tick in 1..=55 {
+                mcf.tick = tick;
+                mcf.step_triggers(env);
+                let raised = (25..55).contains(&tick);
+                assert_eq!(env.world.get(57, 41, 877), if raised { birch } else { 0 }, "tick {tick}");
+                assert_eq!(env.world.get(57, 40, 877) == birch, !raised);
+            }
+            assert_eq!(env.players[&id].pos.y, 42.0);
         });
     }
 

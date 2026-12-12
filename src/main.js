@@ -6,6 +6,8 @@ import { loadParkour } from './maps/parkour.js'
 import { ParkourClient } from './parkour-client.js'
 import { Game } from './game.js'
 import { loadRedDesert } from './maps/red-desert.js'
+import { loadTurtleIsles } from './maps/turtle-isles.js'
+import { loadTerracottaIsles } from './maps/terracotta-isles.js'
 import nik from './maps/nik.js'
 import { buildChunk, mergeChunks, outlineBoxes, blockCubeGeometry } from './mesher.js'
 import { extrudeSprite, buildPlayerModel, buildFirstPersonArm, vertexMaterial } from './models.js'
@@ -19,7 +21,7 @@ import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
 import { overlapsSolid, playerBox } from './physics.js'
 import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS, keyLabel, CHAT_POSITIONS } from './settings.js'
 import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth, makeGlyphCanvas } from './bitmapfont.js'
-import { playSound } from './sounds.js'
+import { playSound, playWaterSplash } from './sounds.js'
 import { setupAccount } from './account.js'
 import { TabList } from './tablist.js'
 
@@ -32,7 +34,7 @@ const lerpAngle = (a, b, t) => {
 }
 
 async function main() {
-  const [redDesert] = await Promise.all([loadRedDesert(), loadTextures()])
+  const [redDesert, turtleIsles, terracottaIsles] = await Promise.all([loadRedDesert(), loadTurtleIsles(), loadTerracottaIsles(), loadTextures()])
   applyLoadout()
   let atlas = buildAtlas()
   const game = new Game(nik)
@@ -378,7 +380,9 @@ async function main() {
 
   const hand = new THREE.Group()
   hand.matrixAutoUpdate = false
-  camera.add(hand)
+  const handScene = new THREE.Scene()
+  const handCamera = new THREE.PerspectiveCamera()
+  handScene.add(hand)
   const arm = buildFirstPersonArm(localSkinTexture || skin)
   arm.matrixAutoUpdate = false
   hand.add(arm)
@@ -755,6 +759,8 @@ async function main() {
   const previewCanvas = document.getElementById('skinPreview')
   const skinStatus = document.getElementById('skinStatus')
   let skinPreview = null
+  let inventoryPreview = null
+  let inventoryPreviewUnavailable = false
   let previewUnavailable = false
   let currentSkinName = customSkin ? savedSkinName() || 'Custom skin' : 'Default skin'
   const showSkinFilename = () => {
@@ -775,6 +781,7 @@ async function main() {
     arm.children[0].material.map = texture
     arm.children[0].children[0].material.map = texture
     skinPreview?.setTexture(texture)
+    inventoryPreview?.setTexture(texture)
     currentSkinName = filename
     showSkinFilename()
     sendSkin()
@@ -1108,6 +1115,7 @@ async function main() {
     }
     if (!wasAlive) {
       pendingInputs.length = 0
+      local.fallDistance = 0
       Object.assign(local.pos, s.pos)
       Object.assign(local.prev, s.pos)
       Object.assign(local.vel, s.vel)
@@ -1174,6 +1182,8 @@ async function main() {
   let receivedMapSnapshot = false
   let parkourMap = null
   let parkourLoading = null
+  let parkourAim = null
+  let parkourUseTarget = null
   const syncSnapshot = (snapshot) => {
     const wantParkour = !!snapshot.players.find((s) => s.id === local.id)?.parkour
     if (wantParkour) parkour.receive(snapshot.events, local.id)
@@ -1204,12 +1214,14 @@ async function main() {
     game.mapSeconds = snapshot.mapSeconds
     game.mapRevision = snapshot.mapRevision
     if (changedMap) {
+      parkourAim = parkourUseTarget = null
+      local.fallDistance = 0
       game.mapKey = mapKey
       if (!wantParkour) {
         parkour.reset()
         parkour.queue.length = 0
       }
-      game.map = wantParkour ? parkourMap : snapshot.mapRevision % 2 ? redDesert : nik
+      game.map = wantParkour ? parkourMap : [nik, redDesert, turtleIsles, terracottaIsles][snapshot.mapRevision % 4]
       world.onSet = null
       clearChunks()
       world.reset(wantParkour ? parkourMap.dims : C.WORLD)
@@ -1296,8 +1308,8 @@ async function main() {
     syncEntities(game.arrows, snapshot.arrows)
     syncEntities(game.pearls, snapshot.pearls)
     for (const ev of snapshot.events || []) {
-      // Local movement already emitted these sounds during prediction.
-      if (ev.id === local.id && (ev.type === 'step' || ev.type === 'jump')) continue
+      // Local footsteps come from movement prediction.
+      if (ev.id === local.id && (ev.type === 'step' || ev.type === 'fall_small' || ev.type === 'fall_big')) continue
       game.events.push(ev)
     }
     if (snapshot.stats) local.stats = snapshot.stats
@@ -2187,6 +2199,14 @@ async function main() {
       else if (!game.map?.parkour) {
         invOpen = true
         hud.toggleInventory(true)
+        if (!inventoryPreview && !inventoryPreviewUnavailable) {
+          try {
+            inventoryPreview = createSkinPreview(hud.inventoryPreview, localSkinTexture || skin)
+          } catch {
+            inventoryPreviewUnavailable = true
+            hud.inventoryPreview.hidden = true
+          }
+        }
         canvas.classList.add('blurred')
         document.exitPointerLock()
       }
@@ -2218,6 +2238,7 @@ async function main() {
     if (locked && e.code === settings.keys.use) {
       local.act.useHeld = true
       local.act.useClick = true
+      parkourUseTarget = parkourAim
     }
     if (locked && [settings.keys.jump, settings.keys.sprint].includes(e.code)) e.preventDefault()
   }
@@ -2353,6 +2374,7 @@ async function main() {
     const silence = performance.now() - lastNetworkSnapshot
     if (!receivedMapSnapshot || silence > 750 || socket?.readyState !== WebSocket.OPEN) {
       local.act.attack = local.act.useClick = local.act.usePending = false
+      parkourUseTarget = null
       if (silence > 750 && connectionStatus.hidden) {
         connectionStatus.hidden = false
         connectionStatus.textContent = 'Waiting for serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
@@ -2367,17 +2389,16 @@ async function main() {
     const slotType = game.map?.parkour ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
-    if (local.alive && locked && (act.useHeld || act.usePending)) {
+    if (local.alive && locked && !game.map?.parkour && (act.useHeld || act.usePending)) {
       const eye = local.eye()
       const d = local.look()
       target = raycastBlocks(world, eye.x, eye.y, eye.z, d.x, d.y, d.z, C.REACH_BLOCK)
     }
     if (game.map?.parkour && local.alive && locked && useClick) {
-      const eye = local.eye()
-      const d = local.look()
-      const h = raycastOutline(world, [eye.x, eye.y, eye.z], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
+      const h = parkourUseTarget
       if (h) target = { x: h.x, y: h.y, z: h.z, nx: 0, ny: 0, nz: 0 }
     }
+    parkourUseTarget = null
     if (local.alive && target && slotType === 'block' && (act.useHeld || act.usePending) && local.useDelay === 0) {
       act.usePending = false
       predictPlace(target)
@@ -2396,7 +2417,7 @@ async function main() {
     pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint, drawingBow })
     if (pendingInputs.length > 60) pendingInputs.shift()
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
-    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local, false, drawingBow)
+    if (local.alive && local.pos.y >= C.VOID_Y) game.move(local, true, drawingBow)
   }
 
   const hurtCam = { time: 0, yaw: 0 }
@@ -2406,26 +2427,37 @@ async function main() {
   const AXIS_Y = new THREE.Vector3(0, 1, 0)
   const AXIS_Z = new THREE.Vector3(0, 0, 1)
   const name = (id) => (game.players.get(id) ? game.players.get(id).name : '?')
+  const surfaceSound = (id) => {
+    const block = id && BLOCK_DEFS[id + (game.map?.parkour ? game.map.base : 0)]
+    if (!block) return null
+    if (block.step) return block.step
+    if (/_(log|wood|planks|stem|hyphae|fence|trapdoor)$/.test(block.name)) return 'wood'
+    if (/grass|leaves|moss/.test(block.name)) return 'grass'
+    if (/_wool$|_carpet$/.test(block.name)) return 'wool'
+    if (/^(red_)?sand$/.test(block.name)) return 'sand'
+    if (/dirt|gravel/.test(block.name)) return 'gravel'
+    return 'stone'
+  }
   const handleEvents = () => {
     for (const ev of game.events) {
       // KBFFA has no spatial sound engine yet, so play only sounds caused by
       // the local player. This keeps bot sounds from stacking on top of one
       // another while retaining every player action's Minecraft event mapping.
       if (ev.id === local.id) {
+        if (ev.type === 'water_enter' || ev.type === 'water_splash') playWaterSplash(ev.type === 'water_splash')
         if (ev.type === 'fall_small' || ev.type === 'fall_big') {
           playSound(ev.type)
-          const block = BLOCK_DEFS[ev.block + (game.map?.parkour ? game.map.base : 0)]
-          playSound((block?.step || 'stone') + '_step', { volume: 0.5, pitch: 0.75 })
+          const material = surfaceSound(ev.block)
+          if (material) playSound((material === 'metal' ? 'stone' : material) + '_step', { volume: 0.5, pitch: 0.75 })
         }
         if (ev.type === 'hurt') {
           hurtCam.time = 10
           hurtCam.yaw = Number.isFinite(ev.angle) ? ev.angle - (local.yaw * 180) / Math.PI : 0
           playSound('player_hurt', { volume: 0.7 })
         }
-        if (ev.type === 'jump' || ev.type === 'step') {
-          const block = BLOCK_DEFS[ev.block + (game.map?.parkour ? game.map.base : 0)]
-          if (block) {
-            const material = block.step || 'stone'
+        if (ev.type === 'step') {
+          const material = surfaceSound(ev.block)
+          if (material) {
             const metal = material === 'metal'
             playSound((metal ? 'stone' : material) + '_step', {
               pitch: metal ? 1.5 : 1,
@@ -2511,6 +2543,7 @@ async function main() {
     updateHand(alpha, dt)
     const d = local.look()
     const h = local.alive ? raycastOutline(world, [ex, ey, ez], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes) : null
+    parkourAim = game.map?.parkour ? h : null
     outline.visible = !!h
     if (h) {
       const key = h.id + JSON.stringify(h.boxes)
@@ -2524,8 +2557,15 @@ async function main() {
     }
     hud.update(local, game)
     renderer.render(scene, camera)
+    handCamera.projectionMatrix.copy(camera.projectionMatrix)
+    handCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse)
+    renderer.autoClear = false
+    renderer.clearDepth()
+    renderer.render(handScene, handCamera)
+    renderer.autoClear = true
     billboard.render(camera)
     if (skinDialog.open) skinPreview?.render(dt)
+    if (invOpen) inventoryPreview?.render(dt)
   }
 
   window.game = game

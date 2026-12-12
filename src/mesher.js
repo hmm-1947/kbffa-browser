@@ -364,28 +364,51 @@ export function blockEntityGeometry(atlas, id) {
 
 const isWater = (b) => !!b && (b.special === 'water' || b.special === 'bubble_column' || /^(kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name) || b.props?.waterlogged === 'true')
 
-function pushWater(out, atlas, world, x, y, z) {
-  const top = isWater(BLOCK_DEFS[world.get(x, y + 1, z)]) ? 1 : 14 / 16
-  const rect = atlas.uv('water_still') || atlas.uv('stone')
-  const tint = tintColour(0x3f76e4)
-  const wet = (d) => isWater(BLOCK_DEFS[world.get(x + d[0], y + d[1], z + d[2])])
-  const inset = (d) => (wet(d) ? 0 : 0.001)
-  const from = [inset(MDIR.west), inset(MDIR.down), inset(MDIR.north)]
-  const to = [1 - inset(MDIR.east), top < 1 ? top : 1 - inset(MDIR.up), 1 - inset(MDIR.south)]
+const isLava = (b) => b?.special === 'lava'
+
+function liquidCorner(world, x, y, z, matches) {
+  let sum = 0
+  let weight = 0
+  for (let dz = -1; dz <= 0; dz++) {
+    for (let dx = -1; dx <= 0; dx++) {
+      const id = world.get(x + dx, y, z + dz)
+      const block = BLOCK_DEFS[id]
+      if (!matches(block)) {
+        if (!world.isSolid(x + dx, y, z + dz)) weight++
+        continue
+      }
+      if (matches(BLOCK_DEFS[world.get(x + dx, y + 1, z + dz)])) return 1
+      const level = Number(block.props?.level ?? 0)
+      if (level >= 8) return 1
+      const height = (8 - level) / 9
+      const influence = height >= 8 / 9 ? 10 : 1
+      sum += height * influence
+      weight += influence
+    }
+  }
+  return weight ? sum / weight : 0
+}
+
+function pushLiquid(out, atlas, world, x, y, z, matches, tex, color) {
+  const rect = atlas.uv(tex) || atlas.uv('stone')
+  const tint = tintColour(color)
+  const wet = (d) => matches(BLOCK_DEFS[world.get(x + d[0], y + d[1], z + d[2])])
+  const heights = [liquidCorner(world, x, y, z, matches), liquidCorner(world, x + 1, y, z, matches),
+    liquidCorner(world, x, y, z + 1, matches), liquidCorner(world, x + 1, y, z + 1, matches)]
   const sky = world.light ? world.light.get(x, y, z) : 15
   const light = g22(lightBrightness(Math.max(sky, 4)))
   for (const dir in MDIR) {
     const d = MDIR[dir]
     if (wet(d)) continue
-    if (OPACITY[world.get(x + d[0], y + d[1], z + d[2])] >= 15 && !(dir === 'up' && top < 1)) continue
+    if (dir !== 'up' && OPACITY[world.get(x + d[0], y + d[1], z + d[2])] >= 15) continue
     const shade = light * (d[1] > 0 ? 1 : d[1] < 0 ? g22(0.5) : d[2] ? g22(0.8) : g22(0.6))
     const base = out.pos.length / 3
-    for (const c of MCORNERS[dir](from, to)) {
-      out.pos.push(x + c[0], y + c[1], z + c[2])
+    for (const [cx, cy, cz] of MCORNERS[dir]([0, 0, 0], [1, 1, 1])) {
+      const height = cy * heights[cx + 2 * cz]
+      out.pos.push(x + cx, y + height, z + cz)
       out.col.push(shade * tint.r, shade * tint.g, shade * tint.b)
     }
-    const v0 = d[1] ? rect[1] : rect[3] - top * (rect[3] - rect[1])
-    out.uv.push(rect[0], rect[3], rect[2], rect[3], rect[2], v0, rect[0], v0)
+    out.uv.push(rect[0], rect[3], rect[2], rect[3], rect[2], rect[1], rect[0], rect[1])
     out.idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
   }
 }
@@ -404,8 +427,9 @@ export function buildChunk(world, atlas, cx, cy, cz) {
         const block = BLOCK_DEFS[id]
         if (OPACITY[id] >= 15 && OPACITY[world.get(x + 1, y, z)] >= 15 && OPACITY[world.get(x - 1, y, z)] >= 15 && OPACITY[world.get(x, y + 1, z)] >= 15 && OPACITY[world.get(x, y - 1, z)] >= 15 && OPACITY[world.get(x, y, z + 1)] >= 15 && OPACITY[world.get(x, y, z - 1)] >= 15) continue
         if (block.parkour) {
-          if (isWater(block)) pushWater(liquid, atlas, world, x, y, z)
-          if (block.special !== 'water' && block.special !== 'bubble_column') pushModel(out, atlas, world, block, id, x, y, z)
+          if (isWater(block)) pushLiquid(liquid, atlas, world, x, y, z, isWater, 'water_still', 0x3f76e4)
+          if (isLava(block)) pushLiquid(out, atlas, world, x, y, z, isLava, 'lava_still', 0xffffff)
+          else if (block.special !== 'water' && block.special !== 'bubble_column') pushModel(out, atlas, world, block, id, x, y, z)
           continue
         }
         for (const f of FACES) {

@@ -1,21 +1,47 @@
 import { settings } from './settings.js'
 
 let context
-const placementBuffers = new Map()
+const soundBuffers = new Map()
 
-function warmPlacementAudio() {
+function warmAudio() {
   if (!window.AudioContext) return
   context = new AudioContext()
   context.resume().catch(() => {})
-  for (const name of [...SOUND_FILES.grass_place, ...SOUND_FILES.stone_place]) {
+  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt']
+  for (const name of new Set(events.flatMap(event => SOUND_FILES[event]))) {
     fetch('/sounds/' + name + '.ogg')
       .then(response => response.arrayBuffer())
       .then(bytes => context.decodeAudioData(bytes))
-      .then(buffer => placementBuffers.set(name, buffer))
+      .then(buffer => soundBuffers.set(name, buffer))
       .catch(() => {})
   }
 }
-window.addEventListener('pointerdown', warmPlacementAudio, { once: true })
+window.addEventListener('pointerdown', warmAudio, { once: true })
+
+export function playWaterSplash(hardLanding) {
+  if (context?.state !== 'running') return
+  const duration = hardLanding ? 0.36 : 0.19
+  const master = Math.max(0, Math.min(100, settings.masterVolume ?? 100)) / 100
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * duration), context.sampleRate)
+  const samples = buffer.getChannelData(0)
+  for (let i = 0; i < samples.length; i++) {
+    const progress = i / samples.length
+    const t = i / context.sampleRate
+    const ripples = 0.65 + 0.35 * Math.sin(t * 140 + 10 * Math.sin(t * 23))
+    samples[i] = (Math.random() * 2 - 1) * ripples * (1 - progress) ** 2
+  }
+  const splash = context.createBufferSource()
+  const filter = context.createBiquadFilter()
+  const gain = context.createGain()
+  const now = context.currentTime
+  splash.buffer = buffer
+  filter.type = 'bandpass'
+  filter.frequency.setValueAtTime(hardLanding ? 1700 : 1050, now)
+  filter.frequency.exponentialRampToValueAtTime(300, now + duration)
+  gain.gain.value = master * (hardLanding ? 0.85 : 0.42)
+  splash.connect(filter).connect(gain).connect(context.destination)
+  splash.start()
+}
 
 // These groups match the event entries in Minecraft's 26.2 sounds.json.
 function stepVariants(material, count) {
@@ -63,7 +89,7 @@ export function playSound(event, { volume = 1, pitch = 1 } = {}) {
   if (!files) return
   const name = files[Math.floor(Math.random() * files.length)]
   const master = Math.max(0, Math.min(100, settings.masterVolume ?? 100)) / 100
-  const buffer = placementBuffers.get(name)
+  const buffer = soundBuffers.get(name)
   if (buffer && context.state === 'running') {
     const source = context.createBufferSource()
     const gain = context.createGain()

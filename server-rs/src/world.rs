@@ -84,8 +84,13 @@ impl World {
 
 const MAP: &[u8] = include_bytes!("../data/map.bin");
 
-pub fn build_map(world: &mut World, desert: bool) {
-    let map = if desert { &include_bytes!("../../public/maps/red-desert.bin")[..] } else { MAP };
+pub fn build_map(world: &mut World, index: u64) {
+    let map = match index % 4 {
+        1 => &include_bytes!("../../public/maps/red-desert.bin")[..],
+        2 => &include_bytes!("../../public/maps/turtle-isles.bin")[..],
+        3 => &include_bytes!("../../public/maps/terracotta-isles.bin")[..],
+        _ => MAP,
+    };
     let mut at = 0usize;
     for chunk in map.chunks_exact(5) {
         let count = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;

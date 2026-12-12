@@ -365,6 +365,8 @@ pub struct Mcf {
     pub storage: HashMap<String, Value>,
     powered: HashSet<usize>,
     pressed: HashMap<(i32, i32, i32), i64>,
+    level_five_redstone: u64,
+    level_eleven_redstone: u64,
     pressed_plates: HashMap<(i32, i32, i32), i64>,
     rng: u64,
 }
@@ -516,6 +518,8 @@ impl Mcf {
             storage,
             powered: HashSet::new(),
             pressed: HashMap::new(),
+            level_five_redstone: 0,
+            level_eleven_redstone: 0,
             tick: 0,
             loaded: false,
             changes: Vec::new(),

@@ -141,14 +141,25 @@ export class Hud {
     }
     this.inv = el('div', 'inv', root)
     this.inv.style.display = 'none'
-    const title = el('div', 'inv-title', this.inv)
-    title.textContent = 'Inventory — drag or click two hotbar items to swap'
+    this.inv.setAttribute('role', 'dialog')
+    this.inv.setAttribute('aria-label', 'Inventory')
+    const title = el('h2', 'inv-title', this.inv)
+    title.textContent = 'Inventory'
+    const overview = el('div', 'inv-overview', this.inv)
+    this.inventoryPreview = el('canvas', 'inv-preview', overview)
+    this.inventoryPreview.setAttribute('aria-label', 'Your player skin')
+    const instructions = el('div', 'inv-instructions', overview)
+    el('strong', 'inv-caption', instructions).textContent = 'Loadout'
+    el('p', 'inv-help', instructions).textContent = 'Drag items or select two hotbar slots to swap them.'
+    el('div', 'inv-caption', this.inv).textContent = 'Storage'
     const grid = el('div', 'inv-grid', this.inv)
+    el('div', 'inv-caption inv-hotbar-label', this.inv).textContent = 'Hotbar'
+    const hotbarGrid = el('div', 'inv-grid', this.inv)
     this.invHotbarSlots = []
     this.selectedHotbarSlot = null
     this.hotbarSwapHandler = null
     for (let i = 0; i < 36; i++) {
-      const s = el('div', 'inv-slot', grid)
+      const s = el('div', 'inv-slot', i >= 27 ? hotbarGrid : grid)
       if (i === 0) {
         s.appendChild(itemIcon('arrow'))
         const c = el('div', 'count', s)
@@ -157,8 +168,16 @@ export class Hud {
       if (i >= 27) {
         const hotbarIndex = i - 27
         s.classList.add('inv-hotbar-slot')
+        s.tabIndex = 0
+        s.setAttribute('role', 'button')
+        s.setAttribute('aria-label', `Hotbar slot ${hotbarIndex + 1}`)
         s.draggable = true
         s.addEventListener('click', () => this.selectHotbarSlot(hotbarIndex))
+        s.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return
+          e.preventDefault()
+          this.selectHotbarSlot(hotbarIndex)
+        })
         s.addEventListener('dragstart', (e) => {
           this.draggedHotbarSlot = hotbarIndex
           e.dataTransfer.effectAllowed = 'move'
@@ -167,7 +186,7 @@ export class Hud {
         s.addEventListener('dragover', (e) => e.preventDefault())
         s.addEventListener('drop', (e) => {
           e.preventDefault()
-          if (this.draggedHotbarSlot !== undefined && this.draggedHotbarSlot !== hotbarIndex) this.swapHotbarSlots(this.draggedHotbarSlot, hotbarIndex)
+          if (Number.isInteger(this.draggedHotbarSlot) && this.draggedHotbarSlot !== hotbarIndex) this.swapHotbarSlots(this.draggedHotbarSlot, hotbarIndex)
           this.draggedHotbarSlot = null
         })
         this.invHotbarSlots[hotbarIndex] = s

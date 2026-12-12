@@ -34,10 +34,13 @@ impl Mcf {
         let id = env.world.get(x, y, z);
         let Some((name, _)) = self.state_of(id) else { return };
         let sound = if name.ends_with("_button") {
-            if self.prop(id, "powered").as_deref() == Some("true") { return; }
+            if self.pressed.contains_key(&(x, y, z)) { return; }
             let time = if name.contains("stone") { 20 } else { 30 };
             self.pressed.insert((x, y, z), self.tick + time);
             self.set_prop(env, x, y, z, "powered", "true");
+            for door in self.button_doors(env, (x, y, z)) {
+                self.set_door(env, door, true);
+            }
             Self::button_sound(env, &name, x, y, z, true);
             return;
         } else if name == "lever" {
@@ -84,11 +87,56 @@ impl Mcf {
                 let pos = (x + dx, cy + dy, z + dz);
                 let id = env.world.get(pos.0, pos.1, pos.2);
                 if self.props.get(id as usize).map_or(false, |s| s.0 == "iron_door" || s.0 == "iron_trapdoor") {
-                    out.push(pos);
+                    out.push(self.door_base(id, pos));
                 }
             }
         }
         out
+    }
+
+    fn door_base(&self, id: u16, (x, y, z): (i32, i32, i32)) -> (i32, i32, i32) {
+        if self.prop(id, "half").as_deref() == Some("upper") {
+            (x, y - 1, z)
+        } else {
+            (x, y, z)
+        }
+    }
+
+    fn button_doors(&self, env: &Env, (x, y, z): (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
+        let id = env.world.get(x, y, z);
+        let support = match self.prop(id, "face").as_deref() {
+            Some("floor") => (x, y - 1, z),
+            Some("ceiling") => (x, y + 1, z),
+            _ => match self.prop(id, "facing").as_deref() {
+                Some("north") => (x, y, z + 1),
+                Some("south") => (x, y, z - 1),
+                Some("east") => (x - 1, y, z),
+                Some("west") => (x + 1, y, z),
+                _ => (x, y, z),
+            },
+        };
+        let mut doors = Vec::new();
+        for (x, y, z) in [(x, y, z), support] {
+            for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                let pos = (x + dx, y + dy, z + dz);
+                let id = env.world.get(pos.0, pos.1, pos.2);
+                if self.props.get(id as usize).is_some_and(|s| matches!(s.0.as_str(), "iron_door" | "iron_trapdoor")) {
+                    let door = self.door_base(id, pos);
+                    if !doors.contains(&door) {
+                        doors.push(door);
+                    }
+                }
+            }
+        }
+        doors
+    }
+
+    fn release_door(&mut self, env: &mut Env, door: (i32, i32, i32)) {
+        if !self.pressed.keys().any(|&pos| self.button_doors(env, pos).contains(&door))
+            && !self.pressed_plates.keys().any(|&pos| self.plate_doors(env, pos).contains(&door))
+        {
+            self.set_door(env, door, false);
+        }
     }
 
     fn set_door(&mut self, env: &mut Env, (x, y, z): (i32, i32, i32), open: bool) {
@@ -152,16 +200,15 @@ impl Mcf {
         for pos in released {
             self.pressed_plates.remove(&pos);
             self.set_plate(env, pos, false);
-            let held: Vec<(i32, i32, i32)> = self.pressed_plates.keys().flat_map(|&k| self.plate_doors(env, k)).collect();
             for door in self.plate_doors(env, pos) {
-                if !held.contains(&door) {
-                    self.set_door(env, door, false);
-                }
+                self.release_door(env, door);
             }
         }
     }
 
     pub fn step_triggers(&mut self, env: &mut Env) {
+        self.step_level_five_pistons(env);
+        self.step_level_eleven_piston(env);
         self.step_plates(env);
         let now = self.tick;
         let released: Vec<(i32, i32, i32)> = self.pressed.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
@@ -171,6 +218,9 @@ impl Mcf {
                 if name.ends_with("_button") && self.prop(env.world.get(x, y, z), "powered").as_deref() == Some("true") {
                     self.set_prop(env, x, y, z, "powered", "false");
                     Self::button_sound(env, &name, x, y, z, false);
+                    for door in self.button_doors(env, (x, y, z)) {
+                        self.release_door(env, door);
+                    }
                 }
             }
         }
@@ -186,6 +236,74 @@ impl Mcf {
             if on && (c.repeating || !was) {
                 let ctx = Ctx::at((c.x as f64 + 0.5, c.y as f64 + 0.5, c.z as f64 + 0.5));
                 self.line(env, &c.command, &ctx);
+            }
+        }
+    }
+
+    fn step_level_five_pistons(&mut self, env: &mut Env) {
+        // The level's tick function switches this redstone block. The two
+        // mirrored lines each pass through 9, 17 and 25 redstone ticks of delay.
+        let source = env.world.get(-52, 42, 861);
+        let powered = self.props.get(source as usize).is_some_and(|s| s.0 == "redstone_block");
+        let previous = self.level_five_redstone;
+        self.level_five_redstone = (previous << 1) | u64::from(powered);
+        let changed = previous ^ self.level_five_redstone;
+        for (y, z, delay) in [(43, 854, 18), (42, 849, 34), (43, 846, 50)] {
+            let bit = 1 << delay;
+            if changed & bit == 0 {
+                continue;
+            }
+            let extend = self.level_five_redstone & bit != 0;
+            for (x, dx, facing) in [(-56, 1, "east"), (-48, -1, "west")] {
+                self.move_sticky_piston(env, (x, y, z), (dx, 0, 0), facing, extend);
+            }
+        }
+    }
+
+    fn step_level_eleven_piston(&mut self, env: &mut Env) {
+        // Three four-redstone-tick repeaters connect the button to the piston.
+        let powered = self.pressed.contains_key(&(60, 41, 884));
+        let previous = self.level_eleven_redstone;
+        self.level_eleven_redstone = (previous << 1) | u64::from(powered);
+        let delay = 1 << 24;
+        if (previous ^ self.level_eleven_redstone) & delay != 0 {
+            self.move_sticky_piston(env, (57, 39, 877), (0, 1, 0), "up", self.level_eleven_redstone & delay != 0);
+        }
+    }
+
+    fn move_sticky_piston(
+        &mut self,
+        env: &mut Env,
+        (x, y, z): (i32, i32, i32),
+        (dx, dy, dz): (i32, i32, i32),
+        facing: &str,
+        extend: bool,
+    ) {
+        let Some(head) = self.block_id(&format!("piston_head[facing={facing},short=false,type=sticky]")) else { return };
+        let near = (x + dx, y + dy, z + dz);
+        let far = (x + 2 * dx, y + 2 * dy, z + 2 * dz);
+        let (from, to) = if extend { (near, far) } else { (far, near) };
+        let block = env.world.get(from.0, from.1, from.2);
+        let original = self.orig_at(env.world, near.0, near.1, near.2);
+        if block != original || block == 0 || env.world.get(to.0, to.1, to.2) != if extend { 0 } else { head } {
+            return;
+        }
+        self.set_block(env, to.0, to.1, to.2, block);
+        self.set_block(env, from.0, from.1, from.2, if extend { head } else { 0 });
+        self.set_prop(env, x, y, z, "extended", if extend { "true" } else { "false" });
+        if dy == 1 && extend {
+            let top = (far.1 + 1) as f64;
+            for p in env.players.values_mut().filter(|p| p.parkour && p.alive) {
+                let bounds = crate::physics::player_box(&p.pos, 0.0);
+                if bounds.min_y >= far.1 as f64 && bounds.min_y < top
+                    && bounds.min_x < (x + 1) as f64 && bounds.max_x > x as f64
+                    && bounds.min_z < (z + 1) as f64 && bounds.max_z > z as f64
+                {
+                    p.pos.y = top;
+                    p.prev = p.pos;
+                    p.vel.y = p.vel.y.max(0.0);
+                    env.events.push(tp_event(p.id, (p.pos.x, top, p.pos.z), p.yaw, p.pitch));
+                }
             }
         }
     }

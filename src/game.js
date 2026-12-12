@@ -276,6 +276,7 @@ export class Game {
   }
 
   move(p, trackFalls = true, drawingBow = p.bowTicks >= 0) {
+    const startedOnGround = p.onGround
     const inp = p.input
     const v = p.vel
     p.sneaking = inp.sneak
@@ -310,7 +311,6 @@ export class Game {
       if (inWater || inLava) v.y += 0.04
       else if (p.onGround && p.jumpTicks === 0) {
         v.y = C.JUMP_VY + jumpBoost
-        this.events.push({ type: 'jump', id: p.id, block: this.world.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
         if (p.sprinting) {
           v.x -= Math.sin(p.yaw) * 0.2
           v.z += Math.cos(p.yaw) * 0.2
@@ -360,6 +360,13 @@ export class Game {
     const startY = p.pos.y
     const vy0 = v.y
     moveEntity(this.world, p, v.x, v.y, v.z)
+    if (!inWater) {
+      const x = Math.floor(p.pos.x)
+      const z = Math.floor(p.pos.z)
+      const enteredWater = (w.flagsAt(x, Math.floor(p.pos.y + 0.1), z)
+        | w.flagsAt(x, Math.floor(p.pos.y + 0.9), z)) & 2
+      if (enteredWater) this.events.push({ type: vy0 < -0.45 ? 'water_splash' : 'water_enter', id: p.id })
+    }
     if (vy0 < 0 && v.y === 0 && !p.sneaking && w.flagsAt(bx, Math.floor(p.pos.y - 0.2), bz) & 8) {
       v.y = -vy0
       p.onGround = false
@@ -369,17 +376,22 @@ export class Game {
       v.y = 0
       v.z = 0
     }
+    const landed = !startedOnGround && p.onGround && vy0 < 0
+    let landingSound = 'step'
     if (trackFalls) {
       if (inWater || inLava || inWeb || climbing || levitation !== null || (vy0 < 0 && v.y > 0)) p.fallDistance = 0
       else p.fallDistance += Math.max(0, startY - p.pos.y)
       if (p.onGround) {
         const power = Math.floor(p.fallDistance + 1e-6 - 3)
-        if (power > 0) this.events.push({ type: power > 4 ? 'fall_big' : 'fall_small', id: p.id, block: w.get(bx, Math.floor(p.pos.y - 0.01), bz) })
+        if (power > 0) landingSound = power > 4 ? 'fall_big' : 'fall_small'
         p.fallDistance = 0
       }
     }
     const walked = Math.hypot(p.pos.x - p.prev.x, p.pos.z - p.prev.z)
-    if (p.onGround && walked > 0) {
+    if (landed && !inWater && !inLava) {
+      p.stepDistance = 0
+      this.events.push({ type: landingSound, id: p.id, block: w.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
+    } else if (startedOnGround && p.onGround && walked > 0) {
       p.stepDistance += walked
       if (p.stepDistance >= 1.65) {
         p.stepDistance %= 1.65
