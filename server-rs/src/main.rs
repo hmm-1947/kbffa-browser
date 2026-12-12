@@ -74,6 +74,29 @@ struct Server {
 }
 
 impl Server {
+    async fn save_player_stats(&self, p: &game::Player) {
+        if p.account_stats.is_none() && p.guest_stats_key.is_none() { return; }
+        let current = SavedStats::from(&p.stats);
+        if let Some(writer) = &p.account_stats {
+            writer.send_if_modified(|previous| {
+                if *previous == current { false } else { *previous = current.clone(); true }
+            });
+        }
+        let key = p.guest_stats_key.clone().unwrap_or_else(|| p.name.to_lowercase());
+        let mut data = self.stats.data.lock().await;
+        let entry = data.entry(key).or_default();
+        if *entry != current {
+            *entry = current;
+            self.stats.mark_dirty();
+        }
+    }
+
+    async fn remove_player(&self, id: u64) {
+        let mut game = self.game.lock().await;
+        if let Some(player) = game.players.get(&id) { self.save_player_stats(player).await; }
+        game.remove_player(id);
+    }
+
     async fn list_servers(&self) -> Value {
         let game = self.game.lock().await;
         let parkour = game.players.values().filter(|p| p.parkour).count();
@@ -134,7 +157,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let mut clients = server.clients.lock().await;
     if let Some(session) = clients.remove(&conn_id) {
-        server.game.lock().await.remove_player(session.player_id);
+        server.remove_player(session.player_id).await;
     }
     server.outboxes.lock().await.remove(&conn_id);
     drop(send_task);
@@ -259,9 +282,14 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         {
             let mut clients = server.clients.lock().await;
             if let Some(prev) = clients.remove(&conn_id) {
-                server.game.lock().await.remove_player(prev.player_id);
+                server.remove_player(prev.player_id).await;
             }
         }
+        let guest_stats_key = if account.is_none() {
+            m.get("guestStats").and_then(Value::as_str)
+                .filter(|key| key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit()))
+                .map(|key| format!("guest:{}", key.to_ascii_lowercase()))
+        } else { None };
         let legacy_key = name.to_lowercase();
         let progress_key = account.as_ref().map(|uid| format!("account-{uid}")).unwrap_or_else(|| format!("guest-{legacy_key}"));
         let cloud = match server.accounts.parkour_save(&progress_key).await {
@@ -274,6 +302,13 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 drop(g);
                 let _ = tx.send(json!({"type":"error","message":"That name is already playing."}).to_string().into()).await;
                 return;
+            }
+            if let Some(key) = &guest_stats_key {
+                if g.players.values().any(|p| p.guest_stats_key.as_ref() == Some(key)) {
+                    drop(g);
+                    return send_error(tx, "This guest profile is already playing.").await;
+                }
+                saved = server.stats.data.lock().await.get(key).cloned().unwrap_or_default();
             }
             let id = g.add_player(name.clone());
             let writer = (!server.accounts.uses_local_storage())
@@ -295,12 +330,15 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             }
             if let Some(p) = g.players.get_mut(&id) {
                 p.progress_key = progress_key;
+                p.guest_stats_key = guest_stats_key;
                 p.progress_writer = writer;
                 if let Some(uid) = &account {
                     p.account_uid = Some(uid.clone());
                     p.account_stats = Some(server.accounts.record(uid.clone(), name.clone(), saved.clone()));
                 }
                 p.stats.kills = saved.kills;
+                p.stats.coins = saved.coins;
+                p.stats.unlocked_blocks = saved.unlocked_blocks.clone();
                 p.stats.deaths = saved.deaths;
                 p.stats.max_kill_streak = saved.max_kill_streak;
                 p.stats.death_streak = saved.death_streak;
@@ -432,7 +470,21 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             p.bow_ticks = -1;
         }
         if let Some(b) = m.get("block").and_then(|v| v.as_str()).and_then(game::choose_block) {
-            p.block = b;
+            if b == crate::blocks::id_of("sandstone") || p.stats.unlocked_blocks.contains(&b) {
+                p.block = b;
+            }
+        }
+    }
+    if mtype == "buy_block" {
+        if let Some(name) = m.get("block").and_then(Value::as_str) {
+            if let Some(id) = game::choose_block(name) {
+                if p.buy_block(id) {
+                    server.save_player_stats(p).await;
+                    let _ = tx.try_send(json!({"type":"block_purchase","block":name,"stats":p.stats}).to_string().into());
+                } else {
+                    let _ = tx.try_send(json!({"type":"block_purchase","error":"You need 100 coins."}).to_string().into());
+                }
+            }
         }
     }
     if mtype == "chat" {
@@ -539,20 +591,8 @@ async fn main() {
                             }
                             p.stats.death_streak = p.death_streak;
                         }
-                        {
-                            let mut data = server.stats.data.lock().await;
-                            for p in g.players.values() {
-                                let Some(writer) = &p.account_stats else { continue; };
-                                let current = SavedStats::from(&p.stats);
-                                writer.send_if_modified(|previous| {
-                                    if *previous == current { false } else { *previous = current.clone(); true }
-                                });
-                                let entry = data.entry(p.name.to_lowercase()).or_insert_with(SavedStats::default);
-                                if *entry != current {
-                                    *entry = current;
-                                    server.stats.mark_dirty();
-                                }
-                            }
+                        for p in g.players.values() {
+                            server.save_player_stats(p).await;
                         }
                         if g.players.is_empty() {
                             g.events.clear();

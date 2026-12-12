@@ -136,7 +136,9 @@ export const BLOCK_DEFS = [
   { name: 'cut_red_sandstone', tex: { top: 'red_sandstone_top', bottom: 'red_sandstone_top', side: 'cut_red_sandstone' }, sound: 'stone' },
   { name: 'crying_obsidian', tex: 'crying_obsidian' },
   { name: 'magma_block', tex: 'magma' },
-  { name: 'dirt_path', step: 'grass', tex: { top: 'grass_path_top', bottom: 'dirt', side: 'grass_path_side' } }
+  { name: 'dirt_path', step: 'grass', tex: { top: 'grass_path_top', bottom: 'dirt', side: 'grass_path_side' } },
+  { name: 'mycelium', step: 'grass', sound: 'grass', tex: { top: 'mycelium_top', bottom: 'dirt', side: 'mycelium_side' } },
+  { name: 'red_mushroom_block', step: 'wood', tex: 'red_mushroom_block' }
 ]
 
 export const ID = {}

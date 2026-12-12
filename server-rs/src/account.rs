@@ -365,6 +365,12 @@ impl Accounts {
             if fields[key].is_null() {
                 continue;
             }
+            if key == "unlockedBlocks" {
+                let ids: Vec<u8> = fields[key]["arrayValue"]["values"].as_array().into_iter().flatten()
+                    .filter_map(|entry| entry["integerValue"].as_str()?.parse().ok()).collect();
+                *value = json!(ids);
+                continue;
+            }
             let n = fields[key]["integerValue"]
                 .as_str()
                 .and_then(|x| x.parse::<i64>().ok())
@@ -567,12 +573,17 @@ impl Accounts {
                     continue;
                 }
                 sequence += 1;
-                let transforms: Vec<_> = [
-                    ("kills", next.kills - prior.kills), ("deaths", next.deaths - prior.deaths),
+                let mut transforms: Vec<_> = [
+                    ("coins", next.coins - prior.coins), ("kills", next.kills - prior.kills), ("deaths", next.deaths - prior.deaths),
                     ("pearlsThrown", next.pearls_thrown - prior.pearls_thrown),
                     ("blocksPlaced", next.blocks_placed - prior.blocks_placed),
                 ].into_iter().map(|(field, delta)| json!({"fieldPath":field,"increment":{"integerValue":delta.to_string()}}))
                     .chain(std::iter::once(json!({"fieldPath":"maxKillStreak","maximum":{"integerValue":next.max_kill_streak.to_string()}}))).collect();
+                let unlocked: Vec<_> = next.unlocked_blocks.iter().filter(|id| !prior.unlocked_blocks.contains(id))
+                    .map(|id| json!({"integerValue": id.to_string()})).collect();
+                if !unlocked.is_empty() {
+                    transforms.push(json!({"fieldPath":"unlockedBlocks","appendMissingElements":{"values":unlocked}}));
+                }
                 let batch = json!({"writes":[
                     {"update":{"name":path,"fields":{"deathStreak":{"integerValue":next.death_streak.to_string()}}},
                      "updateMask":{"fieldPaths":["deathStreak"]},"updateTransforms":transforms},

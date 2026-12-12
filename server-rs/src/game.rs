@@ -65,6 +65,8 @@ pub struct BlockTarget {
 #[derive(Clone, serde::Serialize)]
 pub struct PlayerStats {
     pub kills: i64,
+    pub coins: i64,
+    pub unlocked_blocks: Vec<u8>,
     pub deaths: i64,
     #[serde(rename = "maxKillStreak")]
     pub max_kill_streak: i64,
@@ -78,12 +80,13 @@ pub struct PlayerStats {
 
 impl Default for PlayerStats {
     fn default() -> Self {
-        PlayerStats { kills: 0, deaths: 0, max_kill_streak: 0, death_streak: 0, pearls_thrown: 0, blocks_placed: 0 }
+        PlayerStats { kills: 0, coins: 0, unlocked_blocks: Vec::new(), deaths: 0, max_kill_streak: 0, death_streak: 0, pearls_thrown: 0, blocks_placed: 0 }
     }
 }
 
 pub struct Player {
     pub account_uid: Option<String>,
+    pub guest_stats_key: Option<String>,
     pub skin: Option<String>,
     pub skin_revision: u32,
     pub progress_key: String,
@@ -152,6 +155,7 @@ impl Player {
             progress_key: name.to_lowercase(),
             name,
             account_uid: None,
+            guest_stats_key: None,
             skin: None,
             skin_revision: 0,
             progress_writer: None,
@@ -213,6 +217,17 @@ impl Player {
 
     pub fn eye(&self) -> Vec3 {
         Vec3 { x: self.pos.x, y: self.pos.y + if self.sneaking { 1.54 } else { 1.62 }, z: self.pos.z }
+    }
+
+    pub fn buy_block(&mut self, id: u8) -> bool {
+        let owned = id == id_of("sandstone") || self.stats.unlocked_blocks.contains(&id);
+        if !owned {
+            if self.stats.coins < BLOCK_PRICE { return false; }
+            self.stats.coins -= BLOCK_PRICE;
+            self.stats.unlocked_blocks.push(id);
+        }
+        self.block = id;
+        true
     }
 
     pub fn effect(&self, name: &str) -> Option<i32> {
@@ -317,7 +332,7 @@ pub struct Game {
 impl Game {
     pub fn new() -> Self {
         let mut world = World::new();
-        build_map(&mut world, false);
+        let (_, spawn_y) = build_map(&mut world, 0);
         let (parkour, parkour_meta) = build_parkour();
         let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
         let mcf = Mcf::new(&json(PARKOUR_PACKS), &json(PARKOUR_JSON), &json(PARKOUR_STATE), parkour.data.clone());
@@ -329,7 +344,7 @@ impl Game {
             progress: Default::default(),
             map_revision: 0,
             next_rotation: std::time::Instant::now() + std::time::Duration::from_secs(600),
-            spawn: Spawn { x: 0.5, y: 101.0, z: 0.5 },
+            spawn: Spawn { x: 0.5, y: spawn_y, z: 0.5 },
             players: HashMap::new(),
             arrows: Vec::new(),
             pearls: Vec::new(),
@@ -467,6 +482,7 @@ impl Game {
             return;
         }
         let mut r = rand::thread_rng();
+        p.effects.clear();
         p.pos.x = self.spawn.x + (r.gen::<f64>() - 0.5) * 1.6;
         p.pos.y = self.spawn.y;
         p.pos.z = self.spawn.z + (r.gen::<f64>() - 0.5) * 1.6;
@@ -494,8 +510,8 @@ impl Game {
 
     fn change_map(&mut self) {
         self.map_revision += 1;
-        let desert = self.map_revision % 2 == 1;
-        build_map(&mut self.world, desert);
+        let (name, spawn_y) = build_map(&mut self.world, self.map_revision as usize);
+        self.spawn.y = spawn_y;
         self.next_rotation = std::time::Instant::now() + std::time::Duration::from_secs(600);
         self.placed.clear();
         self.arrows.clear();
@@ -518,7 +534,6 @@ impl Game {
             player.action_target = None;
         }
         self.players = players;
-        let name = if desert { "Red Desert" } else { "Natural" };
         self.world_chat(false, format!("Map changed to {name}"));
     }
 
@@ -826,6 +841,12 @@ impl Game {
                         self.players.get_mut(&id).unwrap().use_delay = 4;
                         self.throw_pearl(id);
                     }
+                    "feather" if use_pending => {
+                        let p = self.players.get_mut(&id).unwrap();
+                        if p.effect("speed").is_none() {
+                            p.effects.push(("speed".into(), 15 * 20, 1));
+                        }
+                    }
                     "plate" => {
                         self.players.get_mut(&id).unwrap().use_delay = 4;
                         self.place_plate(id);
@@ -899,6 +920,7 @@ impl Game {
         } else {
             1.0
         };
+        let speed_multiplier = p.effect("speed").map_or(1.0, |a| 1.0 + 0.2 * (a + 1) as f64);
         let jump_boost = p.effect("jump_boost").map(|a| 0.1 * (a + 1) as f64).unwrap_or(0.0);
         if inp.jump {
             if in_water || in_lava {
@@ -906,6 +928,14 @@ impl Game {
             } else if p.on_ground && p.jump_ticks == 0 {
                 p.vel.y = JUMP_VY + jump_boost;
                 self.events.push(GameEvent::footstep("jump", id, &self.world, p.pos));
+                if !p.parkour && !p.sneaking && speed_multiplier > 1.0 {
+                    let momentum = p.vel.x.hypot(p.vel.z);
+                    if momentum > 0.0 {
+                        let launch = 1.0 + (speed_multiplier - 1.0).min(0.10 / momentum);
+                        p.vel.x *= launch;
+                        p.vel.z *= launch;
+                    }
+                }
                 if p.sprinting {
                     p.vel.x -= p.yaw.sin() * 0.2;
                     p.vel.z += p.yaw.cos() * 0.2;
@@ -928,9 +958,7 @@ impl Game {
         }
         let f4 = if p.on_ground { slip * 0.91 } else { 0.91 };
         let mut base = 0.1 * if p.sprinting { 1.3 } else { 1.0 };
-        if let Some(a) = p.effect("speed") {
-            base *= 1.0 + 0.2 * (a + 1) as f64;
-        }
+        base *= speed_multiplier;
         if let Some(a) = p.effect("slowness") {
             base *= (1.0 - 0.15 * (a + 1) as f64).max(0.0);
         }
@@ -1079,7 +1107,7 @@ impl Game {
 
     fn in_spawn_combat_zone(&self, pos: &Vec3) -> bool {
         let s = &self.spawn;
-        // Both arena maps share this island footprint at the spawn level.
+        // Keep the immediate spawn area protected on every arena.
         // Include players whose hitbox still overlaps the edge of the platform.
         let x = ((pos.x - s.x).abs() + 0.2).floor();
         let z = ((pos.z - s.z).abs() + 0.2).floor();
@@ -1510,6 +1538,7 @@ impl Game {
         if let Some(k) = killer {
             let kp = self.players.get_mut(&k).unwrap();
             kp.kills += 1;
+            kp.stats.coins += 1;
             kp.kill_streak += 1;
             kp.death_streak = 0;
             kp.pearls += PEARL_PER_KILL;
@@ -1618,13 +1647,9 @@ impl Game {
     }
 }
 
-pub const DEFAULT_HOTBAR: [&str; 9] = ["stick", "bow", "block", "pearl", "plate", "", "", "", ""];
+pub const DEFAULT_HOTBAR: [&str; 9] = ["stick", "bow", "block", "pearl", "plate", "feather", "", "", ""];
 
-const BLOCK_CHOICES: &[&str] = &[
-    "stone", "cobblestone", "dirt", "oak_planks", "spruce_planks", "birch_planks", "sandstone", "red_sandstone", "bricks",
-    "stone_bricks", "white_wool", "red_wool", "blue_wool", "netherrack", "obsidian", "coal_block", "iron_block", "gold_block",
-    "diamond_block", "emerald_block", "lapis_block", "clay", "terracotta", "glowstone", "bookshelf", "oak_log", "end_stone",
-];
+pub const BLOCK_PRICE: i64 = 100;
 
 pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
     let mut out = [""; 9];
@@ -1639,6 +1664,7 @@ pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
             "block" => "block",
             "pearl" => "pearl",
             "plate" => "plate",
+            "feather" => "feather",
             "" => "",
             _ => return None,
         };
@@ -1652,12 +1678,67 @@ pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
 }
 
 pub fn choose_block(name: &str) -> Option<u8> {
-    if BLOCK_CHOICES.contains(&name) { Some(id_of(name)) } else { None }
+    let id = id_of(name);
+    (id != 0 && !matches!(name, "bedrock" | "spawn")).then_some(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_boost_carries_horizontal_momentum_into_a_jump() {
+        let mut game = Game::new();
+        let regular = game.add_player("RegularJump".into());
+        let boosted = game.add_player("BoostedJump".into());
+        for id in [regular, boosted] {
+            let p = game.players.get_mut(&id).unwrap();
+            p.pos = Vec3 { x: 0.5, y: 101.0, z: 0.5 };
+            p.vel.z = 0.25;
+            p.on_ground = true;
+            p.input.jump = true;
+        }
+        game.players.get_mut(&boosted).unwrap().effects.push(("speed".into(), 300, 1));
+        game.mv(regular);
+        game.mv(boosted);
+        assert!(game.players[&boosted].pos.z > game.players[&regular].pos.z + 0.09);
+        assert_eq!(game.players[&boosted].pos.y, game.players[&regular].pos.y);
+    }
+
+    #[test]
+    fn feather_click_starts_a_fifteen_second_boost() {
+        let mut game = Game::new();
+        let id = game.add_player("FeatherTester".into());
+        let p = game.players.get_mut(&id).unwrap();
+        p.slot = DEFAULT_HOTBAR.iter().position(|item| *item == "feather").unwrap();
+        p.act.use_held = true;
+        game.actions(id);
+        assert!(game.players[&id].effect("speed").is_none());
+        game.players.get_mut(&id).unwrap().act.use_pending = true;
+        game.actions(id);
+        assert_eq!(game.players[&id].effects, vec![("speed".into(), 300, 1)]);
+    }
+
+    #[test]
+    fn kills_earn_coins_and_unlocking_a_block_charges_only_once() {
+        let mut game = Game::new();
+        let attacker = game.add_player("CoinTester".into());
+        let victim = game.add_player("Victim".into());
+        let p = game.players.get_mut(&victim).unwrap();
+        p.last_attacker = Some(attacker);
+        p.last_attack_time = game.time;
+        game.kill(victim);
+        let p = game.players.get_mut(&attacker).unwrap();
+        assert_eq!(p.stats.coins, 1);
+        let block = choose_block("white_concrete").unwrap();
+        assert!(!p.buy_block(block));
+        p.stats.coins = BLOCK_PRICE;
+        assert!(p.buy_block(block));
+        assert_eq!(p.stats.coins, 0);
+        assert_eq!(p.stats.unlocked_blocks, vec![block]);
+        assert!(p.buy_block(block));
+        assert_eq!(p.stats.coins, 0);
+    }
 
     #[test]
     fn combat_is_blocked_at_the_spawn_island_edges() {

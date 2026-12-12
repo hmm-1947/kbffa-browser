@@ -82,10 +82,18 @@ impl World {
     }
 }
 
-const MAP: &[u8] = include_bytes!("../data/map.bin");
+const ARENAS: &[(&str, f64, &[u8])] = &[
+    ("Natural", 101.0, include_bytes!("../data/map.bin")),
+    ("Red Desert", 101.0, include_bytes!("../../public/maps/red-desert.bin")),
+    ("KB Space", 101.0, include_bytes!("../../public/maps/kb-space.bin")),
+    ("KB Mushroom", 101.0, include_bytes!("../../public/maps/kb-mushroom.bin")),
+    ("Ocean Works", 126.0, include_bytes!("../../public/maps/ocean-works.bin")),
+    ("Speedway", 101.0, include_bytes!("../../public/maps/speedway.bin")),
+    ("Halloween", 138.0, include_bytes!("../../public/maps/halloween.bin")),
+];
 
-pub fn build_map(world: &mut World, desert: bool) {
-    let map = if desert { &include_bytes!("../../public/maps/red-desert.bin")[..] } else { MAP };
+pub fn build_map(world: &mut World, revision: usize) -> (&'static str, f64) {
+    let (name, spawn_y, map) = ARENAS[revision % ARENAS.len()];
     let mut at = 0usize;
     for chunk in map.chunks_exact(5) {
         let count = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
@@ -93,6 +101,7 @@ pub fn build_map(world: &mut World, desert: bool) {
         world.data[at..at + count].fill(id as u16);
         at += count;
     }
+    (name, spawn_y)
 }
 
 const PARKOUR_BIN: &[u8] = include_bytes!("../../public/maps/parkour.bin");

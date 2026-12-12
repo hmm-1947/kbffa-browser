@@ -5,7 +5,8 @@ const DEFS = {
   stick: { type: 'stick', item: 'stick' },
   bow: { type: 'bow', item: 'bow_standby' },
   pearl: { type: 'pearl', item: 'ender_pearl' },
-  plate: { type: 'plate', item: 'gold_pressure_plate' }
+  plate: { type: 'plate', item: 'gold_pressure_plate' },
+  feather: { type: 'feather', item: 'feather' }
 }
 
 const listeners = []
