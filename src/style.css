@@ -330,9 +330,9 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .touch-actions { position: absolute; bottom: max(62px, calc(env(safe-area-inset-bottom) + 48px)); right: max(12px, env(safe-area-inset-right)); display: grid; grid-template-columns: repeat(2, auto); gap: 6px; }
 .touch-sprint { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (pointer: coarse) and (max-width: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
-  #touchControls { --touch-top: max(8px, env(safe-area-inset-top)); --touch-right: max(12px, env(safe-area-inset-right)); --sprint-width: 58px; }
-  .touch-sprint { inset: var(--touch-top) var(--touch-right) auto auto; width: var(--sprint-width); }
-  .touch-toolbar { top: var(--touch-top); left: max(8px, env(safe-area-inset-left)); right: calc(var(--touch-right) + var(--sprint-width) + 6px); transform: none; justify-content: center; }
+  #touchControls { --touch-top: max(8px, env(safe-area-inset-top)); --touch-left: max(12px, env(safe-area-inset-left)); --sprint-width: 58px; }
+  .touch-sprint { inset: var(--touch-top) auto auto var(--touch-left); width: var(--sprint-width); }
+  .touch-toolbar { top: var(--touch-top); left: calc(var(--touch-left) + var(--sprint-width) + 6px); right: max(8px, env(safe-area-inset-right)); transform: none; justify-content: center; }
   #touchControls .touch-toolbar button { min-width: 44px; padding-inline: 6px; }
 }
 .touch-inventory { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); }
@@ -354,6 +354,9 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .touch-device .status { bottom: calc(var(--hud-bottom) + 30px * var(--s)); }
 .touch-device .board { top: max(58px, calc(env(safe-area-inset-top) + 48px)); right: max(7px, env(safe-area-inset-right)); transform: none; }
 .touch-device #fpsCounter { top: max(4px, env(safe-area-inset-top)); left: max(4px, env(safe-area-inset-left)); }
+@media (pointer: coarse) and (max-width: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+  .touch-device #fpsCounter { top: calc(max(8px, env(safe-area-inset-top)) + 48px); }
+}
 .touch-device .mc-screen.show { max-height: calc(100dvh - 12px); overflow-y: auto; }
 .touch-device #playerName, .touch-device #chatInput { font-size: 16px; }
 .touch-device #chatBox.show:not(.chat-box-top) { bottom: calc(var(--touch-keyboard, 0px) + 2px * var(--s)); }
