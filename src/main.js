@@ -2886,10 +2886,6 @@ async function main() {
     if (invOpen) inventoryPreview?.render(dt)
   }
 
-  window.game = game
-  window.local = local
-  window._dbg = { hand, arm, itemRig, held, handState }
-
   let last = performance.now()
   let acc = 0
   let fpsStart = 0

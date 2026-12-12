@@ -612,7 +612,9 @@ mod security_tests {
 
 async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
     let url_path = req.uri().path();
-    let rel = if url_path == "/" { "index.html" } else { url_path.trim_start_matches('/') };
+    let host = req.headers().get("host").and_then(|value| value.to_str().ok()).unwrap_or("");
+    let home = if matches!(host, "rnaserver.me" | "www.rnaserver.me") { "home.html" } else { "index.html" };
+    let rel = if url_path == "/" { home } else { url_path.trim_start_matches('/') };
     let decoded = percent_decode(rel);
     if decoded.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':'])) {
         return Ok(Response::builder().status(404).body(Full::new(Bytes::new())).unwrap());

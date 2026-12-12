@@ -371,3 +371,5 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
   .sl-profile .mc-btn, .sl-pic { flex-shrink: 0; }
   .sl-pname { min-width: 0; overflow: hidden; }
 }
+.sl-links { position: absolute; right: 6px; bottom: 2px; z-index: 2; display: flex; gap: 10px; font: 11px system-ui, sans-serif; }
+.sl-links a { color: #fff; text-shadow: 1px 1px 0 #000; }
