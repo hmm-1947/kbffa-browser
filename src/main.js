@@ -83,6 +83,7 @@ async function main() {
   const fpsCounter = document.getElementById('fpsCounter')
   const btnShowFps = document.getElementById('btnShowFps')
   const tabList = new TabList(document.getElementById('hud'))
+  document.getElementById('serverCoffee').appendChild(coffeeLink())
   document.getElementById('pauseCoffee').appendChild(coffeeLink())
   hud.setHotbarSwapHandler((a, b) => {
     const h = [...settings.hotbar]

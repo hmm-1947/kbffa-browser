@@ -151,8 +151,11 @@ export class Hud {
     const instructions = el('div', 'inv-instructions', overview)
     el('strong', 'inv-caption', instructions).textContent = 'Loadout'
     el('p', 'inv-help', instructions).textContent = 'Drag items or select two hotbar slots to swap them.'
-    el('div', 'inv-caption', this.inv).textContent = 'Storage'
-    const grid = el('div', 'inv-grid', this.inv)
+    const storage = el('div', 'inv-storage', instructions)
+    const arrows = el('div', 'inv-slot', storage)
+    arrows.appendChild(itemIcon('arrow'))
+    setPixelText(el('div', 'count', arrows), '64', 2, '#ffffff')
+    el('span', 'inv-caption', storage).textContent = 'Arrow storage'
     el('div', 'inv-caption inv-hotbar-label', this.inv).textContent = 'Hotbar'
     const hotbarGrid = el('div', 'inv-grid', this.inv)
     this.invHotbarSlots = []
@@ -170,48 +173,40 @@ export class Hud {
       const to = this.invHotbarSlots.indexOf(target?.closest?.('.inv-hotbar-slot'))
       if (to >= 0 && to !== from) this.swapHotbarSlots(from, to)
     })
-    for (let i = 0; i < 36; i++) {
-      const s = el('div', 'inv-slot', i >= 27 ? hotbarGrid : grid)
-      if (i === 0) {
-        s.appendChild(itemIcon('arrow'))
-        const c = el('div', 'count', s)
-        setPixelText(c, '64', 2, '#ffffff')
-      }
-      if (i >= 27) {
-        const hotbarIndex = i - 27
-        s.classList.add('inv-hotbar-slot')
-        s.tabIndex = 0
-        s.setAttribute('role', 'button')
-        s.setAttribute('aria-label', `Hotbar slot ${hotbarIndex + 1}`)
-        s.addEventListener('keydown', (e) => {
-          if (e.key !== 'Enter' && e.key !== ' ') return
-          e.preventDefault()
-          const from = this.selectedHotbarSlot
-          if (from === hotbarIndex) this.clearCursorItem()
-          else if (from !== null) this.swapHotbarSlots(from, hotbarIndex)
-          else if (C.HOTBAR[hotbarIndex]) {
-            this.selectedHotbarSlot = hotbarIndex
-            s.classList.add('selected')
-          }
-        })
-        s.addEventListener('pointerdown', (event) => {
-          if (event.button !== 0) return
-          event.preventDefault()
-          const from = this.selectedHotbarSlot
-          if (from === hotbarIndex) this.clearCursorItem()
-          else if (from !== null) this.swapHotbarSlots(from, hotbarIndex)
-          else {
-            const def = C.HOTBAR[hotbarIndex]
-            if (!def) return
-            this.selectedHotbarSlot = hotbarIndex
-            s.classList.add('selected')
-            this.cursorItem.replaceChildren(def.type === 'block' ? blockIcon(ID[def.block]) : itemIcon(def.item))
-            this.moveCursorItem(event)
-            this.cursorItem.hidden = false
-          }
-        })
-        this.invHotbarSlots[hotbarIndex] = s
-      }
+    for (let hotbarIndex = 0; hotbarIndex < 9; hotbarIndex++) {
+      const s = el('div', 'inv-slot', hotbarGrid)
+      s.classList.add('inv-hotbar-slot')
+      s.tabIndex = 0
+      s.setAttribute('role', 'button')
+      s.setAttribute('aria-label', `Hotbar slot ${hotbarIndex + 1}`)
+      s.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return
+        e.preventDefault()
+        const from = this.selectedHotbarSlot
+        if (from === hotbarIndex) this.clearCursorItem()
+        else if (from !== null) this.swapHotbarSlots(from, hotbarIndex)
+        else if (C.HOTBAR[hotbarIndex]) {
+          this.selectedHotbarSlot = hotbarIndex
+          s.classList.add('selected')
+        }
+      })
+      s.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        const from = this.selectedHotbarSlot
+        if (from === hotbarIndex) this.clearCursorItem()
+        else if (from !== null) this.swapHotbarSlots(from, hotbarIndex)
+        else {
+          const def = C.HOTBAR[hotbarIndex]
+          if (!def) return
+          this.selectedHotbarSlot = hotbarIndex
+          s.classList.add('selected')
+          this.cursorItem.replaceChildren(def.type === 'block' ? blockIcon(ID[def.block]) : itemIcon(def.item))
+          this.moveCursorItem(event)
+          this.cursorItem.hidden = false
+        }
+      })
+      this.invHotbarSlots[hotbarIndex] = s
     }
     this.refreshHotbar()
     addEventListener('resize', () => this.resize())
