@@ -184,11 +184,18 @@ impl Accounts {
         Ok(accounts)
     }
 
+    pub fn token_expiry(token: &Value) -> Option<i64> {
+        let payload = token.as_str()?.split('.').nth(1)?;
+        let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+        claims["exp"].as_i64()?.checked_mul(1000).filter(|expiry| *expiry > crate::now_ms())
+    }
+
     pub async fn identity(&self, token: &Value) -> Result<Option<String>> {
         if token.is_null() {
             return Ok(None);
         }
         let invalid = "Google session expired or invalid. Sign in again.";
+        Self::token_expiry(token).ok_or(invalid)?;
         let token = token.as_str().ok_or(invalid)?;
         if let Some((until, uid)) = self.verified.lock().unwrap().get(token) {
             if *until > Instant::now() {
@@ -218,7 +225,8 @@ impl Accounts {
             .map_err(|_| invalid)?;
         let user: Value = response.json().await.map_err(|_| invalid)?;
         let uid = user["users"][0]["localId"].as_str().ok_or(invalid)?;
-        if claims["sub"] != uid
+        if user["users"][0]["disabled"] == true
+            || claims["sub"] != uid
             || uid.is_empty()
             || uid.len() > 128
             || uid.contains(['/', '?', '#', '%'])
@@ -250,7 +258,7 @@ impl Accounts {
     }
 
     async fn bearer(&self) -> Result<String> {
-        let unavailable = "Account storage is unavailable. Try again or join as a guest.";
+        let unavailable = "Account storage is unavailable. Try again.";
         let mut cached = self.token.lock().await;
         if let Some((until, token)) = cached.as_ref() {
             if *until > Instant::now() {

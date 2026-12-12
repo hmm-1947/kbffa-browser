@@ -33,7 +33,7 @@ pub struct Actions {
     pub use_pending: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct InputRec {
     pub seq: i64,
     pub fwd: f64,
@@ -600,28 +600,15 @@ impl Game {
                 }
                 return;
             }
-            let mut n = {
+            {
                 let p = self.players.get_mut(&id).unwrap();
                 p.prev = p.pos;
                 p.prev_yaw = p.yaw;
                 p.prev_pitch = p.pitch;
-                if p.queue.len() > 4 { 2 } else { 1 }
-            };
-            let mut stepped = false;
-            while n > 0 {
-                n -= 1;
-                let rec = {
-                    let p = self.players.get_mut(&id).unwrap();
-                    if !p.alive {
-                        break;
-                    }
-                    p.queue.pop_front()
-                };
-                let rec = match rec {
-                    Some(r) => r,
-                    None => break,
-                };
-                stepped = true;
+            }
+            let rec = self.players.get_mut(&id).unwrap().queue.pop_front();
+            let stepped = rec.is_some();
+            if let Some(rec) = rec {
                 self.apply_input(id, rec);
                 self.actions(id);
                 self.mv(id);
@@ -1526,7 +1513,7 @@ impl Game {
 
     fn kill(&mut self, id: u64) {
         let (last_attacker, last_attack_time) = {
-            let p = self.players.get(&id).unwrap();
+            let Some(p) = self.players.get(&id).filter(|p| p.alive) else { return; };
             (p.last_attacker, p.last_attack_time)
         };
         let mut killer = None;
@@ -1536,11 +1523,14 @@ impl Game {
             }
         }
         if let Some(k) = killer {
+            let guest_victim = self.players[&id].guest_stats_key.is_some();
             let kp = self.players.get_mut(&k).unwrap();
-            kp.kills += 1;
-            kp.stats.coins += 1;
-            kp.kill_streak += 1;
-            kp.death_streak = 0;
+            if !guest_victim || kp.account_uid.is_none() {
+                kp.kills += 1;
+                kp.stats.coins += 1;
+                kp.kill_streak += 1;
+                kp.death_streak = 0;
+            }
             kp.pearls += PEARL_PER_KILL;
         }
         let p = self.players.get_mut(&id).unwrap();
@@ -1687,6 +1677,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn queued_input_cannot_add_simulation_steps() {
+        let mut game = Game::new();
+        let id = game.add_player("InputTester".into());
+        let p = game.players.get_mut(&id).unwrap();
+        for seq in 1..=10 {
+            p.queue.push_back(InputRec { seq, ..Default::default() });
+        }
+        game.tick_player(id);
+        assert_eq!(game.players[&id].input_ack, 1);
+        assert_eq!(game.players[&id].queue.len(), 9);
+    }
+
+    #[test]
     fn speed_boost_carries_horizontal_momentum_into_a_jump() {
         let mut game = Game::new();
         let regular = game.add_player("RegularJump".into());
@@ -1720,6 +1723,22 @@ mod tests {
     }
 
     #[test]
+    fn guest_victims_do_not_increase_signed_in_kills_or_coins() {
+        let mut game = Game::new();
+        let attacker = game.add_player("AccountPlayer".into());
+        let victim = game.add_player("GuestPlayer".into());
+        game.players.get_mut(&attacker).unwrap().account_uid = Some("account".into());
+        let p = game.players.get_mut(&victim).unwrap();
+        p.guest_stats_key = Some("guest".into());
+        p.last_attacker = Some(attacker);
+        p.last_attack_time = game.time;
+        game.kill(victim);
+        assert_eq!(game.players[&attacker].kills, 0);
+        assert_eq!(game.players[&attacker].stats.coins, 0);
+        assert_eq!(game.players[&victim].deaths, 1);
+    }
+
+    #[test]
     fn kills_earn_coins_and_unlocking_a_block_charges_only_once() {
         let mut game = Game::new();
         let attacker = game.add_player("CoinTester".into());
@@ -1727,6 +1746,7 @@ mod tests {
         let p = game.players.get_mut(&victim).unwrap();
         p.last_attacker = Some(attacker);
         p.last_attack_time = game.time;
+        game.kill(victim);
         game.kill(victim);
         let p = game.players.get_mut(&attacker).unwrap();
         assert_eq!(p.stats.coins, 1);

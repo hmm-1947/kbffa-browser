@@ -61,6 +61,7 @@ async fn send_error(tx: &mpsc::Sender<Arc<str>>, message: &str) {
 
 struct ClientSession {
     player_id: u64,
+    expires_at_ms: Option<i64>,
 }
 
 struct Server {
@@ -137,7 +138,8 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if write.send(tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned())).await.is_err() {
+            let message = tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned());
+            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(5), write.send(message)).await, Ok(Ok(()))) {
                 break;
             }
         }
@@ -145,14 +147,33 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers().await }).to_string().into()).await;
 
-    while let Some(Ok(msg)) = read.next().await {
-        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-            let m: Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            handle_message(&server, conn_id, &tx, m).await;
+    let mut window = std::time::Instant::now();
+    let (mut messages, mut control_messages) = (0, 0);
+    loop {
+        let expires = server.clients.lock().await.get(&conn_id).and_then(|session| session.expires_at_ms);
+        let next = if let Some(expires) = expires {
+            let remaining = expires - now_ms();
+            if remaining <= 0 { break; }
+            tokio::time::timeout(std::time::Duration::from_millis(remaining as u64), read.next()).await.ok().flatten()
+        } else {
+            read.next().await
+        };
+        let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = next else {
+            if matches!(next, Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_) | tokio_tungstenite::tungstenite::Message::Pong(_)))) { continue; }
+            break;
+        };
+        if window.elapsed().as_secs() >= 1 {
+            window = std::time::Instant::now();
+            (messages, control_messages) = (0, 0);
         }
+        messages += 1;
+        if messages > 100 { break; }
+        let Ok(m) = serde_json::from_str::<Value>(&text) else { continue; };
+        if m["type"] != "input" {
+            control_messages += 1;
+            if control_messages > 12 { break; }
+        }
+        handle_message(&server, conn_id, &tx, m).await;
     }
 
     let mut clients = server.clients.lock().await;
@@ -160,7 +181,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
         server.remove_player(session.player_id).await;
     }
     server.outboxes.lock().await.remove(&conn_id);
-    drop(send_task);
+    send_task.abort();
 }
 
 async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value) {
@@ -236,86 +257,72 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     }
 
     if mtype == "join" {
-        let mut name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if let Some(uid) = &account {
-            match server.accounts.profile(uid).await {
-                Ok((Some(stored), _)) => name = stored,
-                Ok((None, _)) => {
-                    if !valid_name(&name) {
-                        return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
-                    }
-                    if name_online(server, &name, None).await {
-                        return send_error(tx, "That name is being used by another player.").await;
-                    }
-                    match server.accounts.name_owner(&name).await {
-                        Ok(Some(owner)) if &owner != uid => return send_error(tx, "That name is already taken.").await,
-                        Err(e) => return send_error(tx, e).await,
-                        _ => {}
-                    }
-                    if let Err(e) = server.accounts.claim_name(uid, None, &name, now_ms()).await {
-                        return send_error(tx, e).await;
-                    }
-                }
-                Err(e) => return send_error(tx, e).await,
-            }
-        } else {
-            if !valid_name(&name) {
-                return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
-            }
-            match server.accounts.name_owner(&name).await {
-                Ok(Some(_)) => return send_error(tx, "That name belongs to a Google account. Use another name.").await,
-                Err(e) => return send_error(tx, e).await,
-                _ => {}
-            }
+        if server.clients.lock().await.contains_key(&conn_id) {
+            return send_error(tx, "This connection has already joined.").await;
         }
-        let server_id = m.get("server").and_then(|v| v.as_str()).unwrap_or("");
+        let server_id = m.get("server").and_then(Value::as_str).unwrap_or("");
         if !matches!(server_id, "kbffa" | "parkour") {
             return send_error(tx, "That server is unavailable.").await;
         }
-        {
-            let g = server.game.lock().await;
-            if g.players.values().any(|p| p.name.to_lowercase() == name.to_lowercase()) {
-                let _ = tx.send(json!({ "type": "error", "message": "That name is already playing on this server. Use another name." }).to_string().into()).await;
-                return;
+        let (name, progress_key, expires_at_ms, guest_stats_key) = if let Some(uid) = account.as_deref() {
+            let Some(expires) = account::Accounts::token_expiry(&m["idToken"]) else {
+                return send_error(tx, "Google session expired. Sign in again.").await;
+            };
+            let name = match server.accounts.profile(uid).await {
+                Ok((Some(name), _)) => name,
+                Ok((None, _)) => {
+                    let name = m["name"].as_str().unwrap_or("");
+                    if !valid_name(name) {
+                        return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
+                    }
+                    if let Err(e) = server.accounts.claim_name(uid, None, name, now_ms()).await {
+                        return send_error(tx, e).await;
+                    }
+                    name.to_owned()
+                }
+                Err(e) => return send_error(tx, e).await,
+            };
+            match server.accounts.name_owner(&name).await {
+                Ok(Some(owner)) if owner == uid => {}
+                Ok(_) => return send_error(tx, "This account does not own that player name.").await,
+                Err(e) => return send_error(tx, e).await,
             }
-        }
-        {
-            let mut clients = server.clients.lock().await;
-            if let Some(prev) = clients.remove(&conn_id) {
-                server.remove_player(prev.player_id).await;
+            (name, format!("account-{uid}"), Some(expires), None)
+        } else {
+            let alias = m["name"].as_str().unwrap_or("");
+            if !valid_name(alias) {
+                return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
             }
-        }
-        let guest_stats_key = if account.is_none() {
-            m.get("guestStats").and_then(Value::as_str)
-                .filter(|key| key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit()))
-                .map(|key| format!("guest:{}", key.to_ascii_lowercase()))
-        } else { None };
-        let legacy_key = name.to_lowercase();
-        let progress_key = account.as_ref().map(|uid| format!("account-{uid}")).unwrap_or_else(|| format!("guest-{legacy_key}"));
-        let cloud = match server.accounts.parkour_save(&progress_key).await {
-            Ok(saved) => saved,
-            Err(e) => return send_error(tx, e).await,
+            if matches!(server.accounts.name_owner(alias).await, Ok(Some(_))) {
+                return send_error(tx, "That name is registered. Sign in or choose a different guest name.").await;
+            }
+            let Some(token) = m["guestStats"].as_str().filter(|key| key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit())) else {
+                return send_error(tx, "Guest profile missing. Refresh the page and try again.").await;
+            };
+            let token = token.to_ascii_lowercase();
+            (format!("{alias} [Guest #{conn_id}]"), format!("guest-token-{token}"), None, Some(format!("guest:{token}")))
         };
+        let cloud = if account.is_some() {
+            match server.accounts.parkour_save(&progress_key).await {
+                Ok(saved) => saved,
+                Err(e) => return send_error(tx, e).await,
+            }
+        } else { None };
         let player_id = {
             let mut g = server.game.lock().await;
-            if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+            if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name) || (account.is_some() && p.account_uid == account) || (guest_stats_key.is_some() && p.guest_stats_key == guest_stats_key)) {
                 drop(g);
-                let _ = tx.send(json!({"type":"error","message":"That name is already playing."}).to_string().into()).await;
-                return;
+                return send_error(tx, "This account or player name is already playing.").await;
             }
             if let Some(key) = &guest_stats_key {
-                if g.players.values().any(|p| p.guest_stats_key.as_ref() == Some(key)) {
-                    drop(g);
-                    return send_error(tx, "This guest profile is already playing.").await;
-                }
                 saved = server.stats.data.lock().await.get(key).cloned().unwrap_or_default();
             }
             let id = g.add_player(name.clone());
-            let writer = (!server.accounts.uses_local_storage())
+            let writer = (account.is_some() && !server.accounts.uses_local_storage())
                 .then(|| server.accounts.parkour_writer(progress_key.clone()));
             {
                 let mut store = g.progress.lock().unwrap();
-                let local = store.data.get(&progress_key).or_else(|| store.data.get(&legacy_key)).cloned();
+                let local = store.data.get(&progress_key).cloned();
                 let latest = local.into_iter().chain(cloud.clone()).max_by_key(|s| s.revision);
                 if let Some(saved) = latest {
                     if let Some(writer) = writer.as_ref().filter(|_| cloud.as_ref() != Some(&saved)) {
@@ -325,7 +332,6 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                         store.data.insert(progress_key.clone(), saved);
                         store.dirty = true;
                     }
-                    if store.data.remove(&legacy_key).is_some() { store.dirty = true; }
                 }
             }
             if let Some(p) = g.players.get_mut(&id) {
@@ -352,7 +358,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             id
         };
         let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved }).to_string().into()).await;
-        server.clients.lock().await.insert(conn_id, ClientSession { player_id });
+        server.clients.lock().await.insert(conn_id, ClientSession { player_id, expires_at_ms });
         return;
     }
 
@@ -379,7 +385,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         }
         return;
     }
-    if mtype == "input" && m.get("mapRevision").and_then(Value::as_u64).is_some_and(|rev| rev != g.map_revision) {
+    if mtype == "input" && m.get("mapRevision").and_then(Value::as_u64) != Some(g.map_revision) {
         return;
     }
     let p = match g.players.get_mut(&player_id) {
@@ -412,29 +418,31 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         let int = |k: &str| m.get(k).and_then(|v| v.as_i64());
         let target = match m.get("target") {
             Some(t) if t.is_object() => {
-                let c = |k: &str| t.get(k).and_then(|v| v.as_i64());
+                let c = |k: &str| i32::try_from(t.get(k)?.as_i64()?).ok();
                 match (c("x"), c("y"), c("z")) {
                     (Some(x), Some(y), Some(z)) => Some(game::BlockTarget {
-                        x: x as i32,
-                        y: y as i32,
-                        z: z as i32,
-                        nx: c("nx").unwrap_or(0) as i32,
-                        ny: c("ny").unwrap_or(0) as i32,
-                        nz: c("nz").unwrap_or(0) as i32,
+                        x,
+                        y,
+                        z,
+                        nx: c("nx").unwrap_or(0).clamp(-1, 1),
+                        ny: c("ny").unwrap_or(0).clamp(-1, 1),
+                        nz: c("nz").unwrap_or(0).clamp(-1, 1),
                     }),
                     _ => None,
                 }
             }
             _ => None,
         };
+        let Some(seq) = int("seq").filter(|seq| (1..=9_007_199_254_740_991).contains(seq)) else { return; };
+        if seq <= p.queue.back().map_or(p.input_ack, |r| r.seq) { return; }
         let half_pi = std::f64::consts::PI / 2.0;
         let rec = game::InputRec {
-            seq: int("seq").unwrap_or(p.input_ack + 1),
+            seq,
             fwd: num("fwd", 0.0).clamp(-1.0, 1.0),
             strafe: num("strafe", 0.0).clamp(-1.0, 1.0),
             jump: flag("jump"),
             sneak: flag("sneak"),
-            yaw: num("yaw", p.yaw),
+            yaw: num("yaw", p.yaw).rem_euclid(std::f64::consts::TAU),
             pitch: num("pitch", p.pitch).clamp(-half_pi, half_pi),
             slot: match int("slot") {
                 Some(s) if (0..9).contains(&s) => s as usize,
@@ -448,7 +456,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             place_seq: int("placeSeq").unwrap_or(p.place_seq),
             target,
         };
-        if p.queue.len() >= 20 {
+        if p.queue.len() >= 4 {
             p.queue.pop_front();
         }
         p.queue.push_back(rec);
@@ -490,12 +498,52 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     if mtype == "chat" {
         if let Some(text) = m.get("text").and_then(|v| v.as_str()) {
             let truncated: String = text.chars().take(256).collect();
+            if truncated.trim().eq_ignore_ascii_case("/changemap")
+                && !std::env::var("KBFFA_ADMIN_UID").ok().as_deref().is_some_and(|uid| p.account_uid.as_deref() == Some(uid))
+            {
+                let _ = tx.try_send(json!({"type":"error","message":"Only the server administrator can change the map."}).to_string().into());
+                return;
+            }
             g.command(player_id, &truncated);
         }
     }
 }
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+
+fn valid_websocket_origin(headers: &hyper::HeaderMap) -> bool {
+    let Some(host) = headers.get("host").and_then(|value| value.to_str().ok()) else { return false; };
+    let Some(origin) = headers.get("origin").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<hyper::Uri>().ok()) else { return false; };
+    let Some(authority) = origin.authority() else { return false; };
+    authority.as_str().eq_ignore_ascii_case(host)
+        && origin.path() == "/" && origin.query().is_none()
+        && match origin.scheme_str() {
+            Some("https") => true,
+            Some("http") => matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]"),
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn websocket_requires_a_matching_secure_origin_or_loopback() {
+        for (host, origin, allowed) in [
+            ("localhost:3000", Some("http://localhost:3000"), true),
+            ("game.example", Some("https://game.example"), true),
+            ("game.example", Some("https://other.example"), false),
+            ("game.example", Some("http://game.example"), false),
+            ("game.example", None, false),
+        ] {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert("host", host.parse().unwrap());
+            if let Some(origin) = origin { headers.insert("origin", origin.parse().unwrap()); }
+            assert_eq!(valid_websocket_origin(&headers), allowed, "{host}: {origin:?}");
+        }
+    }
+}
 
 async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
     let url_path = req.uri().path();
@@ -631,6 +679,9 @@ async fn main() {
                         return Ok::<_, std::io::Error>(Response::builder().status(204).header("cache-control","no-store").body(Full::new(Bytes::new())).unwrap());
                     }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
+                        if !valid_websocket_origin(req.headers()) {
+                            return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
+                        }
                         match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(24 * 1024), max_frame_size: Some(24 * 1024), ..Default::default() })) {
                             Ok((response, ws_fut)) => {
                                 let server = server.clone();

@@ -1009,6 +1009,7 @@ async function main() {
     }
     return guestStatsToken
   }
+  let joinedAlias = ''
   const sendAccountMessage = async (ws, message) => {
     try {
       const { uid, idToken } = await accountToken()
@@ -1017,6 +1018,7 @@ async function main() {
         return
       }
       if (ws === socket && ws?.readyState === WebSocket.OPEN) {
+        if (message.type === 'join') joinedAlias = message.name
         const guestStats = !uid && message.type === 'join' ? guestToken() : undefined
         ws.send(JSON.stringify({ ...message, idToken, guestStats }))
       }
@@ -1407,7 +1409,7 @@ async function main() {
         const freshArenas = await loadArenas()
         if (socket !== ws || ws.readyState !== WebSocket.OPEN) return
         arenas = freshArenas
-        sendAccountMessage(ws, { type: 'join', server: activeServer, name: local.name })
+        sendAccountMessage(ws, { type: 'join', server: activeServer, name: joinedAlias })
       } catch {
         if (socket === ws) ws.close()
       }
