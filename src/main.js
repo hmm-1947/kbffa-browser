@@ -1968,6 +1968,7 @@ async function main() {
   const closeInventory = () => {
     invOpen = false
     hud.toggleInventory(false)
+    if (blockPicker.classList.contains('show')) hidePauseLayers()
     canvas.classList.remove('blurred')
     canvas.focus({ preventScroll: true })
     canvas.classList.toggle('resuming', !touchDevice && !locked)
@@ -1978,13 +1979,20 @@ async function main() {
     startRelockPoll()
   }
   const toggleInventory = () => {
-    if (local.creative && started && !invOpen && !chatOpen && !isPauseLayerOpen()) {
-      openPause()
-      openBlockPicker()
+    if (invOpen) {
+      closeInventory()
       return
     }
-    if (invOpen) closeInventory()
-    else if (started && !game.map?.parkour) {
+    if (!started || chatOpen || isPauseLayerOpen()) return
+    if (local.creative) {
+      invOpen = true
+      suppressPause = true
+      local.act.useHeld = false
+      openBlockPicker()
+      document.exitPointerLock?.()
+      return
+    }
+    if (!game.map?.parkour) {
       invOpen = true
       local.act.useHeld = false
       hud.toggleInventory(true)
@@ -2117,7 +2125,8 @@ async function main() {
       button.addEventListener('focus', showName)
       button.addEventListener('click', () => {
         sendMapEdit('select', block)
-        closePause()
+        if (invOpen) closeInventory()
+        else closePause()
       })
       entries.appendChild(button)
     }
@@ -2193,7 +2202,10 @@ async function main() {
     showPauseLayer(blockPicker)
   }
   btnChangeBlocks.addEventListener('click', openBlockPicker)
-  btnBlockPickerDone.addEventListener('click', () => showPauseLayer(pause))
+  btnBlockPickerDone.addEventListener('click', () => {
+    if (invOpen) closeInventory()
+    else showPauseLayer(pause)
+  })
 
   const heBar = document.getElementById('heBar')
   const heCursor = document.getElementById('heCursor')
@@ -2541,6 +2553,12 @@ async function main() {
       return
     }
     if (chatOpen) return
+    if (e.code === settings.keys.inventory && (!isPauseLayerOpen() || invOpen)) {
+      if (e.target === editorSearch) return
+      e.preventDefault()
+      if (!e.repeat) toggleInventory()
+      return
+    }
     if (e.code === 'Escape') {
       e.preventDefault()
       if (e.repeat) { e.preventDefault(); return }
@@ -2585,10 +2603,6 @@ async function main() {
       return
     }
 
-    if (e.code === settings.keys.inventory) {
-      if (!e.repeat) toggleInventory()
-      return
-    }
     if (invOpen) {
       if (!e.repeat) {
         for (let n = 1; n <= 9; n++) {
@@ -2605,8 +2619,7 @@ async function main() {
     if (e.code === settings.keys.jump) registerJumpTap()
     if (local.creative && e.code === 'KeyB' && !Object.values(settings.keys).includes(e.code)) {
       e.preventDefault()
-      openPause()
-      openBlockPicker()
+      toggleInventory()
       return
     }
     keys[e.code] = true
