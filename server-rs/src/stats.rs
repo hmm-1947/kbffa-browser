@@ -9,6 +9,10 @@ use tokio::time::{sleep, Duration};
 #[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct SavedStats {
     pub kills: i64,
+    #[serde(default)]
+    pub coins: i64,
+    #[serde(default, rename = "unlockedBlocks")]
+    pub unlocked_blocks: Vec<u8>,
     pub deaths: i64,
     #[serde(rename = "maxKillStreak")]
     pub max_kill_streak: i64,
@@ -24,6 +28,8 @@ impl From<&crate::game::PlayerStats> for SavedStats {
     fn from(stats: &crate::game::PlayerStats) -> Self {
         Self {
             kills: stats.kills,
+            coins: stats.coins,
+            unlocked_blocks: stats.unlocked_blocks.clone(),
             deaths: stats.deaths,
             max_kill_streak: stats.max_kill_streak,
             death_streak: stats.death_streak,

@@ -1,4 +1,5 @@
 mod account;
+mod moderation;
 mod blocks;
 mod config;
 mod game;
@@ -61,12 +62,14 @@ async fn send_error(tx: &mpsc::Sender<Arc<str>>, message: &str) {
 
 struct ClientSession {
     player_id: u64,
+    expires_at_ms: Option<i64>,
 }
 
 struct Server {
     accounts: Arc<account::Accounts>,
     root: PathBuf,
     game: Mutex<Game>,
+    moderation_gate: Mutex<()>,
     clients: Mutex<HashMap<u64, ClientSession>>,
     outboxes: Mutex<HashMap<u64, mpsc::Sender<Arc<str>>>>,
     stats: Arc<StatsStore>,
@@ -74,6 +77,29 @@ struct Server {
 }
 
 impl Server {
+    async fn save_player_stats(&self, p: &game::Player) {
+        if p.account_stats.is_none() && p.guest_stats_key.is_none() { return; }
+        let current = SavedStats::from(&p.stats);
+        if let Some(writer) = &p.account_stats {
+            writer.send_if_modified(|previous| {
+                if *previous == current { false } else { *previous = current.clone(); true }
+            });
+        }
+        let key = p.guest_stats_key.clone().unwrap_or_else(|| p.name.to_lowercase());
+        let mut data = self.stats.data.lock().await;
+        let entry = data.entry(key).or_default();
+        if *entry != current {
+            *entry = current;
+            self.stats.mark_dirty();
+        }
+    }
+
+    async fn remove_player(&self, id: u64) {
+        let mut game = self.game.lock().await;
+        if let Some(player) = game.players.get(&id) { self.save_player_stats(player).await; }
+        game.remove_player(id);
+    }
+
     async fn list_servers(&self) -> Value {
         let game = self.game.lock().await;
         let parkour = game.players.values().filter(|p| p.parkour).count();
@@ -106,7 +132,7 @@ impl Server {
     }
 }
 
-async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>) {
+async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool) {
     let (mut write, mut read) = ws_stream.split();
     let conn_id = server.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel::<Arc<str>>(4);
@@ -114,7 +140,8 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if write.send(tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned())).await.is_err() {
+            let message = tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned());
+            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(5), write.send(message)).await, Ok(Ok(()))) {
                 break;
             }
         }
@@ -122,33 +149,60 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers().await }).to_string().into()).await;
 
-    while let Some(Ok(msg)) = read.next().await {
-        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-            let m: Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            handle_message(&server, conn_id, &tx, m).await;
+    let mut window = std::time::Instant::now();
+    let (mut messages, mut control_messages) = (0, 0);
+    loop {
+        let expires = server.clients.lock().await.get(&conn_id).and_then(|session| session.expires_at_ms);
+        let next = if let Some(expires) = expires {
+            let remaining = expires - now_ms();
+            if remaining <= 0 { break; }
+            tokio::time::timeout(std::time::Duration::from_millis(remaining as u64), read.next()).await.ok().flatten()
+        } else {
+            read.next().await
+        };
+        let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = next else {
+            if matches!(next, Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_) | tokio_tungstenite::tungstenite::Message::Pong(_)))) { continue; }
+            break;
+        };
+        if window.elapsed().as_secs() >= 1 {
+            window = std::time::Instant::now();
+            (messages, control_messages) = (0, 0);
         }
+        messages += 1;
+        if messages > 100 { break; }
+        let Ok(m) = serde_json::from_str::<Value>(&text) else { continue; };
+        if m["type"] != "input" {
+            control_messages += 1;
+            if control_messages > 12 { break; }
+        }
+        if lan_guest_only && !m["idToken"].is_null() {
+            send_error(&tx, "Sign-in requires HTTPS. You can join this LAN game as a guest.").await;
+            continue;
+        }
+        handle_message(&server, conn_id, &tx, m, lan_guest_only).await;
     }
 
-    let mut clients = server.clients.lock().await;
-    if let Some(session) = clients.remove(&conn_id) {
-        server.game.lock().await.remove_player(session.player_id);
+    let session = server.clients.lock().await.remove(&conn_id);
+    if let Some(session) = session {
+        server.remove_player(session.player_id).await;
     }
     server.outboxes.lock().await.remove(&conn_id);
-    drop(send_task);
+    send_task.abort();
 }
 
-async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value) {
+async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let mut account = None;
+    let mut verified_admin_email = false;
     let mut saved = SavedStats::default();
     if matches!(mtype, "join" | "list" | "profile" | "rename") && m.get("idToken").is_some() {
         let result = async {
-            account = server.accounts.identity(&m["idToken"]).await?;
+            if let Some(identity) = server.accounts.identity(&m["idToken"]).await? {
+                verified_admin_email = identity.verified_admin_email;
+                account = Some(identity.uid);
+            }
             if let Some(uid) = &account {
-                if matches!(mtype, "join" | "list") {
+                if mtype == "list" {
                     let (stats, profile) = tokio::join!(server.accounts.load(uid), server.accounts.profile(uid));
                     saved = stats?;
                     profile?;
@@ -192,7 +246,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 Err(e) => return send_error(tx, e).await,
                 _ => {}
             }
-            if let Err(e) = server.accounts.claim_name(uid, current.as_deref(), &name, now).await {
+            if let Err(e) = server.accounts.claim_name(uid, current.as_deref(), &name, now, verified_admin_email).await {
                 return send_error(tx, e).await;
             }
             current = Some(name);
@@ -213,74 +267,94 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     }
 
     if mtype == "join" {
-        let mut name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if let Some(uid) = &account {
-            match server.accounts.profile(uid).await {
-                Ok((Some(stored), _)) => name = stored,
-                Ok((None, _)) => {
-                    if !valid_name(&name) {
-                        return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
-                    }
-                    if name_online(server, &name, None).await {
-                        return send_error(tx, "That name is being used by another player.").await;
-                    }
-                    match server.accounts.name_owner(&name).await {
-                        Ok(Some(owner)) if &owner != uid => return send_error(tx, "That name is already taken.").await,
-                        Err(e) => return send_error(tx, e).await,
-                        _ => {}
-                    }
-                    if let Err(e) = server.accounts.claim_name(uid, None, &name, now_ms()).await {
-                        return send_error(tx, e).await;
-                    }
-                }
-                Err(e) => return send_error(tx, e).await,
-            }
-        } else {
-            if !valid_name(&name) {
-                return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
-            }
-            match server.accounts.name_owner(&name).await {
-                Ok(Some(_)) => return send_error(tx, "That name belongs to a Google account. Use another name.").await,
-                Err(e) => return send_error(tx, e).await,
-                _ => {}
-            }
+        if server.clients.lock().await.contains_key(&conn_id) {
+            return send_error(tx, "This connection has already joined.").await;
         }
-        let server_id = m.get("server").and_then(|v| v.as_str()).unwrap_or("");
+        let server_id = m.get("server").and_then(Value::as_str).unwrap_or("");
         if !matches!(server_id, "kbffa" | "parkour") {
             return send_error(tx, "That server is unavailable.").await;
         }
-        {
-            let g = server.game.lock().await;
-            if g.players.values().any(|p| p.name.to_lowercase() == name.to_lowercase()) {
-                let _ = tx.send(json!({ "type": "error", "message": "That name is already playing on this server. Use another name." }).to_string().into()).await;
-                return;
+        let (name, progress_key, expires_at_ms, guest_stats_key) = if let Some(uid) = account.as_deref() {
+            let Some(expires) = account::Accounts::token_expiry(&m["idToken"]) else {
+                return send_error(tx, "Google session expired. Sign in again.").await;
+            };
+            let name = match server.accounts.profile(uid).await {
+                Ok((Some(name), _)) => name,
+                Ok((None, _)) => {
+                    let name = m["name"].as_str().unwrap_or("");
+                    if !valid_name(name) {
+                        return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
+                    }
+                    if let Err(e) = server.accounts.claim_name(uid, None, name, now_ms(), verified_admin_email).await {
+                        return send_error(tx, e).await;
+                    }
+                    name.to_owned()
+                }
+                Err(e) => return send_error(tx, e).await,
+            };
+            match server.accounts.name_owner(&name).await {
+                Ok(Some(owner)) if owner == uid => {}
+                Ok(_) => return send_error(tx, "This account does not own that player name.").await,
+                Err(e) => return send_error(tx, e).await,
             }
-        }
-        {
-            let mut clients = server.clients.lock().await;
-            if let Some(prev) = clients.remove(&conn_id) {
-                server.game.lock().await.remove_player(prev.player_id);
+            (name, format!("account-{uid}"), Some(expires), None)
+        } else {
+            let alias = m["name"].as_str().unwrap_or("");
+            if !valid_name(alias) {
+                return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
             }
-        }
-        let legacy_key = name.to_lowercase();
-        let progress_key = account.as_ref().map(|uid| format!("account-{uid}")).unwrap_or_else(|| format!("guest-{legacy_key}"));
-        let cloud = match server.accounts.parkour_save(&progress_key).await {
-            Ok(saved) => saved,
-            Err(e) => return send_error(tx, e).await,
+            if alias.eq_ignore_ascii_case("JonuMon") {
+                return send_error(tx, "The JonuMon admin name is reserved.").await;
+            }
+            if matches!(server.accounts.name_owner(alias).await, Ok(Some(_))) {
+                return send_error(tx, "That name is registered. Sign in or choose a different guest name.").await;
+            }
+            let Some(token) = m["guestStats"].as_str().filter(|key| key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit())) else {
+                return send_error(tx, "Guest profile missing. Refresh the page and try again.").await;
+            };
+            let token = token.to_ascii_lowercase();
+            let namespace = if lan_guest_only { "lan-guest" } else { "guest" };
+            (format!("{alias} [Guest #{conn_id}]"), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
         };
+        let cloud = if account.is_some() {
+            match server.accounts.parkour_save(&progress_key).await {
+                Ok(saved) => saved,
+                Err(e) => return send_error(tx, e).await,
+            }
+        } else { None };
+        let _moderation = server.moderation_gate.lock().await;
+        let key = moderation::key(account.as_deref(), guest_stats_key.as_deref());
+        let state = match server.accounts.moderation(&key).await {
+            Ok(state) if state.ban_until > now_ms() => {
+                return send_error(tx, &moderation::ban_message(state.ban_until)).await;
+            }
+            Err(error) => return send_error(tx, error).await,
+            Ok(state) => state,
+        };
+        let admin = account.as_deref().is_some_and(|uid| {
+            verified_admin_email || state.admin || moderation::owner(uid, &name)
+        });
+        if let Some(uid) = &account {
+            match server.accounts.load(uid).await {
+                Ok(stats) => saved = stats,
+                Err(error) => return send_error(tx, error).await,
+            }
+        }
         let player_id = {
             let mut g = server.game.lock().await;
-            if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+            if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name) || (account.is_some() && p.account_uid == account) || (guest_stats_key.is_some() && p.guest_stats_key == guest_stats_key)) {
                 drop(g);
-                let _ = tx.send(json!({"type":"error","message":"That name is already playing."}).to_string().into()).await;
-                return;
+                return send_error(tx, "This account or player name is already playing.").await;
+            }
+            if let Some(key) = &guest_stats_key {
+                saved = server.stats.data.lock().await.get(key).cloned().unwrap_or_default();
             }
             let id = g.add_player(name.clone());
-            let writer = (!server.accounts.uses_local_storage())
+            let writer = (account.is_some() && !server.accounts.uses_local_storage())
                 .then(|| server.accounts.parkour_writer(progress_key.clone()));
             {
                 let mut store = g.progress.lock().unwrap();
-                let local = store.data.get(&progress_key).or_else(|| store.data.get(&legacy_key)).cloned();
+                let local = store.data.get(&progress_key).cloned();
                 let latest = local.into_iter().chain(cloud.clone()).max_by_key(|s| s.revision);
                 if let Some(saved) = latest {
                     if let Some(writer) = writer.as_ref().filter(|_| cloud.as_ref() != Some(&saved)) {
@@ -290,17 +364,21 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                         store.data.insert(progress_key.clone(), saved);
                         store.dirty = true;
                     }
-                    if store.data.remove(&legacy_key).is_some() { store.dirty = true; }
                 }
             }
             if let Some(p) = g.players.get_mut(&id) {
                 p.progress_key = progress_key;
+                p.rank = state.rank;
+                p.verified_admin_email = verified_admin_email;
+                p.guest_stats_key = guest_stats_key;
                 p.progress_writer = writer;
                 if let Some(uid) = &account {
                     p.account_uid = Some(uid.clone());
                     p.account_stats = Some(server.accounts.record(uid.clone(), name.clone(), saved.clone()));
                 }
                 p.stats.kills = saved.kills;
+                p.stats.coins = saved.coins;
+                p.stats.unlocked_blocks = saved.unlocked_blocks.clone();
                 p.stats.deaths = saved.deaths;
                 p.stats.max_kill_streak = saved.max_kill_streak;
                 p.stats.death_streak = saved.death_streak;
@@ -313,8 +391,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             if server_id == "parkour" { g.command(id, "/parkour"); }
             id
         };
-        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved }).to_string().into()).await;
-        server.clients.lock().await.insert(conn_id, ClientSession { player_id });
+        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved, "admin": admin }).to_string().into()).await;
+        server.clients.lock().await.insert(conn_id, ClientSession { player_id, expires_at_ms });
         return;
     }
 
@@ -325,6 +403,28 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             None => return,
         }
     };
+    if mtype == "chat" {
+        if let Some(text) = m["text"].as_str() {
+            let text: String = text.chars().take(256).filter(|c| *c != '\u{a7}').collect();
+            let vote = server.game.lock().await.map_vote_command(player_id, &text);
+            if let Some(reply) = vote {
+                if let Some(message) = reply {
+                    let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
+                }
+            } else if let Some(command) = moderation::Command::parse(&text) {
+                let message = match command {
+                    Ok(command) => moderation::execute(server, player_id, command).await
+                        .unwrap_or_else(|error| error),
+                    Err(usage) => usage.to_owned(),
+                };
+                let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
+            } else {
+                let mut game = server.game.lock().await;
+                if game.players.contains_key(&player_id) { game.command(player_id, &text); }
+            }
+        }
+        return;
+    }
     let mut g = server.game.lock().await;
     if mtype == "get_skin" {
         let target = m["playerId"].as_u64().and_then(|id| g.players.get(&id));
@@ -341,7 +441,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         }
         return;
     }
-    if mtype == "input" && m.get("mapRevision").and_then(Value::as_u64).is_some_and(|rev| rev != g.map_revision) {
+    if mtype == "input" && m.get("mapRevision").and_then(Value::as_u64) != Some(g.map_revision) {
         return;
     }
     let p = match g.players.get_mut(&player_id) {
@@ -374,29 +474,31 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         let int = |k: &str| m.get(k).and_then(|v| v.as_i64());
         let target = match m.get("target") {
             Some(t) if t.is_object() => {
-                let c = |k: &str| t.get(k).and_then(|v| v.as_i64());
+                let c = |k: &str| i32::try_from(t.get(k)?.as_i64()?).ok();
                 match (c("x"), c("y"), c("z")) {
                     (Some(x), Some(y), Some(z)) => Some(game::BlockTarget {
-                        x: x as i32,
-                        y: y as i32,
-                        z: z as i32,
-                        nx: c("nx").unwrap_or(0) as i32,
-                        ny: c("ny").unwrap_or(0) as i32,
-                        nz: c("nz").unwrap_or(0) as i32,
+                        x,
+                        y,
+                        z,
+                        nx: c("nx").unwrap_or(0).clamp(-1, 1),
+                        ny: c("ny").unwrap_or(0).clamp(-1, 1),
+                        nz: c("nz").unwrap_or(0).clamp(-1, 1),
                     }),
                     _ => None,
                 }
             }
             _ => None,
         };
+        let Some(seq) = int("seq").filter(|seq| (1..=9_007_199_254_740_991).contains(seq)) else { return; };
+        if seq <= p.queue.back().map_or(p.input_ack, |r| r.seq) { return; }
         let half_pi = std::f64::consts::PI / 2.0;
         let rec = game::InputRec {
-            seq: int("seq").unwrap_or(p.input_ack + 1),
+            seq,
             fwd: num("fwd", 0.0).clamp(-1.0, 1.0),
             strafe: num("strafe", 0.0).clamp(-1.0, 1.0),
             jump: flag("jump"),
             sneak: flag("sneak"),
-            yaw: num("yaw", p.yaw),
+            yaw: num("yaw", p.yaw).rem_euclid(std::f64::consts::TAU),
             pitch: num("pitch", p.pitch).clamp(-half_pi, half_pi),
             slot: match int("slot") {
                 Some(s) if (0..9).contains(&s) => s as usize,
@@ -410,7 +512,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             place_seq: int("placeSeq").unwrap_or(p.place_seq),
             target,
         };
-        if p.queue.len() >= 20 {
+        if p.queue.len() >= 4 {
             p.queue.pop_front();
         }
         p.queue.push_back(rec);
@@ -432,18 +534,81 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             p.bow_ticks = -1;
         }
         if let Some(b) = m.get("block").and_then(|v| v.as_str()).and_then(game::choose_block) {
-            p.block = b;
+            if b == crate::blocks::id_of("sandstone") || p.stats.unlocked_blocks.contains(&b) {
+                p.block = b;
+            }
         }
     }
-    if mtype == "chat" {
-        if let Some(text) = m.get("text").and_then(|v| v.as_str()) {
-            let truncated: String = text.chars().take(256).collect();
-            g.command(player_id, &truncated);
+    if mtype == "buy_block" {
+        if let Some(name) = m.get("block").and_then(Value::as_str) {
+            if let Some(id) = game::choose_block(name) {
+                if p.buy_block(id) {
+                    server.save_player_stats(p).await;
+                    let _ = tx.try_send(json!({"type":"block_purchase","block":name,"stats":p.stats}).to_string().into());
+                } else {
+                    let _ = tx.try_send(json!({"type":"block_purchase","error":"You need 100 coins."}).to_string().into());
+                }
+            }
         }
     }
 }
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+
+// Returns whether the connection is confined to the opt-in LAN guest mode.
+fn websocket_access(headers: &hyper::HeaderMap, peer: std::net::IpAddr, lan_host: Option<&str>) -> Option<bool> {
+    let host = headers.get("host")?.to_str().ok()?;
+    let origin: hyper::Uri = headers.get("origin")?.to_str().ok()?.parse().ok()?;
+    let authority = origin.authority()?;
+    if !authority.as_str().eq_ignore_ascii_case(host) || origin.path() != "/" || origin.query().is_some() {
+        return None;
+    }
+    if lan_host == Some(host) {
+        return (origin.scheme_str() == Some("http")
+            && matches!(peer, std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_loopback()))
+            .then_some(true);
+    }
+    match origin.scheme_str() {
+        Some("https") => Some(false),
+        Some("http") if peer.is_loopback() && matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]") => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn configured_lan_origin_only_allows_private_peers_in_guest_mode() {
+        let host = "192.168.1.20:3000";
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("host", host.parse().unwrap());
+        headers.insert("origin", "http://192.168.1.20:3000".parse().unwrap());
+        let private = "192.168.1.25".parse().unwrap();
+        assert_eq!(websocket_access(&headers, private, Some(host)), Some(true));
+        assert_eq!(websocket_access(&headers, private, None), None);
+        assert_eq!(websocket_access(&headers, "203.0.113.5".parse().unwrap(), Some(host)), None);
+        headers.insert("origin", "https://192.168.1.20:3000".parse().unwrap());
+        assert_eq!(websocket_access(&headers, private, Some(host)), None);
+    }
+
+    #[test]
+    fn websocket_requires_a_matching_secure_origin_or_loopback() {
+        for (host, origin, allowed) in [
+            ("localhost:3000", Some("http://localhost:3000"), true),
+            ("game.example", Some("https://game.example"), true),
+            ("game.example", Some("https://other.example"), false),
+            ("game.example", Some("http://game.example"), false),
+            ("game.example", None, false),
+        ] {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert("host", host.parse().unwrap());
+            if let Some(origin) = origin { headers.insert("origin", origin.parse().unwrap()); }
+            assert_eq!(websocket_access(&headers, "127.0.0.1".parse().unwrap(), None).is_some(), allowed, "{host}: {origin:?}");
+        }
+    }
+}
 
 async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
     let url_path = req.uri().path();
@@ -512,6 +677,7 @@ async fn main() {
         accounts: Arc::new(account::Accounts::for_server(&root).await.expect("open account storage")),
         root: root.clone(),
         game: Mutex::new(game),
+        moderation_gate: Mutex::new(()),
         clients: Mutex::new(HashMap::new()),
         outboxes: Mutex::new(HashMap::new()),
         stats,
@@ -539,20 +705,8 @@ async fn main() {
                             }
                             p.stats.death_streak = p.death_streak;
                         }
-                        {
-                            let mut data = server.stats.data.lock().await;
-                            for p in g.players.values() {
-                                let Some(writer) = &p.account_stats else { continue; };
-                                let current = SavedStats::from(&p.stats);
-                                writer.send_if_modified(|previous| {
-                                    if *previous == current { false } else { *previous = current.clone(); true }
-                                });
-                                let entry = data.entry(p.name.to_lowercase()).or_insert_with(SavedStats::default);
-                                if *entry != current {
-                                    *entry = current;
-                                    server.stats.mark_dirty();
-                                }
-                            }
+                        for p in g.players.values() {
+                            server.save_player_stats(p).await;
                         }
                         if g.players.is_empty() {
                             g.events.clear();
@@ -579,7 +733,7 @@ async fn main() {
     println!("KBFFA multiplayer server listening on http://localhost:{}", addr.port());
 
     loop {
-        let (stream, _) = listener.accept().await.unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
         let io = TokioIo::new(stream);
         let server = server.clone();
         tokio::spawn(async move {
@@ -591,12 +745,16 @@ async fn main() {
                         return Ok::<_, std::io::Error>(Response::builder().status(204).header("cache-control","no-store").body(Full::new(Bytes::new())).unwrap());
                     }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
+                        let lan_host = std::env::var("KBFFA_LAN_HOST").ok();
+                        let Some(lan_guest_only) = websocket_access(req.headers(), peer.ip(), lan_host.as_deref()) else {
+                            return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
+                        };
                         match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(24 * 1024), max_frame_size: Some(24 * 1024), ..Default::default() })) {
                             Ok((response, ws_fut)) => {
                                 let server = server.clone();
                                 tokio::spawn(async move {
                                     if let Ok(ws_stream) = ws_fut.await {
-                                        handle_ws(server, ws_stream).await;
+                                        handle_ws(server, ws_stream, lan_guest_only).await;
                                     }
                                 });
                                 Ok::<_, std::io::Error>(response.map(|_| Full::new(Bytes::new())))

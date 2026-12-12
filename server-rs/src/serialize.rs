@@ -66,6 +66,7 @@ pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
             json!({
                 "id": p.id,
                 "name": p.name,
+                "displayName": p.rank.as_ref().map(|rank| rank.display(&p.name)),
                 "pos": Vec3Out { x: p.pos.x, y: p.pos.y, z: p.pos.z },
                 "prev": Vec3Out { x: p.prev.x, y: p.prev.y, z: p.prev.z },
                 "vel": Vec3Out { x: p.vel.x, y: p.vel.y, z: p.vel.z },

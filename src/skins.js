@@ -51,11 +51,29 @@ export async function readSkin(file) {
   }
 }
 
-export function skinTexture(pixels) {
+export function skinTexture(pixels, fallback) {
   if (!pixels || pixels.length !== 21848) return null
   try {
     const bytes = Uint8Array.from(atob(pixels), ch => ch.charCodeAt(0))
     if (bytes.length !== SIZE * SIZE * 4) return null
+    if (fallback) {
+      // Fill transparent base-arm pixels while preserving the optional sleeve.
+      const canvas = document.createElement('canvas')
+      canvas.width = 16
+      canvas.height = 16
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(fallback, 40, 16, 16, 16, 0, 0, 16, 16)
+      const arm = ctx.getImageData(0, 0, 16, 16).data
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const index = ((y + 16) * SIZE + x + 40) * 4
+          if (bytes[index + 3] === 0) {
+            const source = (y * 16 + x) * 4
+            bytes.set(arm.subarray(source, source + 4), index)
+          }
+        }
+      }
+    }
     const texture = new THREE.DataTexture(bytes, SIZE, SIZE)
     texture.flipY = true
     texture.colorSpace = THREE.SRGBColorSpace

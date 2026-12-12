@@ -1,4 +1,3 @@
-// Guests can still play when Google's SDK is unavailable.
 const sdk = 'https://www.gstatic.com/firebasejs/11.10.0/'
 let account
 let authApi
@@ -9,10 +8,14 @@ export function setupAccount(label, error, onUser, confirmSignOut) {
   const show = () => {
     const user = account?.currentUser
     label(button, user ? 'Sign out' : 'Sign in with Google')
-    button.title = user ? `Signed in as ${user.displayName || user.email}. Your stats are saved.` : 'Save your stats across games'
+    button.title = user ? `Signed in as ${user.displayName || user.email}. Your stats are saved.` : 'Sign in to claim your player name'
     onUser(user || null)
   }
   const ready = (async () => {
+    if (!window.isSecureContext) {
+      button.hidden = true
+      return
+    }
     const [app, auth, config] = await Promise.all([
       import(sdk + 'firebase-app.js'), import(sdk + 'firebase-auth.js'),
       fetch('/src/firebase-config.json').then(r => r.json())

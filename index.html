@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="booting">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>KBFFA</title>
+  <style>.booting { background: #000; } .booting #menu { visibility: hidden; }</style>
   <script type="importmap">
     {"imports":{"three":"/vendor/three/three.module.min.js","three/examples/jsm/renderers/CSS3DRenderer.js":"/vendor/three/CSS3DRenderer.js"}}
   </script>
@@ -12,7 +13,30 @@
 <body>
   <canvas id="c" tabindex="-1"></canvas>
   <div id="adLayer"></div>
-  <div id="hud"></div>
+  <div id="hud"><div id="fpsCounter" hidden></div></div>
+  <div id="touchControls" hidden aria-label="Touch controls">
+    <div class="touch-toolbar">
+      <button type="button" data-touch-action="chat">Chat</button>
+      <button type="button" data-touch-action="camera" aria-label="Change camera">View</button>
+      <button type="button" data-touch-action="players">Players</button>
+      <button type="button" data-touch-action="pause">Pause</button>
+    </div>
+    <div class="touch-move" data-stick aria-label="Move"><span></span></div>
+    <div class="touch-actions">
+      <button type="button" data-hold="attack">Attack</button>
+      <button type="button" data-hold="use">Use</button>
+      <button type="button" data-hold="sneak">Sneak</button>
+      <button type="button" data-hold="jump">Jump</button>
+    </div>
+    <button class="touch-sprint" type="button" data-hold="sprint">Sprint</button>
+    <button class="touch-inventory" type="button" data-touch-action="inventory">Inventory</button>
+    <button class="touch-close touch-inventory-close" type="button" data-touch-action="inventory">Close inventory</button>
+    <button class="touch-close touch-players-close" type="button" data-touch-action="closePlayers">Close players</button>
+    <div class="touch-chat">
+      <button type="button" data-touch-action="cancelChat">Cancel</button>
+      <button type="button" data-touch-action="sendChat">Send</button>
+    </div>
+  </div>
   <div id="connectionStatus" role="status" hidden></div>
   <div id="menu">
     <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
@@ -24,7 +48,7 @@
     <div class="sl-footer">
       <div class="sl-row">
         <button id="joinServer" type="button" class="mc-btn sl-w100">Join Server</button>
-        <div class="sl-edit sl-w100" id="playerNameBox"><input id="playerName" maxlength="16" autocomplete="username" spellcheck="false"><div class="sl-edit-view" id="playerNameView"></div></div>
+        <div class="sl-edit sl-w100" id="playerNameBox"><input id="playerName" autocapitalize="none" maxlength="16" autocomplete="username" spellcheck="false"><div class="sl-edit-view" id="playerNameView"></div></div>
         <button id="statsButton" type="button" class="mc-btn sl-w100">Statistics</button>
       </div>
       <div class="sl-row">
@@ -79,6 +103,7 @@
       <button id="btnBackToServerList" class="mc-btn mc-span2 mc-gap-top">Back to Server List</button>
     </div>
   </div>
+  <div id="pauseCoffee" class="pause-coffee"></div>
   <div id="options" class="mc-screen">
     <div class="mc-title">Options</div>
     <div class="mc-grid mc-grid-opt">
@@ -87,6 +112,7 @@
       <div class="mc-slider" id="sldFov"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
       <div class="mc-slider" id="sldVolume"><div class="mc-slider-fill"></div><div class="mc-slider-label"></div></div>
       <button id="btnGuiScale" class="mc-btn"></button>
+      <button id="btnShowFps" class="mc-btn">Show FPS</button>
       <button id="btnHotbarOpen" class="mc-btn">Customize Hotbar...</button>
       <button id="btnChatSettingsOpen" class="mc-btn">Chat Settings...</button>
       <button id="btnResetSettings" class="mc-btn">Reset to Default</button>
@@ -160,7 +186,7 @@
   <div id="heCursor" class="he-cursor"></div>
   <div id="chatWrap">
     <div id="chatLog"></div>
-    <div id="chatBox"><input id="chatInput" type="text" maxlength="256" autocomplete="off" spellcheck="false"><div id="chatView"></div></div>
+    <div id="chatBox"><input id="chatInput" type="text" enterkeyhint="send" maxlength="256" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="chatSuggestions"><div id="chatView"></div><div id="chatSuggestions" role="listbox" aria-label="Command suggestions" hidden></div></div>
   </div>
   <script type="module" src="/src/main.js"></script>
 </body>

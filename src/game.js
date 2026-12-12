@@ -37,6 +37,7 @@ export class Player {
     this.killStreak = 0
     this.deathStreak = 0
     this.stats = null
+    this.coins = 0
     this.pearls = C.START_PEARLS
     this.arrows = C.START_ARROWS
     this.plate = null
@@ -111,6 +112,7 @@ export class Game {
   }
 
   respawn(p) {
+    p.effects = []
     const s = this.map.spawn
     p.pos.x = s.x + (Math.random() - 0.5) * 1.6
     p.pos.y = s.y
@@ -255,7 +257,8 @@ export class Game {
       p.bowTicks = -1
       let waiting = (a.useHeld || a.usePending) && p.useDelay > 0
       if ((a.useHeld || a.usePending) && p.useDelay === 0) {
-        if (a.usePending && p.pendingTarget) p.actionTarget = p.pendingTarget
+        const clicked = a.usePending
+        if (clicked && p.pendingTarget) p.actionTarget = p.pendingTarget
         a.usePending = false
         p.pendingTarget = null
         if (type === 'block') {
@@ -266,6 +269,8 @@ export class Game {
         } else if (type === 'pearl') {
           p.useDelay = 4
           this.throwPearl(p)
+        } else if (type === 'feather' && clicked && p.effect('speed') === null) {
+          p.effects.push(['speed', 15 * 20, 1])
         } else if (type === 'plate') {
           p.useDelay = 4
           this.placePlate(p)
@@ -306,11 +311,23 @@ export class Game {
     const levitation = p.effect('levitation')
     let slip = 1
     if (p.onGround) slip = flBelow & 64 ? 0.989 : flBelow & 32 ? 0.98 : flBelow & 8 ? 0.8 : 0.6
+    const speed = p.effect('speed')
+    const featherEquipped = !this.map?.parkour && C.HOTBAR[p.slot]?.type === 'feather'
+    const speedMultiplier = Math.max(featherEquipped ? 1.4 : 1, speed === null ? 1 : 1 + 0.2 * (speed + 1)) * (featherEquipped && speed !== null ? 1.15 : 1)
     const jumpBoost = p.effect('jump_boost') !== null ? 0.1 * (p.effect('jump_boost') + 1) : 0
     if (inp.jump) {
       if (inWater || inLava) v.y += 0.04
       else if (p.onGround && p.jumpTicks === 0) {
         v.y = C.JUMP_VY + jumpBoost
+        this.events.push({ type: 'jump', id: p.id, block: this.world.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
+        if (!this.map?.parkour && !p.sneaking && speedMultiplier > 1) {
+          const momentum = Math.hypot(v.x, v.z)
+          if (momentum > 0) {
+            const launch = 1 + Math.min(speedMultiplier - 1, 0.10 / momentum)
+            v.x *= launch
+            v.z *= launch
+          }
+        }
         if (p.sprinting) {
           v.x -= Math.sin(p.yaw) * 0.2
           v.z += Math.cos(p.yaw) * 0.2
@@ -330,7 +347,7 @@ export class Game {
     }
     const f4 = p.onGround ? slip * 0.91 : 0.91
     let base = 0.1 * (p.sprinting ? 1.3 : 1)
-    if (p.effect('speed') !== null) base *= 1 + 0.2 * (p.effect('speed') + 1)
+    base *= speedMultiplier
     if (p.effect('slowness') !== null) base *= Math.max(0, 1 - 0.15 * (p.effect('slowness') + 1))
     const accel = inWater || inLava ? 0.02 : p.onGround ? (base * 0.16277136) / (f4 * f4 * f4) : p.sprinting ? 0.026 : 0.02
     let d = strafe * strafe + fwd * fwd
@@ -747,6 +764,7 @@ export class Game {
     if (killer === p) killer = null
     if (killer) {
       killer.kills++
+      killer.coins++
       killer.killStreak++
       killer.deathStreak = 0
       killer.pearls += C.PEARL_PER_KILL

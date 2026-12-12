@@ -3,7 +3,7 @@ import { blockTextureNames } from './blocks.js'
 
 const CATS = {
   blocks: blockTextureNames(),
-  items: ['stick', 'bow_standby', 'bow_pulling_0', 'bow_pulling_1', 'bow_pulling_2', 'arrow', 'ender_pearl', 'gold_pressure_plate'],
+  items: ['stick', 'bow_standby', 'bow_pulling_0', 'bow_pulling_1', 'bow_pulling_2', 'arrow', 'ender_pearl', 'feather'],
   entity: ['steve'],
   gui: ['hotbar', 'hotbar_selected', 'crosshair', 'logo', 'edition'],
   font: ['ascii']

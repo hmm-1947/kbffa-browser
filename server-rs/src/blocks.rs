@@ -133,6 +133,8 @@ pub const BLOCK_DEFS: &[BlockDef] = &[
     BlockDef { name: "crying_obsidian", sound: "stone" },
     BlockDef { name: "magma_block", sound: "stone" },
     BlockDef { name: "dirt_path", sound: "stone" },
+    BlockDef { name: "mycelium", sound: "grass" },
+    BlockDef { name: "red_mushroom_block", sound: "stone" },
 ];
 
 pub fn id_of(name: &str) -> u8 {

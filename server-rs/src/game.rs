@@ -1,5 +1,6 @@
 use rand::Rng;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use crate::blocks::{id_of, sound_of};
 use crate::config::*;
@@ -33,7 +34,7 @@ pub struct Actions {
     pub use_pending: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct InputRec {
     pub seq: i64,
     pub fwd: f64,
@@ -65,6 +66,8 @@ pub struct BlockTarget {
 #[derive(Clone, serde::Serialize)]
 pub struct PlayerStats {
     pub kills: i64,
+    pub coins: i64,
+    pub unlocked_blocks: Vec<u8>,
     pub deaths: i64,
     #[serde(rename = "maxKillStreak")]
     pub max_kill_streak: i64,
@@ -78,12 +81,14 @@ pub struct PlayerStats {
 
 impl Default for PlayerStats {
     fn default() -> Self {
-        PlayerStats { kills: 0, deaths: 0, max_kill_streak: 0, death_streak: 0, pearls_thrown: 0, blocks_placed: 0 }
+        PlayerStats { kills: 0, coins: 0, unlocked_blocks: Vec::new(), deaths: 0, max_kill_streak: 0, death_streak: 0, pearls_thrown: 0, blocks_placed: 0 }
     }
 }
 
 pub struct Player {
     pub account_uid: Option<String>,
+    pub verified_admin_email: bool,
+    pub guest_stats_key: Option<String>,
     pub skin: Option<String>,
     pub skin_revision: u32,
     pub progress_key: String,
@@ -91,6 +96,7 @@ pub struct Player {
     pub account_stats: Option<tokio::sync::watch::Sender<crate::stats::SavedStats>>,
     pub id: u64,
     pub name: String,
+    pub rank: Option<crate::moderation::Rank>,
     pub is_bot: bool,
     pub pos: Vec3,
     pub prev: Vec3,
@@ -151,7 +157,10 @@ impl Player {
             id,
             progress_key: name.to_lowercase(),
             name,
+            rank: None,
             account_uid: None,
+            verified_admin_email: false,
+            guest_stats_key: None,
             skin: None,
             skin_revision: 0,
             progress_writer: None,
@@ -211,8 +220,23 @@ impl Player {
         }
     }
 
+    pub fn display_name(&self) -> String {
+        self.rank.as_ref().map_or_else(|| self.name.clone(), |rank| rank.display(&self.name))
+    }
+
     pub fn eye(&self) -> Vec3 {
         Vec3 { x: self.pos.x, y: self.pos.y + if self.sneaking { 1.54 } else { 1.62 }, z: self.pos.z }
+    }
+
+    pub fn buy_block(&mut self, id: u8) -> bool {
+        let owned = id == id_of("sandstone") || self.stats.unlocked_blocks.contains(&id);
+        if !owned {
+            if self.stats.coins < BLOCK_PRICE { return false; }
+            self.stats.coins -= BLOCK_PRICE;
+            self.stats.unlocked_blocks.push(id);
+        }
+        self.block = id;
+        true
     }
 
     pub fn effect(&self, name: &str) -> Option<i32> {
@@ -294,6 +318,16 @@ pub struct Spawn {
     pub z: f64,
 }
 
+struct MapVote {
+    eligible: HashSet<u64>,
+    ballots: HashMap<u64, bool>,
+    deadline: Instant,
+}
+
+fn required_map_votes(players: usize) -> usize {
+    (players * 3).div_ceil(5)
+}
+
 pub struct Game {
     pub world: World,
     pub parkour: World,
@@ -302,6 +336,7 @@ pub struct Game {
     pub progress: crate::progress::Shared,
     pub map_revision: u64,
     pub next_rotation: std::time::Instant,
+    map_vote: Option<MapVote>,
     pub spawn: Spawn,
     pub players: HashMap<u64, Player>,
     pub arrows: Vec<Projectile>,
@@ -317,7 +352,7 @@ pub struct Game {
 impl Game {
     pub fn new() -> Self {
         let mut world = World::new();
-        build_map(&mut world, 0);
+        let (_, spawn_y) = build_map(&mut world, 0);
         let (parkour, parkour_meta) = build_parkour();
         let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
         let mcf = Mcf::new(&json(PARKOUR_PACKS), &json(PARKOUR_JSON), &json(PARKOUR_STATE), parkour.data.clone());
@@ -329,7 +364,8 @@ impl Game {
             progress: Default::default(),
             map_revision: 0,
             next_rotation: std::time::Instant::now() + std::time::Duration::from_secs(600),
-            spawn: Spawn { x: 0.5, y: 101.0, z: 0.5 },
+            map_vote: None,
+            spawn: Spawn { x: 0.5, y: spawn_y, z: 0.5 },
             players: HashMap::new(),
             arrows: Vec::new(),
             pearls: Vec::new(),
@@ -467,6 +503,7 @@ impl Game {
             return;
         }
         let mut r = rand::thread_rng();
+        p.effects.clear();
         p.pos.x = self.spawn.x + (r.gen::<f64>() - 0.5) * 1.6;
         p.pos.y = self.spawn.y;
         p.pos.z = self.spawn.z + (r.gen::<f64>() - 0.5) * 1.6;
@@ -493,10 +530,10 @@ impl Game {
     }
 
     fn change_map(&mut self) {
+        self.map_vote = None;
         self.map_revision += 1;
-        let index = self.map_revision % 4;
-        self.spawn = Spawn { x: 0.5, y: if index == 2 { 138.0 } else { 101.0 }, z: 0.5 };
-        build_map(&mut self.world, index);
+        let (name, spawn_y) = build_map(&mut self.world, self.map_revision as usize);
+        self.spawn.y = spawn_y;
         self.next_rotation = std::time::Instant::now() + std::time::Duration::from_secs(600);
         self.placed.clear();
         self.arrows.clear();
@@ -519,14 +556,93 @@ impl Game {
             player.action_target = None;
         }
         self.players = players;
-        let name = ["Natural", "Red Desert", "Turtle Isles", "Terracotta Isles"][index as usize];
         self.world_chat(false, format!("Map changed to {name}"));
+    }
+
+    fn arena_voter(player: &Player) -> bool {
+        !player.parkour && !player.is_bot
+    }
+
+    fn check_map_vote(&mut self) {
+        let Some(vote) = &self.map_vote else { return; };
+        let reason = if Instant::now() >= vote.deadline {
+            "Map vote expired."
+        } else if self.players.values().filter(|p| Self::arena_voter(p)).count() != vote.eligible.len()
+            || vote.eligible.iter().any(|id| !self.players.get(id).is_some_and(Self::arena_voter))
+        {
+            "Map vote canceled because the arena roster changed. Use /changemap to start a new one."
+        } else {
+            return;
+        };
+        self.map_vote = None;
+        self.world_chat(false, reason.into());
+    }
+
+    pub(crate) fn map_vote_command(&mut self, id: u64, text: &str) -> Option<Option<&'static str>> {
+        let mut words = text.split_whitespace();
+        let command = words.next()?;
+        let start = command.eq_ignore_ascii_case("/changemap");
+        if !start && !command.eq_ignore_ascii_case("/vote") { return None; }
+        if !self.players.get(&id).is_some_and(Self::arena_voter) {
+            return Some(Some("Map votes are available in the KBFFA arena."));
+        }
+        self.check_map_vote();
+        let reply = if start {
+            if words.next().is_some() { return Some(Some("Usage: /changemap")); }
+            self.start_map_vote(id)
+        } else {
+            match (words.next(), words.next()) {
+                (Some(choice), None) if choice.eq_ignore_ascii_case("yes") => self.cast_map_vote(id, true),
+                (Some(choice), None) if choice.eq_ignore_ascii_case("no") => self.cast_map_vote(id, false),
+                _ => Some("Usage: /vote yes or /vote no"),
+            }
+        };
+        Some(reply)
+    }
+
+    fn start_map_vote(&mut self, id: u64) -> Option<&'static str> {
+        if self.map_vote.is_some() {
+            return Some("A map vote is already open. Use /vote yes or /vote no.");
+        }
+        let eligible: HashSet<_> = self.players.values().filter(|p| Self::arena_voter(p)).map(|p| p.id).collect();
+        if eligible.len() == 1 {
+            self.change_map();
+            return None;
+        }
+        let required = required_map_votes(eligible.len());
+        let name = &self.players[&id].name;
+        self.world_chat(false, format!("\u{a7}eMap vote started by {name}. Yes: 1/{required} required."));
+        self.world_chat(false, "Vote with /vote yes or /vote no within 30 seconds.".into());
+        self.map_vote = Some(MapVote {
+            eligible,
+            ballots: HashMap::from([(id, true)]),
+            deadline: Instant::now() + Duration::from_secs(30),
+        });
+        None
+    }
+
+    fn cast_map_vote(&mut self, id: u64, yes: bool) -> Option<&'static str> {
+        let Some(vote) = &mut self.map_vote else { return Some("There is no active map vote."); };
+        if vote.ballots.contains_key(&id) { return Some("You already voted."); }
+        vote.ballots.insert(id, yes);
+        let count = vote.ballots.values().filter(|&&yes| yes).count();
+        let required = required_map_votes(vote.eligible.len());
+        let remaining = vote.eligible.len() - vote.ballots.len();
+        if count + remaining < required {
+            self.map_vote = None;
+            self.world_chat(false, "Map vote failed. At least 60% of the arena must vote yes.".into());
+            return None;
+        }
+        self.world_chat(false, format!("\u{a7}eMap vote: {count}/{required} yes required."));
+        if count >= required { self.change_map(); }
+        None
     }
 
     pub fn update(&mut self) {
         if std::time::Instant::now() >= self.next_rotation {
             self.change_map();
         }
+        self.check_map_vote();
         self.time += 1;
         let ids: Vec<u64> = self.players.keys().copied().collect();
         for id in ids {
@@ -586,28 +702,15 @@ impl Game {
                 }
                 return;
             }
-            let mut n = {
+            {
                 let p = self.players.get_mut(&id).unwrap();
                 p.prev = p.pos;
                 p.prev_yaw = p.yaw;
                 p.prev_pitch = p.pitch;
-                if p.queue.len() > 4 { 2 } else { 1 }
-            };
-            let mut stepped = false;
-            while n > 0 {
-                n -= 1;
-                let rec = {
-                    let p = self.players.get_mut(&id).unwrap();
-                    if !p.alive {
-                        break;
-                    }
-                    p.queue.pop_front()
-                };
-                let rec = match rec {
-                    Some(r) => r,
-                    None => break,
-                };
-                stepped = true;
+            }
+            let rec = self.players.get_mut(&id).unwrap().queue.pop_front();
+            let stepped = rec.is_some();
+            if let Some(rec) = rec {
                 self.apply_input(id, rec);
                 self.actions(id);
                 self.mv(id);
@@ -828,6 +931,12 @@ impl Game {
                         self.players.get_mut(&id).unwrap().use_delay = 4;
                         self.throw_pearl(id);
                     }
+                    "feather" if use_pending => {
+                        let p = self.players.get_mut(&id).unwrap();
+                        if p.effect("speed").is_none() {
+                            p.effects.push(("speed".into(), 15 * 20, 1));
+                        }
+                    }
                     "plate" => {
                         self.players.get_mut(&id).unwrap().use_delay = 4;
                         self.place_plate(id);
@@ -901,6 +1010,12 @@ impl Game {
         } else {
             1.0
         };
+        let speed = p.effect("speed");
+        let feather_equipped = !p.parkour && p.hotbar[p.slot.min(8)] == "feather";
+        let equipped_multiplier: f64 = if feather_equipped { 1.4 } else { 1.0 };
+        let effect_multiplier = speed.map_or(1.0, |a| 1.0 + 0.2 * (a + 1) as f64);
+        let speed_multiplier = equipped_multiplier.max(effect_multiplier)
+            * if feather_equipped && speed.is_some() { 1.15 } else { 1.0 };
         let jump_boost = p.effect("jump_boost").map(|a| 0.1 * (a + 1) as f64).unwrap_or(0.0);
         if inp.jump {
             if in_water || in_lava {
@@ -908,6 +1023,14 @@ impl Game {
             } else if p.on_ground && p.jump_ticks == 0 {
                 p.vel.y = JUMP_VY + jump_boost;
                 self.events.push(GameEvent::footstep("jump", id, &self.world, p.pos));
+                if !p.parkour && !p.sneaking && speed_multiplier > 1.0 {
+                    let momentum = p.vel.x.hypot(p.vel.z);
+                    if momentum > 0.0 {
+                        let launch = 1.0 + (speed_multiplier - 1.0).min(0.10 / momentum);
+                        p.vel.x *= launch;
+                        p.vel.z *= launch;
+                    }
+                }
                 if p.sprinting {
                     p.vel.x -= p.yaw.sin() * 0.2;
                     p.vel.z += p.yaw.cos() * 0.2;
@@ -930,9 +1053,7 @@ impl Game {
         }
         let f4 = if p.on_ground { slip * 0.91 } else { 0.91 };
         let mut base = 0.1 * if p.sprinting { 1.3 } else { 1.0 };
-        if let Some(a) = p.effect("speed") {
-            base *= 1.0 + 0.2 * (a + 1) as f64;
-        }
+        base *= speed_multiplier;
         if let Some(a) = p.effect("slowness") {
             base *= (1.0 - 0.15 * (a + 1) as f64).max(0.0);
         }
@@ -1081,7 +1202,7 @@ impl Game {
 
     fn in_spawn_combat_zone(&self, pos: &Vec3) -> bool {
         let s = &self.spawn;
-        // Both arena maps share this island footprint at the spawn level.
+        // Keep the immediate spawn area protected on every arena.
         // Include players whose hitbox still overlaps the edge of the platform.
         let x = ((pos.x - s.x).abs() + 0.2).floor();
         let z = ((pos.z - s.z).abs() + 0.2).floor();
@@ -1500,7 +1621,7 @@ impl Game {
 
     fn kill(&mut self, id: u64) {
         let (last_attacker, last_attack_time) = {
-            let p = self.players.get(&id).unwrap();
+            let Some(p) = self.players.get(&id).filter(|p| p.alive) else { return; };
             (p.last_attacker, p.last_attack_time)
         };
         let mut killer = None;
@@ -1510,10 +1631,14 @@ impl Game {
             }
         }
         if let Some(k) = killer {
+            let guest_victim = self.players[&id].guest_stats_key.is_some();
             let kp = self.players.get_mut(&k).unwrap();
-            kp.kills += 1;
-            kp.kill_streak += 1;
-            kp.death_streak = 0;
+            if !guest_victim || kp.account_uid.is_none() {
+                kp.kills += 1;
+                kp.stats.coins += 1;
+                kp.kill_streak += 1;
+                kp.death_streak = 0;
+            }
             kp.pearls += PEARL_PER_KILL;
         }
         let p = self.players.get_mut(&id).unwrap();
@@ -1564,15 +1689,11 @@ impl Game {
             return;
         }
         if !msg.starts_with('/') {
-            let name = self.players.get(&id).map(|p| p.name.clone()).unwrap_or_else(|| "Player".to_string());
+            let name = self.players.get(&id).map(Player::display_name).unwrap_or_else(|| "Player".to_string());
             self.chat_event(format!("<{}> {}", name, msg));
             return;
         }
         let cmd = msg.split_whitespace().next().unwrap_or("").to_lowercase();
-        if cmd == "/changemap" {
-            self.change_map();
-            return;
-        }
         if cmd == "/parkour" || cmd == "/hub" || cmd == "/lobby" || cmd == "/kbffa" {
             let to_parkour = cmd == "/parkour";
             if self.players.get(&id).map(|p| p.parkour) == Some(to_parkour) {
@@ -1620,13 +1741,9 @@ impl Game {
     }
 }
 
-pub const DEFAULT_HOTBAR: [&str; 9] = ["stick", "bow", "block", "pearl", "plate", "", "", "", ""];
+pub const DEFAULT_HOTBAR: [&str; 9] = ["stick", "bow", "block", "pearl", "plate", "feather", "", "", ""];
 
-const BLOCK_CHOICES: &[&str] = &[
-    "stone", "cobblestone", "dirt", "oak_planks", "spruce_planks", "birch_planks", "sandstone", "red_sandstone", "bricks",
-    "stone_bricks", "white_wool", "red_wool", "blue_wool", "netherrack", "obsidian", "coal_block", "iron_block", "gold_block",
-    "diamond_block", "emerald_block", "lapis_block", "clay", "terracotta", "glowstone", "bookshelf", "oak_log", "end_stone",
-];
+pub const BLOCK_PRICE: i64 = 100;
 
 pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
     let mut out = [""; 9];
@@ -1641,6 +1758,7 @@ pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
             "block" => "block",
             "pearl" => "pearl",
             "plate" => "plate",
+            "feather" => "feather",
             "" => "",
             _ => return None,
         };
@@ -1654,12 +1772,139 @@ pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
 }
 
 pub fn choose_block(name: &str) -> Option<u8> {
-    if BLOCK_CHOICES.contains(&name) { Some(id_of(name)) } else { None }
+    let id = id_of(name);
+    (id != 0 && !matches!(name, "bedrock" | "spawn")).then_some(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_input_cannot_add_simulation_steps() {
+        let mut game = Game::new();
+        let id = game.add_player("InputTester".into());
+        let p = game.players.get_mut(&id).unwrap();
+        for seq in 1..=10 {
+            p.queue.push_back(InputRec { seq, ..Default::default() });
+        }
+        game.tick_player(id);
+        assert_eq!(game.players[&id].input_ack, 1);
+        assert_eq!(game.players[&id].queue.len(), 9);
+    }
+
+    #[test]
+    fn map_vote_requires_sixty_percent_and_counts_each_player_once() {
+        let mut game = Game::new();
+        let parkour = game.add_player("Parkour".into());
+        game.players.get_mut(&parkour).unwrap().parkour = true;
+        let players: Vec<_> = (0..10).map(|i| game.add_player(format!("Voter{i}"))).collect();
+        assert_eq!(game.map_vote_command(players[0], "/changemap"), Some(None));
+        assert!(matches!(game.map_vote_command(players[1], "/changemap"), Some(Some(_))));
+        assert!(matches!(game.map_vote_command(parkour, "/vote yes"), Some(Some(_))));
+        assert_eq!(game.map_vote_command(players[9], "/vote no"), Some(None));
+        for &id in &players[1..5] {
+            assert_eq!(game.map_vote_command(id, "/vote yes"), Some(None));
+        }
+        assert!(matches!(game.map_vote_command(players[1], "/vote yes"), Some(Some(_))));
+        assert_eq!(game.map_revision, 0);
+        assert!(matches!(game.map_vote_command(players[9], "/vote yes"), Some(Some(_))));
+        assert_eq!(game.map_vote_command(players[5], "/vote yes"), Some(None));
+        assert_eq!(game.map_revision, 1);
+        assert!(game.map_vote.is_none());
+    }
+
+    #[test]
+    fn two_player_vote_can_fail_and_solo_can_switch_immediately() {
+        let mut game = Game::new();
+        let first = game.add_player("First".into());
+        let second = game.add_player("Second".into());
+        game.map_vote_command(first, "/changemap");
+        game.map_vote_command(second, "/vote no");
+        assert!(game.map_vote.is_none());
+        assert_eq!(game.map_revision, 0);
+        game.map_vote_command(first, "/changemap");
+        game.map_vote_command(second, "/vote yes");
+        assert_eq!(game.map_revision, 1);
+        game.map_vote_command(first, "/changemap");
+        game.remove_player(second);
+        game.check_map_vote();
+        assert!(game.map_vote.is_none());
+        assert_eq!(game.map_revision, 1);
+        game.map_vote_command(first, "/changemap");
+        assert_eq!(game.map_revision, 2);
+    }
+
+    #[test]
+    fn speed_boost_carries_horizontal_momentum_into_a_jump() {
+        let mut game = Game::new();
+        let regular = game.add_player("RegularJump".into());
+        let boosted = game.add_player("BoostedJump".into());
+        for id in [regular, boosted] {
+            let p = game.players.get_mut(&id).unwrap();
+            p.pos = Vec3 { x: 0.5, y: 101.0, z: 0.5 };
+            p.vel.z = 0.25;
+            p.on_ground = true;
+            p.input.jump = true;
+        }
+        game.players.get_mut(&boosted).unwrap().effects.push(("speed".into(), 300, 1));
+        game.mv(regular);
+        game.mv(boosted);
+        assert!(game.players[&boosted].pos.z > game.players[&regular].pos.z + 0.09);
+        assert_eq!(game.players[&boosted].pos.y, game.players[&regular].pos.y);
+    }
+
+    #[test]
+    fn feather_click_starts_a_fifteen_second_boost() {
+        let mut game = Game::new();
+        let id = game.add_player("FeatherTester".into());
+        let p = game.players.get_mut(&id).unwrap();
+        p.slot = DEFAULT_HOTBAR.iter().position(|item| *item == "feather").unwrap();
+        p.act.use_held = true;
+        game.actions(id);
+        assert!(game.players[&id].effect("speed").is_none());
+        game.players.get_mut(&id).unwrap().act.use_pending = true;
+        game.actions(id);
+        assert_eq!(game.players[&id].effects, vec![("speed".into(), 300, 1)]);
+    }
+
+    #[test]
+    fn guest_victims_do_not_increase_signed_in_kills_or_coins() {
+        let mut game = Game::new();
+        let attacker = game.add_player("AccountPlayer".into());
+        let victim = game.add_player("GuestPlayer".into());
+        game.players.get_mut(&attacker).unwrap().account_uid = Some("account".into());
+        let p = game.players.get_mut(&victim).unwrap();
+        p.guest_stats_key = Some("guest".into());
+        p.last_attacker = Some(attacker);
+        p.last_attack_time = game.time;
+        game.kill(victim);
+        assert_eq!(game.players[&attacker].kills, 0);
+        assert_eq!(game.players[&attacker].stats.coins, 0);
+        assert_eq!(game.players[&victim].deaths, 1);
+    }
+
+    #[test]
+    fn kills_earn_coins_and_unlocking_a_block_charges_only_once() {
+        let mut game = Game::new();
+        let attacker = game.add_player("CoinTester".into());
+        let victim = game.add_player("Victim".into());
+        let p = game.players.get_mut(&victim).unwrap();
+        p.last_attacker = Some(attacker);
+        p.last_attack_time = game.time;
+        game.kill(victim);
+        game.kill(victim);
+        let p = game.players.get_mut(&attacker).unwrap();
+        assert_eq!(p.stats.coins, 1);
+        let block = choose_block("white_concrete").unwrap();
+        assert!(!p.buy_block(block));
+        p.stats.coins = BLOCK_PRICE;
+        assert!(p.buy_block(block));
+        assert_eq!(p.stats.coins, 0);
+        assert_eq!(p.stats.unlocked_blocks, vec![block]);
+        assert!(p.buy_block(block));
+        assert_eq!(p.stats.coins, 0);
+    }
 
     #[test]
     fn combat_is_blocked_at_the_spawn_island_edges() {
@@ -1934,7 +2179,7 @@ mod tests {
             assert!(game.world.is_solid(0, player.pos.y.floor() as i32 - 1, 0));
             assert!(!game.world.is_solid(0, player.pos.y.floor() as i32, 0));
         }
-        game.command(first, "/changemap");
+        game.change_map();
         assert_eq!(game.map_revision, 2);
     }
 }

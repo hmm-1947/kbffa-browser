@@ -10,7 +10,12 @@ const validHotbar = (h) => {
     if (!HOTBAR_ITEMS.includes(t) || seen.has(t)) return [...HOTBAR_DEFAULT]
     seen.add(t)
   }
-  return HOTBAR_ITEMS.every((t) => seen.has(t)) ? [...h] : [...HOTBAR_DEFAULT]
+  const layout = [...h]
+  if (!seen.has('feather') && layout.includes('') && HOTBAR_ITEMS.every(t => t === 'feather' || seen.has(t))) {
+    layout[layout.indexOf('')] = 'feather'
+    return layout
+  }
+  return HOTBAR_ITEMS.every(t => seen.has(t)) ? layout : [...HOTBAR_DEFAULT]
 }
 
 export const DEFAULT_KEYBINDS = {
@@ -68,6 +73,7 @@ export const CHAT_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-r
 const DEFAULTS = {
   fov: 70,
   guiScale: 0,
+  showFps: false,
   mouseSens: 100,
   sensVersion: 2,
   toggleSprint: false,
@@ -89,6 +95,7 @@ function load() {
     return {
       fov: typeof parsed.fov === 'number' ? parsed.fov : DEFAULTS.fov,
       guiScale: Number.isInteger(parsed.guiScale) && parsed.guiScale >= 0 && parsed.guiScale <= 6 ? parsed.guiScale : DEFAULTS.guiScale,
+      showFps: parsed.showFps === true,
       mouseSens: parsed.sensVersion === 2 && typeof parsed.mouseSens === 'number' ? Math.max(0, Math.min(200, parsed.mouseSens)) : DEFAULTS.mouseSens,
       sensVersion: 2,
       toggleSprint: !!parsed.toggleSprint,

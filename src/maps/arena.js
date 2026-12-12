@@ -1,10 +1,11 @@
-export async function loadTerracottaIsles() {
-  const response = await fetch('/maps/terracotta-isles.bin')
-  if (!response.ok) throw new Error('Could not load Terracotta Isles')
+// Arena runs contain a little-endian length and a block ID.
+export async function loadArena(slug, name, spawnY = 101) {
+  const response = await fetch(`/maps/${slug}.bin`, { cache: 'no-store' })
+  if (!response.ok) throw new Error(`Could not load ${name}`)
   const runs = new DataView(await response.arrayBuffer())
   return {
-    name: 'Terracotta Isles',
-    spawn: { x: 0.5, y: 101, z: 0.5 },
+    name,
+    spawn: { x: 0.5, y: spawnY, z: 0.5 },
     build(world) {
       let offset = 0
       for (let i = 0; i < runs.byteLength; i += 5) {

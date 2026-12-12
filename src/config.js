@@ -1,3 +1,5 @@
+import { BLOCK_DEFS } from './blocks.js'
+
 export const CONFIG = {
   TPS: 20,
   WORLD: { sx: 192, sy: 160, sz: 192, ox: 96, oz: 96 },
@@ -36,7 +38,8 @@ export const CONFIG = {
     { type: 'bow', item: 'bow_standby' },
     { type: 'block', block: 'sandstone' },
     { type: 'pearl', item: 'ender_pearl' },
-    { type: 'plate', item: 'gold_pressure_plate' }
+    { type: 'plate', item: 'gold_pressure_plate' },
+    { type: 'feather', item: 'feather' }
   ]
 }
 
@@ -45,10 +48,7 @@ export const inAdZone = (x, y, z) => {
   return Math.abs(x + 0.5 - a.x) <= a.w / 2 + 1 + a.zone && Math.abs(y + 0.5 - a.y) <= a.h / 2 + 4 + a.zone && Math.abs(z + 0.5 - a.z) <= a.zone + 1
 }
 
-export const HOTBAR_ITEMS = ['stick', 'bow', 'block', 'pearl', 'plate']
-export const HOTBAR_DEFAULT = ['stick', 'bow', 'block', 'pearl', 'plate', '', '', '', '']
-export const BLOCK_CHOICES = [
-  'stone', 'cobblestone', 'dirt', 'oak_planks', 'spruce_planks', 'birch_planks', 'sandstone', 'red_sandstone', 'bricks',
-  'stone_bricks', 'white_wool', 'red_wool', 'blue_wool', 'netherrack', 'obsidian', 'coal_block', 'iron_block', 'gold_block',
-  'diamond_block', 'emerald_block', 'lapis_block', 'clay', 'terracotta', 'glowstone', 'bookshelf', 'oak_log', 'end_stone'
-]
+export const HOTBAR_ITEMS = ['stick', 'bow', 'block', 'pearl', 'plate', 'feather']
+export const HOTBAR_DEFAULT = ['stick', 'bow', 'block', 'pearl', 'plate', 'feather', '', '', '']
+export const BLOCK_PRICE = 100
+export const BLOCK_CHOICES = BLOCK_DEFS.filter(block => block && !['bedrock', 'spawn'].includes(block.name)).map(block => block.name)

@@ -1,20 +1,18 @@
 import * as THREE from 'three'
-import { CONFIG as C, BLOCK_CHOICES, HOTBAR_DEFAULT } from './config.js'
+import { CONFIG as C, BLOCK_CHOICES, BLOCK_PRICE, HOTBAR_DEFAULT } from './config.js'
 import { BLOCK_DEFS, ID } from './blocks.js'
 import { loadTextures, loadBlockTextures, buildAtlas, img, makeTexture } from './textures.js'
 import { loadParkour } from './maps/parkour.js'
 import { ParkourClient } from './parkour-client.js'
 import { Game } from './game.js'
-import { loadRedDesert } from './maps/red-desert.js'
-import { loadTurtleIsles } from './maps/turtle-isles.js'
-import { loadTerracottaIsles } from './maps/terracotta-isles.js'
+import { loadArena } from './maps/arena.js'
 import nik from './maps/nik.js'
 import { buildChunk, mergeChunks, outlineBoxes, blockCubeGeometry } from './mesher.js'
 import { extrudeSprite, buildPlayerModel, buildFirstPersonArm, vertexMaterial } from './models.js'
 import { Hud, maxGuiScale, blockIcon, itemIcon } from './hud.js'
 import { applyLoadout, commitLoadout, onLoadout, defFor } from './loadout.js'
-import { SkyLight } from './light.js'
 import { createBillboard } from './billboard.js'
+import { SkyLight } from './light.js'
 import { mountMenuAds } from './menuads.js'
 import { createSkinPreview, readSkin, savedSkin, savedSkinName, saveSkin, skinTexture } from './skins.js'
 import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
@@ -23,7 +21,9 @@ import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS,
 import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth, makeGlyphCanvas } from './bitmapfont.js'
 import { playSound, playWaterSplash } from './sounds.js'
 import { setupAccount } from './account.js'
-import { TabList } from './tablist.js'
+import { TabList, coffeeLink } from './tablist.js'
+import { chatCompletion } from './chat-completion.js'
+import { mountTouchControls } from './touch.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
 const lerpAngle = (a, b, t) => {
@@ -34,7 +34,17 @@ const lerpAngle = (a, b, t) => {
 }
 
 async function main() {
-  const [redDesert, turtleIsles, terracottaIsles] = await Promise.all([loadRedDesert(), loadTurtleIsles(), loadTerracottaIsles(), loadTextures()])
+  const loadArenas = async () => [nik, ...await Promise.all([
+    loadArena('red-desert', 'Red Desert'),
+    loadArena('kb-space', 'KB Space'),
+    loadArena('kb-mushroom', 'KB Mushroom'),
+    loadArena('ocean-works', 'Ocean Works', 126),
+    loadArena('speedway', 'Speedway'),
+    loadArena('halloween', 'Halloween', 138),
+    loadArena('turtle-isles', 'Turtle Isles', 138),
+    loadArena('terracotta-isles', 'Terracotta Isles')
+  ])]
+  let [arenas] = await Promise.all([loadArenas(), loadTextures()])
   applyLoadout()
   let atlas = buildAtlas()
   const game = new Game(nik)
@@ -44,11 +54,13 @@ async function main() {
   new SkyLight(world)
 
   const canvas = document.getElementById('c')
+  const touchDevice = matchMedia('(pointer: coarse)').matches
+  document.documentElement.classList.toggle('touch-device', touchDevice)
   document.addEventListener('click', (e) => {
     if (e.target.closest('button')) playSound('ui_click', { volume: 0.35 })
   })
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+  renderer.setPixelRatio(Math.min(devicePixelRatio, touchDevice ? 1.5 : 2))
   // Mip levels remove distant pixel shimmer; anisotropy keeps those mips
   // stable across ground surfaces viewed at a shallow angle.
   atlas.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
@@ -68,7 +80,10 @@ async function main() {
   resize()
 
   const hud = new Hud(document.getElementById('hud'))
+  const fpsCounter = document.getElementById('fpsCounter')
+  const btnShowFps = document.getElementById('btnShowFps')
   const tabList = new TabList(document.getElementById('hud'))
+  document.getElementById('pauseCoffee').appendChild(coffeeLink())
   hud.setHotbarSwapHandler((a, b) => {
     const h = [...settings.hotbar]
     ;[h[a], h[b]] = [h[b], h[a]]
@@ -242,11 +257,17 @@ async function main() {
 
   const skin = makeTexture('entity', 'steve')
   let customSkin = savedSkin()
-  let localSkinTexture = skinTexture(customSkin)
+  let localSkinTexture = skinTexture(customSkin, skin.image)
   if (!localSkinTexture) customSkin = null
   const models = new Map()
+  let perspective = 0
+  const localModel = buildPlayerModel(localSkinTexture || skin)
+  localModel.group.visible = false
+  scene.add(localModel.group)
+
   const makeNameSprite = (name) => {
-    const cvs = makeBitmapTextCanvas(name, 2, '#ffffff')
+    const styled = name.includes('\u00a7')
+    const cvs = styled ? makeGlyphCanvas(parseStyled(name)) : makeBitmapTextCanvas(name, 2, '#ffffff')
     const tex = new THREE.CanvasTexture(cvs)
     tex.magFilter = THREE.NearestFilter
     tex.minFilter = THREE.NearestFilter
@@ -255,16 +276,17 @@ async function main() {
     tex.needsUpdate = true
     const mat = new THREE.SpriteMaterial({ map: tex, depthTest: true, depthWrite: false, sizeAttenuation: true })
     const sprite = new THREE.Sprite(mat)
-    const scale = 0.025
+    const scale = styled ? 0.026 : 0.013
     sprite.scale.set(cvs.width * scale, cvs.height * scale, 1)
     sprite.renderOrder = 999
     return sprite
   }
-  const syncPlayers = (alpha, dt) => {
+  const syncPlayers = (alpha, dt, localAlpha) => {
     for (const [id, m] of models) {
       if (!game.players.has(id)) {
         scene.remove(m.group)
         if (m.mat.map !== skin) m.mat.map.dispose()
+        if (m.heldMesh) m.armR.remove(m.heldMesh)
         m.group.traverse(child => { if (child.isMesh) child.geometry.dispose() })
         m.mat.dispose()
         m.overlay.dispose()
@@ -274,40 +296,44 @@ async function main() {
       }
     }
     for (const p of game.players.values()) {
-      if (p === local) continue
-      let m = models.get(p.id)
+      const self = p === local
+      const blend = self ? localAlpha : alpha
+      if (self && perspective === 0) continue
+      let m = self ? localModel : models.get(p.id)
       if (!m) {
         m = buildPlayerModel(skin)
         scene.add(m.group)
         models.set(p.id, m)
         m.lx = p.pos.x
         m.lz = p.pos.z
-        m.nameTag = makeNameSprite(p.name)
-        m.nameTagText = p.name
-        m.nameTag.position.y = 2.35
+        m.nameTagText = p.displayName || p.name
+        m.nameTag = makeNameSprite(m.nameTagText)
+        m.nameTag.position.y = 2.02
         m.group.add(m.nameTag)
       }
-      if (m.nameTagText !== p.name) {
+      if (!self && m.nameTagText !== (p.displayName || p.name)) {
         m.group.remove(m.nameTag)
-        m.nameTag = makeNameSprite(p.name)
-        m.nameTagText = p.name
-        m.nameTag.position.y = 2.35
+        m.nameTag.material.map.dispose()
+        m.nameTag.material.dispose()
+        m.nameTagText = p.displayName || p.name
+        m.nameTag = makeNameSprite(m.nameTagText)
+        m.nameTag.position.y = 2.02
         m.group.add(m.nameTag)
       }
       m.group.visible = p.alive
-      if (p.skinRevision && m.skinRevision !== p.skinRevision &&
+      if (!self && p.skinRevision && m.skinRevision !== p.skinRevision &&
           (m.skinRequested !== p.skinRevision || performance.now() - m.skinRequestedAt > 3000) &&
           socket?.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'get_skin', playerId: p.id }))
         m.skinRequested = p.skinRevision
         m.skinRequestedAt = performance.now()
       }
-      const x = lerp(p.prev.x, p.pos.x, alpha)
-      const y = lerp(p.prev.y, p.pos.y, alpha)
-      const z = lerp(p.prev.z, p.pos.z, alpha)
+      const x = lerp(p.prev.x, p.pos.x, blend)
+      const y = lerp(p.prev.y, p.pos.y, blend)
+      const z = lerp(p.prev.z, p.pos.z, blend)
       m.group.position.set(x, y, z)
-      m.group.rotation.y = -lerpAngle(p.prevYaw, p.yaw, alpha)
-      m.head.rotation.x = lerp(p.prevPitch, p.pitch, alpha)
+      m.group.rotation.y = -lerpAngle(p.prevYaw, p.yaw, blend)
+      m.head.rotation.x = lerp(p.prevPitch, p.pitch, blend)
       const speed = Math.min(Math.hypot(x - m.lx, z - m.lz) / Math.max(dt, 0.001), 40)
       m.lx = x
       m.lz = z
@@ -334,6 +360,11 @@ async function main() {
       m.legL.rotation.x = -sw * 1.4
       m.armR.rotation.x = m.heldMesh ? -sw * 0.5 - Math.PI / 10 : -sw
       m.armL.rotation.x = sw
+      if (p.bowTicks >= 0 && m.heldKey.startsWith('bow')) {
+        m.armR.rotation.x = m.armL.rotation.x = -Math.PI / 2 + m.head.rotation.x
+        m.armR.rotation.y = -0.12
+        m.armL.rotation.y = -0.55
+      }
       if (p.sneaking) {
         m.body.rotation.x = 0.5
         m.armR.rotation.x += 0.4
@@ -378,10 +409,10 @@ async function main() {
   const chain = (...ms) => ms.reduce((a, b) => a.multiply(b), new M4())
   const display = (t, r, s) => chain(mt(t[0] / 16, t[1] / 16, t[2] / 16), mrx(r[0]), mry(r[1]), mrz(r[2]), msc(s, s, s))
 
-  const hand = new THREE.Group()
-  hand.matrixAutoUpdate = false
   const handScene = new THREE.Scene()
   const handCamera = new THREE.PerspectiveCamera()
+  const hand = new THREE.Group()
+  hand.matrixAutoUpdate = false
   handScene.add(hand)
   const arm = buildFirstPersonArm(localSkinTexture || skin)
   arm.matrixAutoUpdate = false
@@ -404,9 +435,37 @@ async function main() {
   const blockDisplay = display([0, 0, 0], [0, 45, 0], 0.4)
   const thinBlockDisplay = display([0, 4.2, 0], [0, 45, 0], 0.4)
   addHeld('stick', tool('stick'), spriteDisplay)
+  const thirdPersonStick = held.stick.children[0].geometry.clone().applyMatrix4(new THREE.Matrix4().set(
+    1.15, -0.15, 0, 0,
+    -0.15, 1.15, 0, 0,
+    0, 0, 1.25, 0,
+    0, 0, 0, 1
+  ))
   addHeld('bow-1', tool('bow_standby'), spriteDisplay)
   for (let i = 0; i < 3; i++) addHeld(`bow${i}`, tool(`bow_pulling_${i}`), spriteDisplay)
   addHeld('pearl', tool('ender_pearl'), spriteDisplay)
+  const glintTime = { value: 0 }
+  const withItemGlint = (material) => {
+    material.onBeforeCompile = shader => {
+      shader.uniforms.itemGlintTime = glintTime
+      shader.vertexShader = 'varying vec3 itemGlintPosition;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nitemGlintPosition = position;'
+      )
+      shader.fragmentShader = `uniform float itemGlintTime;
+        varying vec3 itemGlintPosition;
+        ${shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+          vec3 p = itemGlintPosition;
+          float band = fract(dot(p, vec3(1.35, 0.78, 1.06)) + itemGlintTime);
+          float glint = smoothstep(0.28, 0.55, band) * (1.0 - smoothstep(0.55, 0.68, band));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.58, 0.26, 0.94), glint * 0.24);
+        `)}`
+    }
+    return material
+  }
+  const feather = tool('feather')
+  feather.material = withItemGlint(spriteMat.clone())
+  addHeld('feather', feather, spriteDisplay)
   const heldPlateGeo = new THREE.BoxGeometry(14 / 16, 1 / 16, 14 / 16)
   {
     const side = [1, 15, 15, 16]
@@ -429,7 +488,7 @@ async function main() {
     heldPlateGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
     heldPlateGeo.translate(0, 0.5 / 16 - 0.5, 0)
   }
-  const heldPlateMat = new THREE.MeshBasicMaterial({ map: makeTexture('blocks', 'gold_block'), vertexColors: true })
+  const heldPlateMat = withItemGlint(new THREE.MeshBasicMaterial({ map: makeTexture('blocks', 'gold_block'), vertexColors: true }))
   addHeld('plate', new THREE.Mesh(heldPlateGeo, heldPlateMat), thinBlockDisplay)
   const cube = new THREE.Mesh(blockCubeGeometry(atlas, ID[C.PLACE_BLOCK]), chunkMat)
   addHeld('block', cube, blockDisplay)
@@ -458,8 +517,9 @@ async function main() {
   }
   const remoteBlockGeometry = new Map()
   const syncHeldItem = (model, player) => {
-    const type = online ? player.heldItem : C.HOTBAR[player.slot]?.type
-    const block = online ? player.heldBlock : C.PLACE_BLOCK
+    const replicated = online && player !== local
+    const type = replicated ? player.heldItem : C.HOTBAR[player.slot]?.type
+    const block = replicated ? player.heldBlock : C.PLACE_BLOCK
     let key = type || 'empty'
     if (game.map?.parkour || (type === 'pearl' && player.pearls <= 0)) key = 'empty'
     else if (type === 'block') key = 'block:' + block
@@ -482,13 +542,35 @@ async function main() {
     } else {
       const source = held[key]?.children[0]
       if (!source) return
-      mesh = new THREE.Mesh(source.geometry, source.material)
+      mesh = new THREE.Mesh(type === 'stick' ? thirdPersonStick : source.geometry, source.material)
     }
-    const flat = type === 'block' || type === 'plate'
-    mesh.scale.setScalar(flat ? 0.34 : 0.58)
-    mesh.position.set(-model.scale, -8.5 * model.scale, flat ? 0.15 : 0.12)
-    if (type === 'plate') mesh.position.y += 0.15
-    mesh.rotation.y = flat ? Math.PI / 4 : -Math.PI / 2
+    mesh.position.set(-model.scale, -9 * model.scale, 2.4 * model.scale)
+    mesh.scale.setScalar(0.48)
+    if (type === 'block') {
+      mesh.scale.setScalar(0.36)
+      mesh.position.z += 0.13
+      mesh.rotation.y = Math.PI / 8
+    } else if (type === 'plate') {
+      mesh.position.y += 0.18
+      mesh.position.z += 0.11
+    } else if (type === 'pearl') {
+      mesh.scale.setScalar(0.37)
+      mesh.rotation.x = -Math.PI / 2
+      mesh.position.z += 0.10
+    } else {
+      mesh.rotation.y = -Math.PI / 2
+      if (type === 'bow') {
+        mesh.rotation.z = Math.PI
+        mesh.scale.setScalar(0.58)
+        // Anchor the middle of the wooden limb to the hand in every bow frame.
+        const grip = new THREE.Vector3(3.5 / 16 - 0.5, 0.5 - 8.5 / 16, 0)
+        mesh.position.sub(grip.multiply(mesh.scale).applyQuaternion(mesh.quaternion))
+      } else if (type === 'stick') {
+        mesh.scale.setScalar(0.42)
+        mesh.rotation.z = -Math.PI / 5
+        mesh.position.z += 0.18
+      }
+    }
     model.armR.add(mesh)
     model.heldMesh = mesh
   }
@@ -642,12 +724,13 @@ async function main() {
   const chatInput = document.getElementById('chatInput')
   const chatBox = document.getElementById('chatBox')
   const chatView = document.getElementById('chatView')
+  const chatSuggestions = document.getElementById('chatSuggestions')
 
   // Render all static menu text with Minecraft's own bitmap font (the same
   // ascii.png glyph atlas the game already uses for the HUD) instead of a
   // browser font, so the menus read like the real game.
   document.querySelectorAll('.mc-title').forEach((el) => setPixelText(el, el.textContent.trim(), 3, '#ffffff'))
-  document.querySelectorAll('.mc-btn').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#e0e0e0'))
+  document.querySelectorAll('.mc-btn:not(.coffee-link)').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#e0e0e0'))
   document.querySelectorAll('.mc-label').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#d8d8d8'))
   document.querySelectorAll('.mc-stats-col-name, .mc-stats-col').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#ffffa0'))
   let locked = false
@@ -685,6 +768,7 @@ async function main() {
   let online = false
   let activeServer = null
   let joinedAccount = null
+  let joinedAdmin = false
   let reconnectTimer
   const connectionStatus = document.getElementById('connectionStatus')
   const sendLoadout = () => {
@@ -714,7 +798,7 @@ async function main() {
   const statsButton = document.getElementById('statsButton')
   const joinErrorEl = document.getElementById('joinError')
   const lobbyStatsEl = document.getElementById('lobbyStats')
-  const formatStats = (st) => st ? `Kills: ${st.kills}\nDeaths: ${st.deaths}\nMax kill streak: ${st.maxKillStreak}\nDeath streak: ${st.deathStreak}\nPearls thrown: ${st.pearlsThrown}\nBlocks placed: ${st.blocksPlaced}` : ''
+  const formatStats = (st) => st ? `Kills: ${st.kills}\nDeaths: ${st.deaths}\nCoins: ${st.coins ?? 0}\nMax kill streak: ${st.maxKillStreak}\nDeath streak: ${st.deathStreak}\nPearls thrown: ${st.pearlsThrown}\nBlocks placed: ${st.blocksPlaced}` : ''
   const mcText = (str, color = '#ffffff') => {
     const c = makeBitmapTextCanvas(str, 1, color, true)
     c.style.width = `calc(${c.width}px * var(--s))`
@@ -730,6 +814,9 @@ async function main() {
       if (v) joinErrorEl.appendChild(mcText(v, '#ff5555'))
     }
   }
+  let moderationNotice = sessionStorage.getItem('kbffaModerationNotice')
+  sessionStorage.removeItem('kbffaModerationNotice')
+  if (moderationNotice) joinError.textContent = moderationNotice
   let lobbyStatsTimer = 0
   const lobbyStats = {
     set textContent(v) {
@@ -776,10 +863,11 @@ async function main() {
     saveSkin(pixels, filename)
     localSkinTexture?.dispose()
     customSkin = pixels
-    localSkinTexture = skinTexture(pixels)
+    localSkinTexture = skinTexture(pixels, skin.image)
     const texture = localSkinTexture || skin
     arm.children[0].material.map = texture
     arm.children[0].children[0].material.map = texture
+    localModel.mat.map = localModel.overlay.map = texture
     skinPreview?.setTexture(texture)
     inventoryPreview?.setTexture(texture)
     currentSkinName = filename
@@ -892,8 +980,10 @@ async function main() {
     signedIn = Boolean(user)
     slProfile.hidden = !user
     if (user) {
-      profilePic.src = user.photoURL || ''
-      profilePic.style.visibility = user.photoURL ? '' : 'hidden'
+      profilePic.hidden = !user.photoURL
+      if (user.photoURL) profilePic.src = user.photoURL
+      else profilePic.removeAttribute('src')
+      if (!profile) mcSet(profileName, user.displayName || 'Signed in with Google', '#ffffff')
       requestProfile()
     } else {
       profile = null
@@ -929,6 +1019,17 @@ async function main() {
     if (e.key === 'Enter') submitRename()
     if (e.key === 'Escape') closeRename()
   })
+  let guestStatsToken
+  const guestToken = () => {
+    if (guestStatsToken) return guestStatsToken
+    try { guestStatsToken = localStorage.getItem('kbffa_guest_stats') } catch {}
+    if (!/^[a-f0-9]{32}$/.test(guestStatsToken ?? '')) {
+      guestStatsToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+      try { localStorage.setItem('kbffa_guest_stats', guestStatsToken) } catch {}
+    }
+    return guestStatsToken
+  }
+  let joinedAlias = ''
   const sendAccountMessage = async (ws, message) => {
     try {
       const { uid, idToken } = await accountToken()
@@ -936,7 +1037,11 @@ async function main() {
         connectionStatus.textContent = 'Your sign-in changed. Return to the server list to join again.'
         return
       }
-      if (ws === socket && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...message, idToken }))
+      if (ws === socket && ws?.readyState === WebSocket.OPEN) {
+        if (message.type === 'join') joinedAlias = message.name
+        const guestStats = !uid && message.type === 'join' ? guestToken() : undefined
+        ws.send(JSON.stringify({ ...message, idToken, guestStats }))
+      }
     } catch (error) {
       joinError.textContent = error.message
     }
@@ -954,7 +1059,9 @@ async function main() {
   }
   const joinSelected = () => {
     if (!selectedServer) return
-    if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦')
+    moderationNotice = null
+    joinError.textContent = ''
+    if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server...')
     sendAccountMessage(socket, { type: 'join', server: selectedServer, name: playerName.value.trim() })
   }
   const drawServers = (servers) => {
@@ -988,8 +1095,8 @@ async function main() {
       ping.className = 'sl-ping'
       ping.style.backgroundImage = 'url(/textures/gui/server_list/ping_5.png)'
       row.append(icon, name, motd1, motd2, status, ping)
-      row.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return
+      row.addEventListener(touchDevice ? 'click' : 'mousedown', (e) => {
+        if (!touchDevice && e.button !== 0) return
         const r = icon.getBoundingClientRect()
         const overJoin = e.clientX >= r.left + r.width / 2 && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
         const now = performance.now()
@@ -1221,7 +1328,7 @@ async function main() {
         parkour.reset()
         parkour.queue.length = 0
       }
-      game.map = wantParkour ? parkourMap : [nik, redDesert, turtleIsles, terracottaIsles][snapshot.mapRevision % 4]
+      game.map = wantParkour ? parkourMap : arenas[snapshot.mapRevision % arenas.length]
       world.onSet = null
       clearChunks()
       world.reset(wantParkour ? parkourMap.dims : C.WORLD)
@@ -1255,6 +1362,7 @@ async function main() {
       }
       seen.add(p.id)
       p.name = state.name
+      p.displayName = state.displayName
       const prior = oldPlayers.get(state.id)
       if (p !== local) {
         Object.assign(p.pos, state.pos)
@@ -1313,20 +1421,38 @@ async function main() {
       game.events.push(ev)
     }
     if (snapshot.stats) local.stats = snapshot.stats
+    if (blockPicker.classList.contains('show')) refreshChestSel()
   }
   const connect = () => {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = new WebSocket(`${protocol}//${location.host}/ws`)
     socket = ws
-    ws.addEventListener('open', () => {
-      if (activeServer && socket === ws) sendAccountMessage(ws, { type: 'join', server: activeServer, name: local.name })
-      else requestProfile()
-
+    ws.addEventListener('open', async () => {
+      if (!activeServer) {
+        requestProfile()
+        return
+      }
+      // Reconnecting after a server restart can change the arena files.
+      try {
+        const freshArenas = await loadArenas()
+        if (socket !== ws || ws.readyState !== WebSocket.OPEN) return
+        arenas = freshArenas
+        sendAccountMessage(ws, { type: 'join', server: activeServer, name: joinedAlias })
+      } catch {
+        if (socket === ws) ws.close()
+      }
     })
     ws.addEventListener('message', ({ data }) => {
       if (socket !== ws) return
       const message = JSON.parse(data)
-      if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'command_result') addChatLine(message.message)
+      if (message.type === 'admin_status') joinedAdmin = message.admin === true
+      if (message.type === 'moderation_removed') {
+        sessionStorage.setItem('kbffaModerationNotice', message.message)
+        location.reload()
+        return
+      }
       if (message.type === 'error') {
         if (renameScreen.classList.contains('show')) showRenameError(message.message)
         else joinError.textContent = message.message
@@ -1338,17 +1464,30 @@ async function main() {
 
       if (message.type === 'joined') {
         joinedAccount = message.accountId ?? null
+        joinedAdmin = message.admin === true
         activeServer = message.server
         lastNetworkSnapshot = performance.now()
         receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
-        sendLoadout()
+        if (touchDevice) billboard.start()
+        if (settings.placeBlock !== 'sandstone' && !local.stats?.unlockedBlocks?.includes(ID[settings.placeBlock])) {
+          commitLoadout(null, 'sandstone')
+        } else sendLoadout()
         sendSkin()
       }
       if (online && message.type === 'snapshot') {
         syncSnapshot(message)
         connectionStatus.hidden = true
+      }
+      if (message.type === 'block_purchase') {
+        if (message.error) blockShopStatus.textContent = message.error
+        else {
+          local.stats = message.stats
+          commitLoadout(null, message.block)
+          refreshChestSel()
+          playSound('ui_click', { volume: 0.35 })
+        }
       }
       if (message.type === 'all_stats') {
         allPlayerStats = message.players || []
@@ -1376,8 +1515,8 @@ async function main() {
     if (activeServer) {
       receivedMapSnapshot = false
       connectionStatus.hidden = false
-      connectionStatus.textContent = 'Reconnecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
-    } else joinError.textContent = 'Connecting to serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
+      connectionStatus.textContent = 'Reconnecting to server...'
+    } else joinError.textContent = 'Connecting to server...'
     clearTimeout(reconnectTimer)
     reconnectTimer = setTimeout(() => {
       lastNetworkSnapshot = performance.now()
@@ -1398,7 +1537,7 @@ async function main() {
   // normal lock where the browser does not support it.
   let lockPending = false
   const lockPointer = async () => {
-    if (lockPending || document.pointerLockElement === canvas) return
+    if (touchDevice || lockPending || document.pointerLockElement === canvas) return
     lockPending = true
     try {
       await canvas.requestPointerLock({ unadjustedMovement: true })
@@ -1411,7 +1550,9 @@ async function main() {
     }
   }
   const setSlot = (n) => {
+    const previous = local.slot
     game.setSlot(local, ((n % 9) + 9) % 9)
+    if (local.slot !== previous) hud.showHotbarLabel(game.map?.parkour ? null : C.HOTBAR[local.slot])
   }
 
   const CHAT_W = 320
@@ -1570,8 +1711,53 @@ async function main() {
   let chatFocusAt = 0
   let chatViewKey = ''
   let chatViewText = null
+  let completion = null
+  let completionKey = ''
+  let completionIndex = 0
+  const renderCompletions = () => {
+    chatSuggestions.replaceChildren()
+    chatSuggestions.hidden = !completion
+    chatInput.removeAttribute('aria-activedescendant')
+    if (!completion) return
+    const first = Math.max(0, completionIndex - 5)
+    for (const [offset, match] of completion.matches.slice(first, first + 6).entries()) {
+      const index = first + offset
+      const row = document.createElement('div')
+      row.id = `chatSuggestion${index}`
+      row.setAttribute('role', 'option')
+      row.setAttribute('aria-selected', String(index === completionIndex))
+      row.setAttribute('aria-label', match)
+      row.appendChild(mcText(match, index === completionIndex ? '#ffff55' : '#ffffff'))
+      row.addEventListener('mousedown', event => event.preventDefault())
+      row.addEventListener('click', () => applyCompletion(match))
+      chatSuggestions.appendChild(row)
+      if (index === completionIndex) chatInput.setAttribute('aria-activedescendant', row.id)
+    }
+  }
+  const updateCompletions = () => {
+    const caret = chatInput.selectionStart
+    const next = chatOpen && caret === chatInput.selectionEnd
+      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin)
+      : null
+    const key = next ? JSON.stringify(next) : ''
+    if (key === completionKey) return
+    completionKey = key
+    completion = next
+    completionIndex = 0
+    renderCompletions()
+  }
+  const applyCompletion = (match) => {
+    const { start, end } = completion
+    const suffix = chatInput.value.slice(end)
+    const replace = match + (suffix.startsWith(' ') ? '' : ' ')
+    chatInput.setRangeText(replace, start, end, 'end')
+    if (suffix.startsWith(' ')) chatInput.setSelectionRange(start + match.length + 1, start + match.length + 1)
+    chatFocusAt = performance.now()
+    renderChatInput()
+  }
   const renderChatInput = () => {
     if (!chatOpen) return
+    updateCompletions()
     const s = guiS()
     const v = chatInput.value
     const ss = chatInput.selectionStart ?? v.length
@@ -1686,8 +1872,10 @@ async function main() {
     chatBox.classList.add('show')
     chatFocusAt = performance.now()
     chatViewKey = ''
-    document.exitPointerLock()
-    requestAnimationFrame(() => { chatInput.focus(); chatInput.setSelectionRange(initial.length, initial.length) })
+    document.exitPointerLock?.()
+    const focusChat = () => { chatInput.focus(); chatInput.setSelectionRange(initial.length, initial.length) }
+    if (touchDevice) focusChat()
+    else requestAnimationFrame(focusChat)
     local.act.breakHeld = false
     local.act.useHeld = false
     updateChat()
@@ -1704,6 +1892,7 @@ async function main() {
       else game.command(msg, local.id)
     }
     chatOpen = false
+    updateCompletions()
     chatScroll = 0
     chatNewSince = false
     chatBox.classList.remove('show')
@@ -1718,14 +1907,46 @@ async function main() {
     invOpen = false
     hud.toggleInventory(false)
     canvas.classList.remove('blurred')
+    canvas.focus({ preventScroll: true })
+    canvas.classList.toggle('resuming', !touchDevice && !locked)
     // Escape releases pointer lock as well.  Keep that browser event from
     // being interpreted as a request to open the pause menu.
     suppressPause = true
+    lastCloseAt = performance.now()
     startRelockPoll()
+  }
+  const toggleInventory = () => {
+    if (invOpen) closeInventory()
+    else if (started && !game.map?.parkour) {
+      invOpen = true
+      local.act.useHeld = false
+      hud.toggleInventory(true)
+      if (!inventoryPreview && !inventoryPreviewUnavailable) {
+        try {
+          inventoryPreview = createSkinPreview(hud.inventoryPreview, localSkinTexture || skin)
+        } catch {
+          inventoryPreviewUnavailable = true
+          hud.inventoryPreview.hidden = true
+        }
+      }
+      canvas.classList.remove('resuming')
+      canvas.classList.add('blurred')
+      document.exitPointerLock?.()
+    }
   }
   chatInput.addEventListener('keydown', (e) => {
     e.stopPropagation()
-    if (e.key === 'Enter') closeChat(true)
+    if (e.isComposing) return
+    updateCompletions()
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      if (completion) applyCompletion(completion.matches[completionIndex])
+    } else if (completion && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault()
+      const count = completion.matches.length
+      completionIndex = (completionIndex + (e.key === 'ArrowUp' ? -1 : 1) + count) % count
+      renderCompletions()
+    } else if (e.key === 'Enter') closeChat(true)
     else if (e.key === 'Escape') { e.preventDefault(); closeChat(false) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveInHistory(-1) }
     else if (e.key === 'ArrowDown') { e.preventDefault(); moveInHistory(1) }
@@ -1738,7 +1959,7 @@ async function main() {
     if (!started || invOpen || chatOpen) return
     paused = true
     showPauseLayer(pause)
-    document.exitPointerLock()
+    document.exitPointerLock?.()
   }
   // Chrome (per the Pointer Lock spec) refuses to re-lock the pointer for
   // ~1s after the user exits it with Escape. Re-requesting during that
@@ -1752,11 +1973,11 @@ async function main() {
     if (relockPoll) { clearInterval(relockPoll); relockPoll = null }
   }
   const tryRelock = () => {
-    if (!started || paused || invOpen || chatOpen || locked) { stopRelockPoll(); return }
+    if (touchDevice || !started || paused || invOpen || chatOpen || locked) { stopRelockPoll(); return }
     lockPointer()
   }
   const startRelockPoll = () => {
-    if (!started || paused || invOpen || chatOpen || locked) return
+    if (touchDevice || !started || paused || invOpen || chatOpen || locked) return
     tryRelock()
     if (!locked && !relockPoll) relockPoll = setInterval(tryRelock, 150)
   }
@@ -1765,53 +1986,74 @@ async function main() {
       if (started && !paused && !invOpen && !chatOpen && !locked && !isPauseLayerOpen()) tryRelock()
     }, { capture: true })
   }
+  const showPlayerList = () => {
+    if (!started || invOpen || chatOpen || isPauseLayerOpen()) return
+    tabList.setVisible(true)
+  }
+  const closePlayerList = () => {
+    tabList.setVisible(false)
+  }
   const closePause = () => {
     paused = false
     hidePauseLayers()
     canvas.focus({ preventScroll: true })
-    canvas.classList.toggle('resuming', !locked)
+    canvas.classList.toggle('resuming', !touchDevice && !locked)
     suppressPause = true
     lastCloseAt = performance.now()
     startRelockPoll()
   }
   btnResume.addEventListener('click', closePause)
   btnBackToServerList.addEventListener('click', () => {
-    document.exitPointerLock()
+    document.exitPointerLock?.()
     try { socket?.close() } catch {}
     location.reload()
   })
 
-  const guiCanvasText = (str, color) => {
-    const c = makeBitmapTextCanvas(str, 1, color)
-    c.style.width = `calc(${c.width}px * var(--s))`
-    c.style.height = `calc(${c.height}px * var(--s))`
-    return c
-  }
   const chestBox = document.getElementById('chestBox')
-  const chestSlots = []
-  {
-    const title = document.createElement('div')
-    title.className = 'chest-title'
-    title.appendChild(guiCanvasText('Choose Block', '#404040'))
-    chestBox.appendChild(title)
-    BLOCK_CHOICES.forEach((name, i) => {
-      const s = document.createElement('div')
-      s.className = 'chest-slot'
-      s.style.left = `calc(${8 + (i % 9) * 18}px * var(--s))`
-      s.style.top = `calc(${18 + Math.floor(i / 9) * 18}px * var(--s))`
-      s.title = name.replace(/_/g, ' ')
-      s.appendChild(blockIcon(ID[name]))
-      s.addEventListener('click', () => {
-        commitLoadout(null, name)
-        refreshChestSel()
-        playSound('ui_click', { volume: 0.35 })
-      })
-      chestBox.appendChild(s)
-      chestSlots.push(s)
+  const blockShopBalance = document.createElement('div')
+  blockShopBalance.className = 'chest-title'
+  const blockShopStatus = document.createElement('div')
+  blockShopStatus.className = 'chest-status'
+  blockShopStatus.setAttribute('role', 'status')
+  const blockGrid = document.createElement('div')
+  blockGrid.className = 'chest-grid'
+  chestBox.append(blockShopBalance, blockGrid, blockShopStatus)
+  const chestSlots = BLOCK_CHOICES.map(name => {
+    const slot = document.createElement('button')
+    slot.type = 'button'
+    slot.className = 'chest-slot'
+    slot.appendChild(blockIcon(ID[name]))
+    slot.addEventListener('click', () => {
+      if (socket?.readyState !== WebSocket.OPEN) {
+        blockShopStatus.textContent = 'Connect to the server to use the block shop.'
+        return
+      }
+      blockShopStatus.textContent = ''
+      socket.send(JSON.stringify({ type: 'buy_block', block: name }))
+    })
+    blockGrid.appendChild(slot)
+    return slot
+  })
+  let lastShopView = ''
+  const refreshChestSel = () => {
+    const coins = local.stats?.coins ?? 0
+    const unlocked = local.stats?.unlockedBlocks ?? []
+    const view = `${coins}:${unlocked.join(',')}:${settings.placeBlock}`
+    if (view === lastShopView) return
+    lastShopView = view
+    setPixelText(blockShopBalance, `Coins: ${coins}    Price: ${BLOCK_PRICE}`, 2, '#404040', false)
+    chestSlots.forEach((slot, i) => {
+      const name = BLOCK_CHOICES[i]
+      const owned = name === 'sandstone' || unlocked.includes(ID[name])
+      const label = `${name.replace(/_/g, ' ')} - ${owned ? 'Owned' : BLOCK_PRICE + ' coins'}`
+      slot.title = label
+      slot.setAttribute('aria-label', label)
+      slot.classList.toggle('locked', !owned)
+      slot.classList.toggle('sel', name === settings.placeBlock)
     })
   }
-  const refreshChestSel = () => chestSlots.forEach((s, i) => s.classList.toggle('sel', BLOCK_CHOICES[i] === settings.placeBlock))
   btnChangeBlocks.addEventListener('click', () => {
+    blockShopStatus.textContent = ''
     refreshChestSel()
     showPauseLayer(blockPicker)
   })
@@ -1969,6 +2211,10 @@ async function main() {
     return f * f * f * 8 * 0.15
   }
   const refreshOptionsUI = () => {
+    const fpsLabel = settings.showFps ? 'Show FPS: On' : 'Show FPS: Off'
+    btnShowFps.setAttribute('aria-label', fpsLabel)
+    btnShowFps.setAttribute('aria-pressed', String(settings.showFps))
+    setPixelText(btnShowFps, fpsLabel, 2, '#e0e0e0')
     setPixelText(btnToggleSprint, 'Sprint: ' + (settings.toggleSprint ? 'Toggle' : 'Hold'), 2, '#e0e0e0')
     setPixelText(btnGuiScale, 'GUI Scale: ' + (settings.guiScale === 0 ? 'Auto' : settings.guiScale), 2, '#e0e0e0')
     sldSens.querySelector('.mc-slider-fill').style.setProperty('--p', settings.mouseSens / 200)
@@ -1985,6 +2231,11 @@ async function main() {
     settings.guiScale = settings.guiScale >= max ? 0 : settings.guiScale + 1
     saveSettings()
     hud.resize()
+    refreshOptionsUI()
+  })
+  btnShowFps.addEventListener('click', () => {
+    settings.showFps = !settings.showFps
+    saveSettings()
     refreshOptionsUI()
   })
   btnToggleSprint.addEventListener('click', () => {
@@ -2176,11 +2427,15 @@ async function main() {
       return
     }
     if (isPauseLayerOpen()) return
+    if (e.code === 'F5' && started && !invOpen) {
+      if (!e.repeat) perspective = (perspective + 1) % 3
+      return
+    }
     if (started && !paused && !invOpen && !chatOpen && !locked) startRelockPoll()
     if (settings.keys.playerList && e.code === settings.keys.playerList) {
-      if (!started || !locked || invOpen) return
+      if (!started || (!locked && !touchDevice) || invOpen) return
       e.preventDefault()
-      tabList.setVisible(true)
+      if (!e.repeat) showPlayerList()
       return
     }
     if (e.key === '/' || e.code === 'Slash' || e.code === settings.keys.command) {
@@ -2195,24 +2450,21 @@ async function main() {
     }
 
     if (e.code === settings.keys.inventory) {
-      if (invOpen) closeInventory()
-      else if (!game.map?.parkour) {
-        invOpen = true
-        hud.toggleInventory(true)
-        if (!inventoryPreview && !inventoryPreviewUnavailable) {
-          try {
-            inventoryPreview = createSkinPreview(hud.inventoryPreview, localSkinTexture || skin)
-          } catch {
-            inventoryPreviewUnavailable = true
-            hud.inventoryPreview.hidden = true
+      if (!e.repeat) toggleInventory()
+      return
+    }
+    if (invOpen) {
+      if (!e.repeat) {
+        for (let n = 1; n <= 9; n++) {
+          if (e.code === settings.keys['hotbar' + n]) {
+            e.preventDefault()
+            hud.swapInventoryItemTo(n - 1)
+            break
           }
         }
-        canvas.classList.add('blurred')
-        document.exitPointerLock()
       }
       return
     }
-    if (invOpen) return
     if (e.repeat) return
     keys[e.code] = true
     if (e.code === settings.keys.forward && !settings.toggleSprint) {
@@ -2245,7 +2497,7 @@ async function main() {
   const onInputUp = (e) => {
     keys[e.code] = false
     if (e.code === settings.keys.use) local.act.useHeld = false
-    if (e.code === settings.keys.playerList) tabList.setVisible(false)
+    if (e.code === settings.keys.playerList) closePlayerList()
     if (e.code === settings.keys.sprint && sprintKeyHeld) {
       sprintKeyHeld = false
       if (!sprintCombo && settings.toggleSprint && document.hasFocus()) {
@@ -2270,6 +2522,7 @@ async function main() {
     if (!locked && !isPauseLayerOpen() && !chatOpen && !invOpen) lockPointer()
   })
   document.addEventListener('pointerlockchange', () => {
+    if (touchDevice) return
     locked = document.pointerLockElement === canvas
     if (locked) {
       stopRelockPoll()
@@ -2281,7 +2534,7 @@ async function main() {
       paused = false
       menu.style.display = 'none'
     } else {
-      tabList.setVisible(false)
+      closePlayerList()
       local.act.breakHeld = false
       local.act.useHeld = false
       menu.style.display = started ? 'none' : 'flex'
@@ -2340,19 +2593,69 @@ async function main() {
     { passive: true }
   )
 
+  let touchJumpQueued = false
+  const touch = mountTouchControls(canvas, {
+    look(dx, dy) {
+      const sensitivity = 0.0045 * settings.mouseSens / 100
+      local.yaw += dx * sensitivity
+      local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + dy * sensitivity))
+    },
+    press(action) {
+      if (action === 'jump') touchJumpQueued = true
+      else if (action === 'attack') {
+        local.act.attack = true
+        local.swingTick = clientAnimationTick
+      } else if (action === 'use') {
+        local.act.useClick = true
+      }
+    },
+    chat: () => openChat(),
+    camera: () => { perspective = (perspective + 1) % 3 },
+    pause: openPause,
+    players: showPlayerList,
+    closePlayers: closePlayerList,
+    inventory: toggleInventory,
+    sendChat: () => closeChat(true),
+    cancelChat: () => closeChat(false)
+  })
+  if (touchDevice && window.visualViewport) {
+    const positionKeyboard = () => {
+      const viewport = window.visualViewport
+      const offset = Math.max(0, innerHeight - viewport.height - viewport.offsetTop)
+      document.documentElement.style.setProperty('--touch-keyboard', offset + 'px')
+    }
+    window.visualViewport.addEventListener('resize', positionKeyboard)
+    window.visualViewport.addEventListener('scroll', positionKeyboard)
+  }
+  if (touchDevice) hud.slots.forEach((slot, index) => {
+    slot.s.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'touch' || !started || tabList.visible || invOpen || chatOpen || isPauseLayerOpen()) return
+      event.preventDefault()
+      setSlot(index)
+    })
+  })
+
   const pollInput = () => {
     const i = local.input
     const k = settings.keys
-    const inputLive = locked && !invOpen && !chatOpen && !isPauseLayerOpen()
-    i.fwd = inputLive ? (keys[k.forward] ? 1 : 0) - (keys[k.back] ? 1 : 0) : 0
-    i.strafe = inputLive ? (keys[k.left] ? 1 : 0) - (keys[k.right] ? 1 : 0) : 0
-    i.jump = inputLive && !!keys[k.jump]
-    i.sneak = inputLive && !!keys[k.sneak]
+    const inputLive = started && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
+    if (touchDevice) {
+      local.act.useHeld = inputLive && touch.held('use')
+      if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
+        local.act.attack = true
+        local.swingTick = clientAnimationTick
+      }
+    }
+    i.fwd = inputLive ? touch.fwd || ((keys[k.forward] ? 1 : 0) - (keys[k.back] ? 1 : 0)) : 0
+    i.strafe = inputLive ? touch.strafe || ((keys[k.left] ? 1 : 0) - (keys[k.right] ? 1 : 0)) : 0
+    i.jump = inputLive && (!!keys[k.jump] || touchJumpQueued || touch.held('jump'))
+    touchJumpQueued = false
+    i.sneak = inputLive && (!!keys[k.sneak] || touch.held('sneak'))
     if (!inputLive) {
       local.act.useHeld = false
       local.wantSprint = false
     }
-    if (settings.toggleSprint && sprintToggled && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
+    if (((settings.toggleSprint && sprintToggled) || touch.held('sprint')) && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
     const rec = {
       fwd: i.fwd,
       strafe: i.strafe,
@@ -2377,7 +2680,7 @@ async function main() {
       parkourUseTarget = null
       if (silence > 750 && connectionStatus.hidden) {
         connectionStatus.hidden = false
-        connectionStatus.textContent = 'Waiting for serverÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦'
+        connectionStatus.textContent = 'Waiting for server...'
       }
       if (socket && silence > 5000) reconnect()
       return
@@ -2389,13 +2692,15 @@ async function main() {
     const slotType = game.map?.parkour ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
-    if (local.alive && locked && !game.map?.parkour && (act.useHeld || act.usePending)) {
+    if (local.alive && (locked || touchDevice) && !game.map?.parkour && (useClick || act.useHeld || act.usePending)) {
       const eye = local.eye()
       const d = local.look()
       target = raycastBlocks(world, eye.x, eye.y, eye.z, d.x, d.y, d.z, C.REACH_BLOCK)
     }
-    if (game.map?.parkour && local.alive && locked && useClick) {
-      const h = parkourUseTarget
+    if (game.map?.parkour && local.alive && (locked || touchDevice) && useClick) {
+      const eye = local.eye()
+      const d = local.look()
+      const h = parkourUseTarget || raycastOutline(world, [eye.x, eye.y, eye.z], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
       if (h) target = { x: h.x, y: h.y, z: h.z, nx: 0, ny: 0, nz: 0 }
     }
     parkourUseTarget = null
@@ -2506,7 +2811,7 @@ async function main() {
     syncPlates()
     const networkAlpha = online ? Math.min(1, (performance.now() - lastNetworkSnapshot) / 50) : alpha
     syncProjectiles(networkAlpha)
-    syncPlayers(networkAlpha, dt)
+    syncPlayers(networkAlpha, dt, alpha)
     // The local player is predicted every game tick, so it can use the same
     // smooth fixed-timestep interpolation as offline play.  Remote players
     // use their received network interpolation in syncPlayers above.
@@ -2534,14 +2839,23 @@ async function main() {
         camera.quaternion.multiply(hurtQa.multiply(hurtQz).multiply(hurtQb))
       }
     }
-    if (tabList.visible) tabList.update([...game.players.values()].map((p) => ({ name: p.name, ping: p === local ? local.ping : p.ping })), !!game.map?.parkour)
+    if (tabList.visible) tabList.update([...game.players.values()], !!game.map?.parkour)
     const fov = settings.fov * lerp(fovModOld, fovMod, alpha)
     if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov
       camera.updateProjectionMatrix()
     }
     updateHand(alpha, dt)
+    localModel.group.visible = started && local.alive && perspective !== 0
     const d = local.look()
+    if (localModel.group.visible) {
+      localModel.group.position.set(ex, ey - (local.sneaking ? 1.54 : 1.62), ez)
+      const sign = perspective === 1 ? -1 : 1
+      const hit = raycastBlocks(world, ex, ey, ez, d.x * sign, d.y * sign, d.z * sign, 4)
+      const distance = sign * (hit ? Math.max(0, hit.t - 0.18) : 4)
+      camera.position.set(ex + d.x * distance, ey + d.y * distance, ez + d.z * distance)
+      if (perspective === 2) camera.rotation.set(local.pitch, -local.yaw, 0)
+    }
     const h = local.alive ? raycastOutline(world, [ex, ey, ez], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes) : null
     parkourAim = game.map?.parkour ? h : null
     outline.visible = !!h
@@ -2556,13 +2870,17 @@ async function main() {
       outline.position.set(h.x + 0.5, h.y + 0.5, h.z + 0.5)
     }
     hud.update(local, game)
+    glintTime.value = (performance.now() % 3000) / 3000
     renderer.render(scene, camera)
-    handCamera.projectionMatrix.copy(camera.projectionMatrix)
-    handCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse)
-    renderer.autoClear = false
-    renderer.clearDepth()
-    renderer.render(handScene, handCamera)
-    renderer.autoClear = true
+    if (started && perspective === 0 && local.alive) {
+      // Keep the world color, but give the arm and held item their own depth buffer contents.
+      handCamera.projectionMatrix.copy(camera.projectionMatrix)
+      handCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse)
+      renderer.autoClear = false
+      renderer.clearDepth()
+      renderer.render(handScene, handCamera)
+      renderer.autoClear = true
+    }
     billboard.render(camera)
     if (skinDialog.open) skinPreview?.render(dt)
     if (invOpen) inventoryPreview?.render(dt)
@@ -2574,8 +2892,34 @@ async function main() {
 
   let last = performance.now()
   let acc = 0
+  let fpsStart = 0
+  let fpsFrames = 0
+  document.addEventListener('visibilitychange', () => { fpsStart = 0 })
   const frame = (now) => {
     requestAnimationFrame(frame)
+    touch.update(!started || isPauseLayerOpen() ? '' : chatOpen ? 'chat' : invOpen ? 'inventory' : tabList.visible ? 'players' : 'play')
+    const showFps = started && settings.showFps
+    if (fpsCounter.hidden === showFps) fpsCounter.hidden = !showFps
+    if (!showFps) {
+      fpsStart = 0
+    } else if (fpsStart === 0) {
+      fpsStart = now
+      fpsFrames = 0
+      fpsCounter.removeAttribute('aria-label')
+      setPixelText(fpsCounter, '-- fps', 2, '#ffffff')
+    } else {
+      fpsFrames++
+      const elapsed = now - fpsStart
+      if (elapsed >= 500) {
+        const label = `${Math.round(fpsFrames * 1000 / elapsed)} fps`
+        if (fpsCounter.getAttribute('aria-label') !== label) {
+          setPixelText(fpsCounter, label, 2, '#ffffff')
+          fpsCounter.setAttribute('aria-label', label)
+        }
+        fpsStart = now
+        fpsFrames = 0
+      }
+    }
     const dt = Math.min(now - last, 250)
     last = now
     acc += dt
@@ -2601,6 +2945,12 @@ async function main() {
     render(acc / 50, dt / 1000)
   }
   requestAnimationFrame(frame)
+  document.documentElement.classList.remove('booting')
 }
 
-main()
+main().catch(error => {
+  console.error(error)
+  const status = document.getElementById('connectionStatus')
+  status.hidden = false
+  status.textContent = 'Could not load the game. Refresh to try again.'
+})

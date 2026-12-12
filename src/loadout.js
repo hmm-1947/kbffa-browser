@@ -2,10 +2,11 @@ import { CONFIG as C } from './config.js'
 import { settings, saveSettings } from './settings.js'
 
 const DEFS = {
-  stick: { type: 'stick', item: 'stick' },
-  bow: { type: 'bow', item: 'bow_standby' },
-  pearl: { type: 'pearl', item: 'ender_pearl' },
-  plate: { type: 'plate', item: 'gold_pressure_plate' }
+  stick: { type: 'stick', item: 'stick', label: 'Stick' },
+  bow: { type: 'bow', item: 'bow_standby', label: 'Bow' },
+  pearl: { type: 'pearl', item: 'ender_pearl', label: 'Ender Pearl' },
+  plate: { type: 'plate', item: 'gold_pressure_plate', label: 'Jump boost' },
+  feather: { type: 'feather', item: 'feather', label: 'Speed boost' }
 }
 
 const listeners = []

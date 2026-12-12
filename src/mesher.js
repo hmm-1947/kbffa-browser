@@ -49,6 +49,14 @@ const lightBrightness = (avg) => {
   return LIGHT_TABLE[lo] + (LIGHT_TABLE[hi] - LIGHT_TABLE[lo]) * (avg - lo)
 }
 
+// Lift shadows on exposed undersides and their rims without lighting nearby terrain.
+function undersideMinimum(world, x, y, z, normalY) {
+  if (!world?.light) return 0
+  if (normalY < 0) return g22(0.42)
+  if (normalY === 0 && !world.isSolid(x, y - 1, z)) return g22(0.34)
+  return 0
+}
+
 const pickSide = (a, b, c) => {
   const axis = a[0] !== 0 ? 0 : a[1] !== 0 ? 1 : 2
   return a[axis] === (c[axis] ? 1 : -1) ? a : b
@@ -166,8 +174,9 @@ function pushFace(out, atlas, id, face, x, y, z, textureName = faceTexName(id, f
   const base = out.pos.length / 3
   const colour = tint ? tintColour(tint) : null
   const levels = []
+  const minimum = undersideMinimum(world, x, y, z, face.d[1])
   for (const c of face.c) {
-    const shade = face.s * vertexShade(world, face, x, y, z, c)
+    const shade = Math.max(minimum, face.s * vertexShade(world, face, x, y, z, c))
     levels.push(shade)
     out.pos.push(
       x + c[0] + face.d[0] * offset,
@@ -299,6 +308,7 @@ function pushModel(out, atlas, world, block, id, x, y, z) {
       if (block.special && nb && OPACITY[nb] >= 15) continue
     }
     const n = f.n
+    const minimum = undersideMinimum(world, x, y, z, n[1])
     const smooth = f.smooth && world.light
     let flat = 1
     if (!smooth) {
@@ -311,7 +321,7 @@ function pushModel(out, atlas, world, block, id, x, y, z) {
     for (let i = 0; i < 4; i++) {
       const c = f.p[i]
       out.pos.push(x + c[0], y + c[1], z + c[2])
-      const shade = f.dirShade * (smooth ? smoothShade(world, x, y, z, n, c[0], c[1], c[2]) : flat)
+      const shade = Math.max(minimum, f.dirShade * (smooth ? smoothShade(world, x, y, z, n, c[0], c[1], c[2]) : flat))
       levels[i] = shade
       if (col) out.col.push(shade * col.r, shade * col.g, shade * col.b)
       else out.col.push(shade, shade, shade)

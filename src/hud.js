@@ -27,7 +27,7 @@ const levelText = (str) => {
 // Largest GUI scale that still fits the window (same rule Minecraft uses).
 export const maxGuiScale = () => Math.max(1, Math.floor(Math.min(innerWidth / 320, innerHeight / 240)))
 
-export function blockIcon(id) {
+export function blockIcon(id, thickness = 26) {
   const c = document.createElement('canvas')
   c.width = c.height = 64
   const g = c.getContext('2d')
@@ -37,7 +37,7 @@ export function blockIcon(id) {
   const right = img('blocks', faceTexName(id, 'side'))
   const T = 26
   const cx = 32
-  const top0 = (64 - T * 2) / 2
+  const top0 = (64 - T - thickness) / 2
   const draw = (im, a, b, cc, d, e, f, dark) => {
     const s = im.width
     const sh = Math.min(im.height, im.width)
@@ -52,27 +52,22 @@ export function blockIcon(id) {
   // The side faces must start exactly at W and S so their top edges line up with
   // the top face's edges instead of leaving a gap.
   draw(top, T, T * 0.5, -T, T * 0.5, cx, top0, 0)
-  draw(left, T, T * 0.5, 0, T, cx - T, top0 + T * 0.5, 0.3)
-  draw(right, T, -T * 0.5, 0, T, cx, top0 + T, 0.5)
+  draw(left, T, T * 0.5, 0, thickness, cx - T, top0 + T * 0.5, 0.3)
+  draw(right, T, -T * 0.5, 0, thickness, cx, top0 + T, 0.5)
   return c
 }
 
 export function itemIcon(name) {
-  if (name === 'gold_pressure_plate') return plateIcon()
-  const i = document.createElement('img')
-  i.src = url('items', name)
-  return i
-}
-
-function plateIcon() {
-  const c = document.createElement('canvas')
-  c.width = c.height = 64
-  const g = c.getContext('2d')
-  g.imageSmoothingEnabled = false
-  const gold = img('blocks', 'gold_block')
-  const inset = 8
-  g.drawImage(gold, 0, 0, gold.width, gold.width, inset, inset, 64 - inset * 2, 64 - inset * 2)
-  return c
+  const plate = name === 'gold_pressure_plate'
+  const icon = plate ? blockIcon(ID.gold_block, 3) : document.createElement('img')
+  if (!plate) icon.src = url('items', name)
+  if (!plate && name !== 'feather') return icon
+  const wrapper = document.createElement('span')
+  wrapper.className = 'enchanted-icon'
+  const mask = plate ? icon.toDataURL() : icon.src
+  wrapper.style.setProperty('--glint-mask', `url("${mask}")`)
+  wrapper.appendChild(icon)
+  return wrapper
 }
 
 const el = (tag, cls, parent) => {
@@ -103,6 +98,8 @@ export class Hud {
     this.boardPing = '0ms'
     this.boardPingUpdatedAt = -Infinity
     this.hotbar = el('div', 'hotbar', root)
+    this.hotbarLabel = el('div', 'hotbar-label', this.hotbar)
+    this.hotbarLabel.hidden = true
     this.hotbar.style.backgroundImage = `url(${url('gui', 'hotbar')})`
     this.status = el('div', 'status', root)
     this.health = el('div', 'health', this.status)
@@ -158,6 +155,18 @@ export class Hud {
     this.invHotbarSlots = []
     this.selectedHotbarSlot = null
     this.hotbarSwapHandler = null
+    this.cursorItem = el('div', 'inv-cursor-item', this.inv.parentElement)
+    this.cursorItem.hidden = true
+    this.inv.addEventListener('dragstart', (event) => event.preventDefault())
+    addEventListener('pointermove', (event) => this.moveCursorItem(event))
+    addEventListener('pointercancel', () => this.clearCursorItem())
+    addEventListener('pointerup', (event) => {
+      const from = this.selectedHotbarSlot
+      if (event.button !== 0 || from === null) return
+      const target = event.pointerType === 'touch' ? document.elementFromPoint(event.clientX, event.clientY) : event.target
+      const to = this.invHotbarSlots.indexOf(target?.closest?.('.inv-hotbar-slot'))
+      if (to >= 0 && to !== from) this.swapHotbarSlots(from, to)
+    })
     for (let i = 0; i < 36; i++) {
       const s = el('div', 'inv-slot', i >= 27 ? hotbarGrid : grid)
       if (i === 0) {
@@ -171,23 +180,32 @@ export class Hud {
         s.tabIndex = 0
         s.setAttribute('role', 'button')
         s.setAttribute('aria-label', `Hotbar slot ${hotbarIndex + 1}`)
-        s.draggable = true
-        s.addEventListener('click', () => this.selectHotbarSlot(hotbarIndex))
         s.addEventListener('keydown', (e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
           e.preventDefault()
-          this.selectHotbarSlot(hotbarIndex)
+          const from = this.selectedHotbarSlot
+          if (from === hotbarIndex) this.clearCursorItem()
+          else if (from !== null) this.swapHotbarSlots(from, hotbarIndex)
+          else if (C.HOTBAR[hotbarIndex]) {
+            this.selectedHotbarSlot = hotbarIndex
+            s.classList.add('selected')
+          }
         })
-        s.addEventListener('dragstart', (e) => {
-          this.draggedHotbarSlot = hotbarIndex
-          e.dataTransfer.effectAllowed = 'move'
-        })
-        s.addEventListener('dragend', () => { this.draggedHotbarSlot = null })
-        s.addEventListener('dragover', (e) => e.preventDefault())
-        s.addEventListener('drop', (e) => {
-          e.preventDefault()
-          if (Number.isInteger(this.draggedHotbarSlot) && this.draggedHotbarSlot !== hotbarIndex) this.swapHotbarSlots(this.draggedHotbarSlot, hotbarIndex)
-          this.draggedHotbarSlot = null
+        s.addEventListener('pointerdown', (event) => {
+          if (event.button !== 0) return
+          event.preventDefault()
+          const from = this.selectedHotbarSlot
+          if (from === hotbarIndex) this.clearCursorItem()
+          else if (from !== null) this.swapHotbarSlots(from, hotbarIndex)
+          else {
+            const def = C.HOTBAR[hotbarIndex]
+            if (!def) return
+            this.selectedHotbarSlot = hotbarIndex
+            s.classList.add('selected')
+            this.cursorItem.replaceChildren(def.type === 'block' ? blockIcon(ID[def.block]) : itemIcon(def.item))
+            this.moveCursorItem(event)
+            this.cursorItem.hidden = false
+          }
         })
         this.invHotbarSlots[hotbarIndex] = s
       }
@@ -196,26 +214,43 @@ export class Hud {
     addEventListener('resize', () => this.resize())
   }
 
+  showHotbarLabel(def) {
+    clearTimeout(this.hotbarLabelTimer)
+    this.hotbarLabel.hidden = !def
+    if (!def) return
+    const label = def.label ?? def.block.split('_').map(word => word[0].toUpperCase() + word.slice(1)).join(' ')
+    setPixelText(this.hotbarLabel, label, 2, '#ffffff')
+    this.hotbarLabelTimer = setTimeout(() => { this.hotbarLabel.hidden = true }, 1600)
+  }
+
   setHotbarSwapHandler(handler) {
     this.hotbarSwapHandler = handler
   }
 
-  selectHotbarSlot(index) {
-    if (this.selectedHotbarSlot === null) {
-      this.selectedHotbarSlot = index
-    } else if (this.selectedHotbarSlot !== index) {
-      this.swapHotbarSlots(this.selectedHotbarSlot, index)
-      this.selectedHotbarSlot = null
-    } else {
-      this.selectedHotbarSlot = null
-    }
-    this.invHotbarSlots.forEach((slot, i) => slot.classList.toggle('selected', i === this.selectedHotbarSlot))
+  moveCursorItem(event) {
+    if (this.selectedHotbarSlot === null) return
+    this.cursorItem.style.left = event.clientX + 'px'
+    this.cursorItem.style.top = event.clientY + 'px'
+  }
+
+  clearCursorItem() {
+    this.selectedHotbarSlot = null
+    this.cursorItem.hidden = true
+    this.cursorItem.replaceChildren()
+    this.invHotbarSlots.forEach((slot) => slot.classList.remove('selected'))
+  }
+
+  swapInventoryItemTo(index) {
+    const hovered = this.invHotbarSlots.findIndex(slot => slot.matches(':hover'))
+    const source = this.selectedHotbarSlot ?? hovered
+    if (source < 0) return
+    if (source === index) this.clearCursorItem()
+    else this.swapHotbarSlots(source, index)
   }
 
   swapHotbarSlots(a, b) {
+    this.clearCursorItem()
     this.hotbarSwapHandler?.(a, b)
-    this.selectedHotbarSlot = null
-    this.invHotbarSlots.forEach((slot) => slot.classList.remove('selected'))
   }
 
   refreshHotbar() {
@@ -223,7 +258,7 @@ export class Hud {
       const def = C.HOTBAR[i]
       slot.def = def
       slot.last = ''
-      for (const icon of slot.s.querySelectorAll('img, canvas')) icon.remove()
+      for (const icon of slot.s.querySelectorAll(':scope > img, :scope > canvas, :scope > .enchanted-icon')) icon.remove()
       if (def) slot.s.insertBefore(def.type === 'block' ? blockIcon(ID[def.block]) : itemIcon(def.item), slot.count)
       const inventorySlot = this.invHotbarSlots[i]
       if (!inventorySlot) return
@@ -243,6 +278,7 @@ export class Hud {
   }
 
   toggleInventory(on) {
+    if (!on) this.clearCursorItem()
     this.inv.style.display = on ? 'block' : 'none'
   }
 
@@ -257,6 +293,7 @@ export class Hud {
   update(player, game) {
     const parkour = !!game.map?.parkour
     if (parkour !== this.parkour) {
+      this.showHotbarLabel(null)
       this.parkour = parkour
       this.boardText = ''
       for (const sl of this.slots) sl.last = ''
@@ -282,6 +319,9 @@ export class Hud {
           // 10 s timer works in both online and offline play.
           const plate = game.plates.find((pl) => pl.owner === player.id)
           if (plate) txt = String(Math.max(1, Math.ceil((plate.expire - game.time) / C.TPS)))
+        } else if (def.type === 'feather' && player.alive) {
+          const speed = player.effects.find(([name]) => name === 'speed')
+          if (speed && speed[1] > 0) txt = String(Math.ceil(speed[1] / C.TPS))
         }
       }
       const key = txt + '|' + cd + '|' + hide
@@ -335,6 +375,7 @@ export class Hud {
       { section: 'STATS' },
       ['Kills:', String(kills)],
       ['Deaths:', String(deaths)],
+      ['Coins:', String(st.coins ?? player.coins ?? 0)],
       ['Kill Streak:', String(killStreak)],
       ['Death Streak:', String(deathStreak)],
       ['KDR:', kdRatio],
