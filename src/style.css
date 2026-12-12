@@ -318,12 +318,18 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .touch-chat { position: absolute; top: max(8px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); display: flex; gap: 6px; }
 #touchControls:not([data-mode="play"]) :is(.touch-toolbar,.touch-move,.touch-actions,.touch-sprint,.touch-inventory),
 #touchControls:not([data-mode="chat"]) .touch-chat,
-#touchControls:not([data-mode="inventory"]) .touch-close,
+#touchControls:not([data-mode="inventory"]) .touch-inventory-close,
+#touchControls:not([data-mode="players"]) .touch-players-close,
 #googleAccount[hidden] { display: none; }
 
 .touch-device #c, .touch-device .inv-hotbar-slot, .touch-device .slot { touch-action: none; }
 .touch-device .slot { pointer-events: auto; }
-.touch-device .hotbar { bottom: max(4px, env(safe-area-inset-bottom)); }
+.hotbar-label { position: absolute; bottom: calc(100% + 19px * var(--s)); left: 50%; transform: translateX(-50%); line-height: 0; }
+.touch-device #hud { --hud-bottom: max(4px, env(safe-area-inset-bottom)); }
+.touch-device .hotbar { bottom: var(--hud-bottom); }
+.touch-device .xp { bottom: calc(var(--hud-bottom) + 24px * var(--s)); }
+.touch-device .xp-level { bottom: calc(var(--hud-bottom) + 26px * var(--s)); }
+.touch-device .status { bottom: calc(var(--hud-bottom) + 30px * var(--s)); }
 .touch-device .board { top: max(58px, calc(env(safe-area-inset-top) + 48px)); right: max(7px, env(safe-area-inset-right)); transform: none; }
 .touch-device #fpsCounter { top: max(4px, env(safe-area-inset-top)); left: max(4px, env(safe-area-inset-left)); }
 .touch-device .mc-screen.show { max-height: calc(100dvh - 12px); overflow-y: auto; }
@@ -335,4 +341,20 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 }
 @media (pointer: coarse) and (max-height: 420px) {
   .touch-device .board { max-height: 24vh; overflow: hidden; }
+}
+
+
+.coffee-link { display: inline-flex; gap: calc(3px * var(--s)); width: max-content; pointer-events: auto; text-decoration: none; }
+.coffee-link img { width: calc(14px * var(--s)); height: calc(14px * var(--s)); image-rendering: pixelated; }
+.coffee-link:focus-visible { outline: 2px solid #ffe4aa; outline-offset: 2px; }
+.sl-coffee { position: absolute; right: calc(6px * var(--s)); top: calc(6px * var(--s)); z-index: 4; }
+.pause-coffee { display: none; position: fixed; top: 0; right: 0; z-index: 21; }
+#pause.show + .pause-coffee { display: block; }
+.sl-profile { right: calc(102px * var(--s)); }
+.tab-content { display: flex; flex-direction: column; align-items: center; }
+.touch-device .tablist { max-height: calc(100dvh - 72px); overflow-y: auto; pointer-events: auto; }
+.touch-device .pause-coffee .coffee-link { min-height: 44px; }
+@media (max-width: 650px) {
+  .sl-profile .sl-pname, .sl-profile .sl-pic { display: none; }
+  .sl-coffee .coffee-link { height: max(28px, calc(20px * var(--s))); }
 }

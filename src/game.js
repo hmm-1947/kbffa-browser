@@ -311,7 +311,8 @@ export class Game {
     let slip = 1
     if (p.onGround) slip = flBelow & 64 ? 0.989 : flBelow & 32 ? 0.98 : flBelow & 8 ? 0.8 : 0.6
     const speed = p.effect('speed')
-    const speedMultiplier = speed === null ? 1 : 1 + 0.2 * (speed + 1)
+    const featherEquipped = !this.map?.parkour && C.HOTBAR[p.slot]?.type === 'feather'
+    const speedMultiplier = Math.max(featherEquipped ? 1.4 : 1, speed === null ? 1 : 1 + 0.2 * (speed + 1)) * (featherEquipped && speed !== null ? 1.15 : 1)
     const jumpBoost = p.effect('jump_boost') !== null ? 0.1 * (p.effect('jump_boost') + 1) : 0
     if (inp.jump) {
       if (inWater || inLava) v.y += 0.04

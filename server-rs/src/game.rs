@@ -907,7 +907,12 @@ impl Game {
         } else {
             1.0
         };
-        let speed_multiplier = p.effect("speed").map_or(1.0, |a| 1.0 + 0.2 * (a + 1) as f64);
+        let speed = p.effect("speed");
+        let feather_equipped = !p.parkour && p.hotbar[p.slot.min(8)] == "feather";
+        let equipped_multiplier: f64 = if feather_equipped { 1.4 } else { 1.0 };
+        let effect_multiplier = speed.map_or(1.0, |a| 1.0 + 0.2 * (a + 1) as f64);
+        let speed_multiplier = equipped_multiplier.max(effect_multiplier)
+            * if feather_equipped && speed.is_some() { 1.15 } else { 1.0 };
         let jump_boost = p.effect("jump_boost").map(|a| 0.1 * (a + 1) as f64).unwrap_or(0.0);
         if inp.jump {
             if in_water || in_lava {

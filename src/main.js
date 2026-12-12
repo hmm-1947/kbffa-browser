@@ -21,7 +21,7 @@ import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS,
 import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth, makeGlyphCanvas } from './bitmapfont.js'
 import { playSound } from './sounds.js'
 import { setupAccount } from './account.js'
-import { TabList } from './tablist.js'
+import { TabList, coffeeLink } from './tablist.js'
 import { mountTouchControls } from './touch.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
@@ -80,6 +80,8 @@ async function main() {
   const fpsCounter = document.getElementById('fpsCounter')
   const btnShowFps = document.getElementById('btnShowFps')
   const tabList = new TabList(document.getElementById('hud'))
+  document.getElementById('serverCoffee').appendChild(coffeeLink())
+  document.getElementById('pauseCoffee').appendChild(coffeeLink())
   hud.setHotbarSwapHandler((a, b) => {
     const h = [...settings.hotbar]
     ;[h[a], h[b]] = [h[b], h[a]]
@@ -722,7 +724,7 @@ async function main() {
   // ascii.png glyph atlas the game already uses for the HUD) instead of a
   // browser font, so the menus read like the real game.
   document.querySelectorAll('.mc-title').forEach((el) => setPixelText(el, el.textContent.trim(), 3, '#ffffff'))
-  document.querySelectorAll('.mc-btn').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#e0e0e0'))
+  document.querySelectorAll('.mc-btn:not(.coffee-link)').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#e0e0e0'))
   document.querySelectorAll('.mc-label').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#d8d8d8'))
   document.querySelectorAll('.mc-stats-col-name, .mc-stats-col').forEach((el) => setPixelText(el, el.textContent.trim(), 2, '#ffffa0'))
   let locked = false
@@ -1517,7 +1519,9 @@ async function main() {
     }
   }
   const setSlot = (n) => {
+    const previous = local.slot
     game.setSlot(local, ((n % 9) + 9) % 9)
+    if (local.slot !== previous) hud.showHotbarLabel(C.HOTBAR[local.slot])
   }
 
   const CHAT_W = 320
@@ -1886,6 +1890,13 @@ async function main() {
     addEventListener(type, () => {
       if (started && !paused && !invOpen && !chatOpen && !locked && !isPauseLayerOpen()) tryRelock()
     }, { capture: true })
+  }
+  const showPlayerList = () => {
+    if (!started || invOpen || chatOpen || isPauseLayerOpen()) return
+    tabList.setVisible(true)
+  }
+  const closePlayerList = () => {
+    tabList.setVisible(false)
   }
   const closePause = () => {
     paused = false
@@ -2327,9 +2338,9 @@ async function main() {
     }
     if (started && !paused && !invOpen && !chatOpen && !locked) startRelockPoll()
     if (settings.keys.playerList && e.code === settings.keys.playerList) {
-      if (!started || !locked || invOpen) return
+      if (!started || (!locked && !touchDevice) || invOpen) return
       e.preventDefault()
-      tabList.setVisible(true)
+      if (!e.repeat) showPlayerList()
       return
     }
     if (e.key === '/' || e.code === 'Slash' || e.code === settings.keys.command) {
@@ -2390,7 +2401,7 @@ async function main() {
   const onInputUp = (e) => {
     keys[e.code] = false
     if (e.code === settings.keys.use) local.act.useHeld = false
-    if (e.code === settings.keys.playerList) tabList.setVisible(false)
+    if (e.code === settings.keys.playerList) closePlayerList()
     if (e.code === settings.keys.sprint && sprintKeyHeld) {
       sprintKeyHeld = false
       if (!sprintCombo && settings.toggleSprint && document.hasFocus()) {
@@ -2427,7 +2438,7 @@ async function main() {
       paused = false
       menu.style.display = 'none'
     } else {
-      tabList.setVisible(false)
+      closePlayerList()
       local.act.breakHeld = false
       local.act.useHeld = false
       menu.style.display = started ? 'none' : 'flex'
@@ -2505,6 +2516,8 @@ async function main() {
     chat: () => openChat(),
     camera: () => { perspective = (perspective + 1) % 3 },
     pause: openPause,
+    players: showPlayerList,
+    closePlayers: closePlayerList,
     inventory: toggleInventory,
     sendChat: () => closeChat(true),
     cancelChat: () => closeChat(false)
@@ -2520,7 +2533,7 @@ async function main() {
   }
   if (touchDevice) hud.slots.forEach((slot, index) => {
     slot.s.addEventListener('pointerdown', event => {
-      if (event.pointerType !== 'touch' || !started || invOpen || chatOpen || isPauseLayerOpen()) return
+      if (event.pointerType !== 'touch' || !started || tabList.visible || invOpen || chatOpen || isPauseLayerOpen()) return
       event.preventDefault()
       setSlot(index)
     })
@@ -2529,7 +2542,7 @@ async function main() {
   const pollInput = () => {
     const i = local.input
     const k = settings.keys
-    const inputLive = started && (locked || touchDevice) && !invOpen && !chatOpen && !isPauseLayerOpen()
+    const inputLive = started && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
     if (touchDevice) {
       local.act.useHeld = inputLive && touch.held('use')
       if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
@@ -2765,7 +2778,7 @@ async function main() {
   document.addEventListener('visibilitychange', () => { fpsStart = 0 })
   const frame = (now) => {
     requestAnimationFrame(frame)
-    touch.update(!started || isPauseLayerOpen() ? '' : chatOpen ? 'chat' : invOpen ? 'inventory' : 'play')
+    touch.update(!started || isPauseLayerOpen() ? '' : chatOpen ? 'chat' : invOpen ? 'inventory' : tabList.visible ? 'players' : 'play')
     const showFps = started && settings.showFps
     if (fpsCounter.hidden === showFps) fpsCounter.hidden = !showFps
     if (!showFps) {

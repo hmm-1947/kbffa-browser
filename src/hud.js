@@ -98,6 +98,8 @@ export class Hud {
     this.boardPing = '0ms'
     this.boardPingUpdatedAt = -Infinity
     this.hotbar = el('div', 'hotbar', root)
+    this.hotbarLabel = el('div', 'hotbar-label', this.hotbar)
+    this.hotbarLabel.hidden = true
     this.hotbar.style.backgroundImage = `url(${url('gui', 'hotbar')})`
     this.status = el('div', 'status', root)
     this.health = el('div', 'health', this.status)
@@ -185,6 +187,15 @@ export class Hud {
     }
     this.refreshHotbar()
     addEventListener('resize', () => this.resize())
+  }
+
+  showHotbarLabel(def) {
+    clearTimeout(this.hotbarLabelTimer)
+    this.hotbarLabel.hidden = !def
+    if (!def) return
+    const label = def.label ?? def.block.split('_').map(word => word[0].toUpperCase() + word.slice(1)).join(' ')
+    setPixelText(this.hotbarLabel, label, 2, '#ffffff')
+    this.hotbarLabelTimer = setTimeout(() => { this.hotbarLabel.hidden = true }, 1600)
   }
 
   setHotbarSwapHandler(handler) {

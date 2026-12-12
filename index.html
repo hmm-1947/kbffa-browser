@@ -18,6 +18,7 @@
     <div class="touch-toolbar">
       <button type="button" data-touch-action="chat">Chat</button>
       <button type="button" data-touch-action="camera" aria-label="Change camera">View</button>
+      <button type="button" data-touch-action="players">Players</button>
       <button type="button" data-touch-action="pause">Pause</button>
     </div>
     <div class="touch-move" data-stick aria-label="Move"><span></span></div>
@@ -29,7 +30,8 @@
     </div>
     <button class="touch-sprint" type="button" data-hold="sprint">Sprint</button>
     <button class="touch-inventory" type="button" data-touch-action="inventory">Inventory</button>
-    <button class="touch-close" type="button" data-touch-action="inventory">Close inventory</button>
+    <button class="touch-close touch-inventory-close" type="button" data-touch-action="inventory">Close inventory</button>
+    <button class="touch-close touch-players-close" type="button" data-touch-action="closePlayers">Close players</button>
     <div class="touch-chat">
       <button type="button" data-touch-action="cancelChat">Cancel</button>
       <button type="button" data-touch-action="sendChat">Send</button>
@@ -37,7 +39,7 @@
   </div>
   <div id="connectionStatus" role="status" hidden></div>
   <div id="menu">
-    <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
+    <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="serverCoffee" class="sl-coffee"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
     <button id="skinButton" type="button" class="mc-btn sl-skin sl-w74">Skin...</button>
     <div id="serverList" class="sl-list" tabindex="-1"></div>
     <div id="slScroll" class="sl-sb"><div class="sl-sb-thumb"></div></div>
@@ -101,6 +103,7 @@
       <button id="btnBackToServerList" class="mc-btn mc-span2 mc-gap-top">Back to Server List</button>
     </div>
   </div>
+  <div id="pauseCoffee" class="pause-coffee"></div>
   <div id="options" class="mc-screen">
     <div class="mc-title">Options</div>
     <div class="mc-grid mc-grid-opt">

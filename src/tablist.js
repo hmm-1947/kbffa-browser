@@ -1,4 +1,4 @@
-import { makeGlyphCanvas, parseStyled, glyphsWidth } from './bitmapfont.js'
+import { makeGlyphCanvas, parseStyled, glyphsWidth, setPixelText } from './bitmapfont.js'
 import { img, url } from './textures.js'
 
 const MAX_PLAYERS = 80
@@ -41,10 +41,29 @@ const block = (parent, cls) => {
   return d
 }
 
+export function coffeeLink() {
+  const link = document.createElement('a')
+  link.className = 'mc-btn coffee-link'
+  link.href = 'https://ko-fi.com/joshuastar'
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  link.setAttribute('aria-label', 'Buy me a coffee on Ko-fi')
+  const cup = document.createElement('img')
+  cup.src = '/textures/gui/coffee-cup.png'
+  cup.alt = ''
+  const label = document.createElement('span')
+  setPixelText(label, 'Buy me a coffee', 2, '#ffe4aa')
+  link.append(cup, label)
+  return link
+}
+
 export class TabList {
   constructor(root) {
     this.root = document.createElement('div')
     this.root.className = 'tablist'
+    this.content = document.createElement('div')
+    this.content.className = 'tab-content'
+    this.root.appendChild(this.content)
     root.appendChild(this.root)
     this.visible = false
     this.key = ''
@@ -66,9 +85,9 @@ export class TabList {
     const key = list.map((p) => `${p.name}:${pingRow(p.ping)}`).join('|') + `#${entries.length}${parkour}`
     if (key === this.key) return
     this.key = key
-    this.root.replaceChildren()
+    this.content.replaceChildren()
 
-    const head = block(this.root, 'tab-head')
+    const head = block(this.content, 'tab-head')
     for (const line of parkour ? PARKOUR_HEAD : HEAD_LINES) {
       const row = document.createElement('div')
       row.className = 'tab-line'
@@ -86,7 +105,7 @@ export class TabList {
     const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--s')) || 1
     const cellWidth = Math.floor(Math.min(columns * (nameWidth + 22), innerWidth / scale - 50) / columns)
 
-    const players = block(this.root, 'tab-players')
+    const players = block(this.content, 'tab-players')
     const grid = document.createElement('div')
     grid.className = 'tab-grid'
     grid.style.gridTemplateColumns = `repeat(${columns}, ${px(cellWidth)})`
@@ -113,7 +132,7 @@ export class TabList {
       grid.appendChild(cell)
     }
 
-    const foot = block(this.root, 'tab-foot')
+    const foot = block(this.content, 'tab-foot')
     for (const line of parkour ? footLines(entries.length).slice(0, 1) : footLines(entries.length)) {
       const row = document.createElement('div')
       row.className = 'tab-line'
