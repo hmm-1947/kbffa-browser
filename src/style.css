@@ -329,6 +329,12 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .touch-move span { width: 42%; aspect-ratio: 1; border-radius: 50%; background: #a3c2d3cc; box-shadow: inset 0 0 0 1px #e1f5ff, 0 3px 6px #0006; pointer-events: none; }
 .touch-actions { position: absolute; bottom: max(62px, calc(env(safe-area-inset-bottom) + 48px)); right: max(12px, env(safe-area-inset-right)); display: grid; grid-template-columns: repeat(2, auto); gap: 6px; }
 .touch-sprint { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: max(12px, env(safe-area-inset-bottom)); }
+@media (pointer: coarse) and (max-width: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+  #touchControls { --touch-top: max(8px, env(safe-area-inset-top)); --touch-right: max(12px, env(safe-area-inset-right)); --sprint-width: 58px; }
+  .touch-sprint { inset: var(--touch-top) var(--touch-right) auto auto; width: var(--sprint-width); }
+  .touch-toolbar { top: var(--touch-top); left: max(8px, env(safe-area-inset-left)); right: calc(var(--touch-right) + var(--sprint-width) + 6px); transform: none; justify-content: center; }
+  #touchControls .touch-toolbar button { min-width: 44px; padding-inline: 6px; }
+}
 .touch-inventory { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); }
 .touch-close { position: absolute; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); }
 .touch-chat { position: absolute; top: max(8px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); display: flex; gap: 6px; }
