@@ -7,6 +7,7 @@ let adsenseLoaded = false
 const loadAdsense = (client) => {
   if (adsenseLoaded) return
   adsenseLoaded = true
+  if (document.querySelector('script[src*="adsbygoogle.js"]')) return
   const s = document.createElement('script')
   s.async = true
   s.crossOrigin = 'anonymous'

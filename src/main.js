@@ -14,6 +14,7 @@ import { applyLoadout, commitLoadout, onLoadout, defFor } from './loadout.js'
 import { createBillboard } from './billboard.js'
 import { SkyLight } from './light.js'
 import { mountMenuAds } from './menuads.js'
+import { adBreakThen } from './h5ads.js'
 import { createSkinPreview, readSkin, savedSkin, savedSkinName, saveSkin, skinTexture } from './skins.js'
 import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
 import { overlapsSolid, playerBox } from './physics.js'
@@ -691,7 +692,6 @@ async function main() {
   const menu = document.getElementById('menu')
   const pauseBlur = document.getElementById('pauseBlur')
   const pause = document.getElementById('pause')
-  mountMenuAds(pause)
   const options = document.getElementById('options')
   const controls = document.getElementById('controls')
   const stats = document.getElementById('stats')
@@ -1076,7 +1076,11 @@ async function main() {
     moderationNotice = null
     joinError.textContent = ''
     if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server...')
-    sendAccountMessage(socket, { type: 'join', server: selectedServer, name: playerName.value.trim() })
+    const server = selectedServer
+    adBreakThen('start', 'join-server', () => {
+      if (socket?.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server...')
+      sendAccountMessage(socket, { type: 'join', server, name: playerName.value.trim() })
+    })
   }
   const drawServers = (servers) => {
     const rows = []
@@ -2042,7 +2046,7 @@ async function main() {
   btnBackToServerList.addEventListener('click', () => {
     document.exitPointerLock?.()
     try { socket?.close() } catch {}
-    location.reload()
+    adBreakThen('next', 'back-to-server-list', () => location.reload())
   })
 
   const chestBox = document.getElementById('chestBox')

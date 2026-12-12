@@ -15,3 +15,7 @@ h2 { margin-top: 32px; font-size: 20px; }
 .card { background: #1d232d; border: 1px solid #2b3340; padding: 4px 18px 10px; }
 .card h2 { margin-top: 12px; }
 footer { border-top: 1px solid #2b3340; padding: 18px 0 32px; font-size: 14px; color: #9aa3b0; }
+.support { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-top: 20px; }
+.support a { display: inline-flex; align-items: center; gap: 8px; padding: 8px 20px; border-radius: 4px; font-weight: 700; text-decoration: none; }
+.support .coffee { background: #ffdd57; color: #1e1e1f; }
+.support .yt { background: #c4302b; color: #fff; }
