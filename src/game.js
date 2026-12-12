@@ -298,9 +298,10 @@ export class Game {
       p.sneaking = false
       p.sprinting = p.wantSprint
       p.onGround = false
-      v.x = v.x * 0.6 + (inp.strafe * cos - inp.fwd * sin) * speed * 0.4
+      const horizontalDrag = inp.fwd || inp.strafe ? 0.6 : 0.78
+      v.x = v.x * horizontalDrag + (inp.strafe * cos - inp.fwd * sin) * speed * 0.4
       v.y = v.y * 0.6 + (Number(inp.jump) - Number(inp.sneak)) * 0.35 * 0.4
-      v.z = v.z * 0.6 + (inp.fwd * cos + inp.strafe * sin) * speed * 0.4
+      v.z = v.z * horizontalDrag + (inp.fwd * cos + inp.strafe * sin) * speed * 0.4
       moveEntity(w, p, v.x, v.y, v.z)
       p.pos.x = Math.max(-w.ox - 16, Math.min(w.sx - w.ox + 16, p.pos.x))
       p.pos.z = Math.max(-w.oz - 16, Math.min(w.sz - w.oz + 16, p.pos.z))
@@ -366,7 +367,8 @@ export class Game {
       strafe *= 0.2
       fwd *= 0.2
     }
-    const f4 = p.onGround ? slip * 0.91 : 0.91
+    const coasting = p.creative && !inp.fwd && !inp.strafe
+    const f4 = p.onGround ? Math.max(slip * 0.91, coasting ? 0.75 : 0) : 0.91
     let base = 0.1 * (p.sprinting ? 1.3 : 1)
     base *= speedMultiplier
     if (p.effect('slowness') !== null) base *= Math.max(0, 1 - 0.15 * (p.effect('slowness') + 1))

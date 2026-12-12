@@ -1010,9 +1010,10 @@ impl Game {
             p.sneaking = false;
             p.sprinting = p.want_sprint;
             p.fall_distance = 0.0;
-            p.vel.x = p.vel.x * 0.6 + dx * 0.4;
+            let horizontal_drag = if inp.fwd == 0.0 && inp.strafe == 0.0 { 0.78 } else { 0.6 };
+            p.vel.x = p.vel.x * horizontal_drag + dx * 0.4;
             p.vel.y = p.vel.y * 0.6 + dy * 0.4;
-            p.vel.z = p.vel.z * 0.6 + dz * 0.4;
+            p.vel.z = p.vel.z * horizontal_drag + dz * 0.4;
             let res = move_entity(w, &mut p.pos, false, false, p.vel.x, p.vel.y, p.vel.z);
             if res.stopped_x { p.vel.x = 0.0; }
             if res.stopped_y { p.vel.y = 0.0; }
@@ -1115,7 +1116,8 @@ impl Game {
             strafe *= 0.2;
             fwd *= 0.2;
         }
-        let f4 = if p.on_ground { slip * 0.91 } else { 0.91 };
+        let coasting = p.creative && inp.fwd == 0.0 && inp.strafe == 0.0;
+        let f4 = if p.on_ground { (slip * 0.91_f64).max(if coasting { 0.75 } else { 0.0 }) } else { 0.91 };
         let mut base = 0.1 * if p.sprinting { 1.3 } else { 1.0 };
         base *= speed_multiplier;
         if let Some(a) = p.effect("slowness") {
@@ -1987,6 +1989,27 @@ mod tests {
         game.apply_input(id, InputRec { toggle_flight: true, ..Default::default() });
         assert!(!game.players[&id].flying);
         game.players.get_mut(&id).unwrap().input.sneak = false;
+    }
+
+    #[test]
+    fn creative_flight_coasts_after_releasing_forward() {
+        let mut game = Game::new();
+        let id = game.add_player("Flyer".into());
+        let p = game.players.get_mut(&id).unwrap();
+        p.creative = true;
+        p.flying = true;
+        p.pos = Vec3 { x: 0.5, y: 150.0, z: 0.5 };
+        p.yaw = 0.0;
+        p.input.fwd = 1.0;
+        game.mv(id);
+        let p = game.players.get_mut(&id).unwrap();
+        let before = p.pos.z;
+        let speed = p.vel.z;
+        p.input.fwd = 0.0;
+        game.mv(id);
+        let p = &game.players[&id];
+        assert!(p.pos.z > before);
+        assert!(p.vel.z > 0.0 && p.vel.z < speed);
     }
 
     #[test]

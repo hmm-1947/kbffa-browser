@@ -127,7 +127,7 @@ async fn remove(server: &Server, player_id: u64, message: &str) {
 }
 
 pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Result<String, String> {
-    let _gate = server.moderation_gate.lock().await;
+    let _gate = server.moderation_gate.write().await;
     let (uid, name, verified_admin_email, local_admin) = {
         let game = server.game.lock().await;
         let player = game.players.get(&actor).ok_or("You are no longer in the game.")?;

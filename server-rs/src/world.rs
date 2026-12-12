@@ -108,6 +108,19 @@ pub fn build_map(world: &mut World, revision: usize) -> (&'static str, f64) {
 
 pub fn arena_index(revision: u64) -> usize { revision as usize % ARENAS.len() }
 
+pub fn arena_version() -> &'static str {
+    use std::hash::{Hash, Hasher};
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        for (name, height, map) in ARENAS {
+            name.hash(&mut hash);
+            height.to_bits().hash(&mut hash);
+            map.hash(&mut hash);
+        }
+        hash.finish().to_string()
+    })
+}
 pub fn arena_palette() -> std::ops::Range<u16> {
     1..crate::blocks::BLOCK_DEFS.len() as u16
 }

@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, RwLock};
 
 use game::Game;
 use stats::{SavedStats, StatsStore};
@@ -69,7 +69,7 @@ struct Server {
     accounts: Arc<account::Accounts>,
     root: PathBuf,
     game: Mutex<Game>,
-    moderation_gate: Mutex<()>,
+    moderation_gate: RwLock<()>,
     clients: Mutex<HashMap<u64, ClientSession>>,
     outboxes: Mutex<HashMap<u64, mpsc::Sender<Arc<str>>>>,
     stats: Arc<StatsStore>,
@@ -139,7 +139,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     let (tx, mut rx) = mpsc::channel::<Arc<str>>(4);
     server.outboxes.lock().await.insert(conn_id, tx.clone());
 
-    let send_task = tokio::spawn(async move {
+    let mut send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             let message = tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned());
             if !matches!(tokio::time::timeout(std::time::Duration::from_secs(5), write.send(message)).await, Ok(Ok(()))) {
@@ -154,12 +154,18 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     let (mut messages, mut control_messages) = (0, 0);
     loop {
         let expires = server.clients.lock().await.get(&conn_id).and_then(|session| session.expires_at_ms);
-        let next = if let Some(expires) = expires {
-            let remaining = expires - now_ms();
-            if remaining <= 0 { break; }
-            tokio::time::timeout(std::time::Duration::from_millis(remaining as u64), read.next()).await.ok().flatten()
-        } else {
-            read.next().await
+        let remaining = expires.map(|expires| expires - now_ms());
+        if remaining.is_some_and(|ms| ms <= 0) { break; }
+        let receive = async {
+            if let Some(ms) = remaining {
+                tokio::time::timeout(std::time::Duration::from_millis(ms as u64), read.next()).await.ok().flatten()
+            } else {
+                read.next().await
+            }
+        };
+        let next = tokio::select! {
+            next = receive => next,
+            _ = &mut send_task => break,
         };
         let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = next else {
             if matches!(next, Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_) | tokio_tungstenite::tungstenite::Message::Pong(_)))) { continue; }
@@ -193,6 +199,27 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
 async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool, local_admin: bool) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if mtype == "renew_session" {
+        let renewed = async {
+            let player_id = server.clients.lock().await.get(&conn_id)?.player_id;
+            let current_uid = server.game.lock().await.players.get(&player_id)?.account_uid.clone()?;
+            let token = &m["idToken"];
+            let expires = account::Accounts::token_expiry(token)?;
+            let identity = server.accounts.identity(token).await.ok()??;
+            if identity.uid != current_uid { return None; }
+            {
+                let mut game = server.game.lock().await;
+                let player = game.players.get_mut(&player_id)?;
+                player.verified_admin_email = identity.verified_admin_email;
+            }
+            let mut clients = server.clients.lock().await;
+            let session = clients.get_mut(&conn_id).filter(|session| session.player_id == player_id)?;
+            session.expires_at_ms = Some(expires);
+            Some(expires)
+        }.await;
+        let _ = tx.send(json!({"type": "session_renewed", "expiresAt": renewed}).to_string().into()).await;
+        return;
+    }
     let mut account = None;
     let mut verified_admin_email = false;
     let mut saved = SavedStats::default();
@@ -307,9 +334,6 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             if alias.eq_ignore_ascii_case("JonuMon") {
                 return send_error(tx, "The JonuMon admin name is reserved.").await;
             }
-            if matches!(server.accounts.name_owner(alias).await, Ok(Some(_))) {
-                return send_error(tx, "That name is registered. Sign in or choose a different guest name.").await;
-            }
             let Some(token) = m["guestStats"].as_str().filter(|key| key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit())) else {
                 return send_error(tx, "Guest profile missing. Refresh the page and try again.").await;
             };
@@ -317,15 +341,25 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             let namespace = if lan_guest_only { "lan-guest" } else { "guest" };
             (format!("{alias} [Guest #{conn_id}]"), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
         };
-        let cloud = if account.is_some() {
-            match server.accounts.parkour_save(&progress_key).await {
-                Ok(saved) => saved,
-                Err(e) => return send_error(tx, e).await,
-            }
-        } else { None };
-        let _moderation = server.moderation_gate.lock().await;
+        let _moderation = server.moderation_gate.read().await;
         let key = moderation::key(account.as_deref(), guest_stats_key.as_deref());
-        let state = match server.accounts.moderation(&key).await {
+        let signed_data = async {
+            match account.as_deref() {
+                Some(uid) => tokio::try_join!(server.accounts.load(uid), server.accounts.parkour_save(&progress_key)),
+                None => Ok((SavedStats::default(), None)),
+            }
+        };
+        let guest_name_registered = async {
+            if account.is_some() { return false; }
+            let alias = m["name"].as_str().unwrap_or("");
+            matches!(server.accounts.name_owner(alias).await, Ok(Some(_)))
+        };
+        let (state, signed_data, guest_name_registered) =
+            tokio::join!(server.accounts.moderation(&key), signed_data, guest_name_registered);
+        if guest_name_registered {
+            return send_error(tx, "That name is registered. Sign in or choose a different guest name.").await;
+        }
+        let state = match state {
             Ok(state) if state.ban_until > now_ms() => {
                 return send_error(tx, &moderation::ban_message(state.ban_until)).await;
             }
@@ -335,12 +369,10 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         let admin = local_admin || account.as_deref().is_some_and(|uid| {
             verified_admin_email || state.admin || moderation::owner(uid, &name)
         });
-        if let Some(uid) = &account {
-            match server.accounts.load(uid).await {
-                Ok(stats) => saved = stats,
-                Err(error) => return send_error(tx, error).await,
-            }
-        }
+        let cloud = match signed_data {
+            Ok((stats, cloud)) => { saved = stats; cloud }
+            Err(error) => return send_error(tx, error).await,
+        };
         let player_id = {
             let mut g = server.game.lock().await;
             if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name) || (account.is_some() && p.account_uid == account) || (guest_stats_key.is_some() && p.guest_stats_key == guest_stats_key)) {
@@ -393,7 +425,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             if server_id == "parkour" { g.command(id, "/parkour"); }
             id
         };
-        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved, "admin": admin }).to_string().into()).await;
+        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved, "admin": admin, "expiresAt": expires_at_ms, "arenaVersion": world::arena_version() }).to_string().into()).await;
         server.clients.lock().await.insert(conn_id, ClientSession { player_id, expires_at_ms });
         return;
     }
@@ -712,7 +744,7 @@ async fn main() {
         accounts: Arc::new(account::Accounts::for_server(&root).await.expect("open account storage")),
         root: root.clone(),
         game: Mutex::new(game),
-        moderation_gate: Mutex::new(()),
+        moderation_gate: RwLock::new(()),
         clients: Mutex::new(HashMap::new()),
         outboxes: Mutex::new(HashMap::new()),
         stats,
@@ -775,6 +807,7 @@ async fn main() {
 
     loop {
         let (stream, peer) = listener.accept().await.unwrap();
+        let _ = stream.set_nodelay(true);
         let io = TokioIo::new(stream);
         let server = server.clone();
         tokio::spawn(async move {

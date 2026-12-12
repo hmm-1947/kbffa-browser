@@ -51,6 +51,9 @@ export function loadParkour() {
         world.markAll()
       }
     }
-  })()
+  })().catch(error => {
+    cached = null
+    throw error
+  })
   return cached
 }

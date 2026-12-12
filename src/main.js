@@ -27,6 +27,8 @@ import { chatCompletion } from './chat-completion.js'
 import { mountTouchControls } from './touch.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
+const SNAPSHOT_STALL_MS = 2000
+const RECONNECT_TIMEOUT_MS = 15000
 const lerpAngle = (a, b, t) => {
   let d = b - a
   while (d > Math.PI) d -= Math.PI * 2
@@ -787,6 +789,8 @@ async function main() {
   let joinedAccount = null
   let joinedAdmin = false
   let reconnectTimer
+  let renewSessionTimer
+  let pendingJoin = null
   const connectionStatus = document.getElementById('connectionStatus')
   const sendLoadout = () => {
     if (online && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'loadout', hotbar: settings.hotbar.join(','), block: settings.placeBlock }))
@@ -800,6 +804,10 @@ async function main() {
   let inputSeq = 0
   let placeSeq = 0
   let lastNetworkSnapshot = performance.now()
+  let lastServerSnapshot = lastNetworkSnapshot
+  let predictingDuringStall = false
+  const snapshotIsFresh = () => receivedMapSnapshot && socket?.readyState === WebSocket.OPEN
+    && performance.now() - lastServerSnapshot <= SNAPSHOT_STALL_MS
   let previousNetworkPlayers = new Map()
 
   const serverList = document.getElementById('serverList')
@@ -1047,10 +1055,11 @@ async function main() {
     return guestStatsToken
   }
   let joinedAlias = ''
-  const sendAccountMessage = async (ws, message) => {
+  const sendAccountMessage = async (ws, message, forceTokenRefresh = false) => {
     try {
-      const { uid, idToken } = await accountToken()
+      const { uid, idToken } = await accountToken(forceTokenRefresh)
       if (activeServer && uid !== joinedAccount) {
+        connectionStatus.hidden = false
         connectionStatus.textContent = 'Your sign-in changed. Return to the server list to join again.'
         return
       }
@@ -1060,7 +1069,9 @@ async function main() {
         ws.send(JSON.stringify({ ...message, idToken, guestStats }))
       }
     } catch (error) {
-      joinError.textContent = error.message
+      if (ws !== socket) return
+      if (pendingJoin === message) pendingJoin = null
+      if (!forceTokenRefresh) joinError.textContent = error.message
     }
   }
   for (const ev of ['input', 'keyup', 'click', 'focus', 'blur', 'select']) playerName.addEventListener(ev, () => { caretOn = true; renderName() })
@@ -1075,15 +1086,12 @@ async function main() {
     joinServer.disabled = !selectedServer
   }
   const joinSelected = () => {
-    if (!selectedServer) return
+    if (!selectedServer || pendingJoin) return
     moderationNotice = null
-    joinError.textContent = ''
-    if (!socket || socket.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server...')
-    const server = selectedServer
-    adBreakThen('start', 'join-server', () => {
-      if (socket?.readyState !== WebSocket.OPEN) return (joinError.textContent = 'Connecting to server...')
-      sendAccountMessage(socket, { type: 'join', server, name: playerName.value.trim() })
-    })
+    pendingJoin = { type: 'join', server: selectedServer, name: playerName.value.trim() }
+    joinError.textContent = 'Joining server...'
+    if (pendingJoin.server === 'parkour') ensureParkourMap()
+    if (socket?.readyState === WebSocket.OPEN) sendAccountMessage(socket, pendingJoin)
   }
   const drawServers = (servers) => {
     const rows = []
@@ -1319,33 +1327,64 @@ async function main() {
   let receivedMapSnapshot = false
   let parkourMap = null
   let parkourLoading = null
+  let parkourRetryAt = 0
+  let arenaAssetVersion = null
+  let serverArenaVersion = null
+  let arenaLoading = null
+  let arenaRetryAt = 0
   let parkourAim = null
   let parkourUseTarget = null
+  const ensureParkourMap = () => {
+    if (parkourMap || parkourLoading || performance.now() < parkourRetryAt) return
+    parkourLoading = loadParkour().then(async (m) => {
+      await loadBlockTextures(m.textures)
+      atlas = buildAtlas()
+      atlas.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
+      chunkMat.map = atlas.texture
+      chunkMat.needsUpdate = true
+      waterMat.map = atlas.texture
+      waterMat.needsUpdate = true
+      shownEditorBlock = 0
+      for (const geometry of remoteBlockGeometry.values()) geometry.dispose()
+      remoteBlockGeometry.clear()
+      for (const model of [localModel, ...models.values()]) model.heldKey = null
+      cube.geometry.dispose()
+      cube.geometry = blockCubeGeometry(atlas, ID[C.PLACE_BLOCK])
+      parkourMap = m
+    }).catch(error => {
+      console.error(error)
+      parkourRetryAt = performance.now() + 2000
+    }).finally(() => { parkourLoading = null })
+  }
+  const ensureArenaAssets = () => {
+    if (arenaLoading || performance.now() < arenaRetryAt || arenaAssetVersion === serverArenaVersion) return
+    const version = serverArenaVersion
+    arenaLoading = loadArenas().then(freshArenas => {
+      arenas = freshArenas
+      arenaAssetVersion = version
+    }).catch(error => {
+      console.error(error)
+      arenaRetryAt = performance.now() + 2000
+    }).finally(() => { arenaLoading = null })
+  }
   const syncSnapshot = (snapshot) => {
-    const wantParkour = !!snapshot.players.find((s) => s.id === local.id)?.parkour
+    const player = snapshot.players.find(s => s.id === local.id)
+    if (!player) return
+    const wantParkour = !!player.parkour
+    activeServer = wantParkour ? 'parkour' : 'kbffa'
     if (wantParkour) parkour.receive(snapshot.events, local.id)
     if (wantParkour && !parkourMap) {
-      if (!parkourLoading) {
-        parkourLoading = loadParkour().then(async (m) => {
-          await loadBlockTextures(m.textures)
-          atlas = buildAtlas()
-          atlas.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
-          chunkMat.map = atlas.texture
-          chunkMat.needsUpdate = true
-          waterMat.map = atlas.texture
-          waterMat.needsUpdate = true
-          shownEditorBlock = 0
-          for (const geometry of remoteBlockGeometry.values()) geometry.dispose()
-          remoteBlockGeometry.clear()
-          for (const model of [localModel, ...models.values()]) model.heldKey = null
-          cube.geometry.dispose()
-          cube.geometry = blockCubeGeometry(atlas, ID[C.PLACE_BLOCK])
-          parkourMap = m
-        }).catch((e) => {
-          console.error(e)
-          parkourLoading = null
-        })
-      }
+      receivedMapSnapshot = false
+      ensureParkourMap()
+      connectionStatus.hidden = false
+      connectionStatus.textContent = 'Loading Parkour...'
+      return
+    }
+    if (!wantParkour && arenaAssetVersion !== serverArenaVersion) {
+      receivedMapSnapshot = false
+      ensureArenaAssets()
+      connectionStatus.hidden = false
+      connectionStatus.textContent = 'Loading arena...'
       return
     }
     const mapKey = wantParkour ? 'parkour' : snapshot.mapRevision
@@ -1439,7 +1478,11 @@ async function main() {
     }
     networkBlocks.clear()
     for (const [key, block] of nextBlocks) networkBlocks.set(key, block)
-    if (localSync) reconcileLocal(localSync.state, localSync.wasAlive)
+    if (localSync) {
+      if (predictingDuringStall) pendingInputs.length = 0
+      reconcileLocal(localSync.state, localSync.wasAlive && !predictingDuringStall)
+      predictingDuringStall = false
+    }
     const syncEntities = (target, states = []) => {
       const existing = new Map(target.map((entity) => [entity.id, entity]))
       target.length = 0
@@ -1460,29 +1503,37 @@ async function main() {
     if (snapshot.stats) local.stats = snapshot.stats
     if (blockPicker.classList.contains('show')) refreshChestSel()
   }
+  const renewSession = (ws) => {
+    if (socket !== ws || ws.readyState !== WebSocket.OPEN || !joinedAccount) return
+    sendAccountMessage(ws, { type: 'renew_session' }, true)
+    renewSessionTimer = setTimeout(() => renewSession(ws), 15000)
+  }
+  const scheduleSessionRenewal = (ws, expiresAt) => {
+    clearTimeout(renewSessionTimer)
+    if (!joinedAccount) return
+    const delay = Number.isFinite(expiresAt) ? Math.max(1000, expiresAt - Date.now() - 240000) : 15000
+    renewSessionTimer = setTimeout(() => renewSession(ws), delay)
+  }
   const connect = () => {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = new WebSocket(`${protocol}//${location.host}/ws`)
     socket = ws
-    ws.addEventListener('open', async () => {
-      if (!activeServer) {
-        requestProfile()
-        return
-      }
-      // Reconnecting after a server restart can change the arena files.
-      try {
-        const freshArenas = await loadArenas()
-        if (socket !== ws || ws.readyState !== WebSocket.OPEN) return
-        arenas = freshArenas
-        sendAccountMessage(ws, { type: 'join', server: activeServer, name: joinedAlias })
-      } catch {
-        if (socket === ws) ws.close()
-      }
+    lastServerSnapshot = performance.now()
+    const openTimer = setTimeout(() => {
+      if (socket === ws && ws.readyState === WebSocket.CONNECTING) reconnect()
+    }, RECONNECT_TIMEOUT_MS)
+    ws.addEventListener('open', () => {
+      clearTimeout(openTimer)
+      lastServerSnapshot = performance.now()
+      if (activeServer) sendAccountMessage(ws, { type: 'join', server: activeServer, name: joinedAlias })
+      else if (pendingJoin) sendAccountMessage(ws, pendingJoin)
+      else requestProfile()
     })
     ws.addEventListener('message', ({ data }) => {
       if (socket !== ws) return
       const message = JSON.parse(data)
-      if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'servers') { drawServers(message.servers); if (!pendingJoin) joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'session_renewed') scheduleSessionRenewal(ws, message.expiresAt)
       if (message.type === 'command_result') {
         if (typeof message.creative === 'boolean' && local.creative !== message.creative) {
           local.creative = message.creative
@@ -1508,6 +1559,7 @@ async function main() {
         return
       }
       if (message.type === 'error') {
+        pendingJoin = null
         if (renameScreen.classList.contains('show')) showRenameError(message.message)
         else joinError.textContent = message.message
       }
@@ -1517,13 +1569,19 @@ async function main() {
       }
 
       if (message.type === 'joined') {
+        pendingJoin = null
         joinedAccount = message.accountId ?? null
         joinedAdmin = message.admin === true
         local.creative = false
         local.creativeSlots = null
         local.flying = false
         activeServer = message.server
+        if (Number.isFinite(message.expiresAt)) scheduleSessionRenewal(ws, message.expiresAt)
+        serverArenaVersion = message.arenaVersion ?? arenaAssetVersion
+        arenaAssetVersion ??= serverArenaVersion
+        ensureArenaAssets()
         lastNetworkSnapshot = performance.now()
+        lastServerSnapshot = lastNetworkSnapshot
         receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
@@ -1534,8 +1592,10 @@ async function main() {
         sendSkin()
       }
       if (online && message.type === 'snapshot') {
+        lastServerSnapshot = performance.now()
         syncSnapshot(message)
-        connectionStatus.hidden = true
+        lastServerSnapshot = performance.now()
+        if (receivedMapSnapshot) connectionStatus.hidden = true
       }
       if (message.type === 'block_purchase') {
         if (message.error) blockShopStatus.textContent = message.error
@@ -1562,6 +1622,7 @@ async function main() {
       }
     })
     ws.addEventListener('close', () => {
+      clearTimeout(openTimer)
       if (socket === ws) reconnect()
     })
   }
@@ -1569,6 +1630,7 @@ async function main() {
     const old = socket
     socket = null
     old?.close()
+    clearTimeout(renewSessionTimer)
     if (activeServer) {
       receivedMapSnapshot = false
       connectionStatus.hidden = false
@@ -1576,7 +1638,6 @@ async function main() {
     } else joinError.textContent = 'Connecting to server...'
     clearTimeout(reconnectTimer)
     reconnectTimer = setTimeout(() => {
-      lastNetworkSnapshot = performance.now()
       connect()
     }, 1000)
   }
@@ -2093,7 +2154,7 @@ async function main() {
   let editorPaletteIds = []
   let editorVisibleCount = 72
   const sendMapEdit = (action, block) => {
-    if (!local.creative || socket?.readyState !== WebSocket.OPEN || !receivedMapSnapshot) return
+    if (!local.creative || !snapshotIsFresh()) return
     socket.send(JSON.stringify({
       type: 'map_editor', action, block, parkour: !!game.map?.parkour,
       mapRevision: game.mapRevision ?? 0, yaw: local.yaw, pitch: local.pitch, slot: local.slot
@@ -2857,15 +2918,27 @@ async function main() {
   }
 
   const onlineTick = (rec) => {
-    const silence = performance.now() - lastNetworkSnapshot
-    if (!receivedMapSnapshot || silence > 750 || socket?.readyState !== WebSocket.OPEN) {
+    const silence = performance.now() - lastServerSnapshot
+    if (socket && silence > RECONNECT_TIMEOUT_MS) reconnect()
+    if (!snapshotIsFresh()) {
       local.act.attack = local.act.useClick = local.act.usePending = false
+      local.act.useHeld = false
       parkourUseTarget = null
-      if (silence > 750 && connectionStatus.hidden) {
+      if (receivedMapSnapshot && silence > SNAPSHOT_STALL_MS && connectionStatus.hidden) {
         connectionStatus.hidden = false
-        connectionStatus.textContent = 'Waiting for server...'
+        connectionStatus.textContent = 'Connection interrupted. Movement is local.'
       }
-      if (socket && silence > 5000) reconnect()
+      if (game.mapKey !== undefined && local.alive) {
+        predictingDuringStall = true
+        applyFlightToggle(rec.toggleFlight)
+        game.move(local, false, false)
+        const serverPose = previousNetworkPlayers.get(local.id)
+        if (local.pos.y < C.VOID_Y && serverPose) {
+          Object.assign(local.pos, serverPose.pos)
+          Object.assign(local.prev, serverPose.pos)
+          Object.assign(local.vel, { x: 0, y: 0, z: 0 })
+        }
+      }
       return
     }
     const act = local.act

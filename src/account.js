@@ -47,13 +47,13 @@ export function setupAccount(label, error, onUser, confirmSignOut) {
       button.disabled = false
     }
   })
-  return async () => {
+  return async (forceRefresh = false) => {
     await ready
     const user = account?.currentUser
     if (!user && pending) throw new Error('Finish signing in before joining.')
     if (!user) return { uid: null }
     try {
-      return { uid: user.uid, idToken: await user.getIdToken() }
+      return { uid: user.uid, idToken: await user.getIdToken(forceRefresh) }
     } catch {
       throw new Error('Your Google session needs to be refreshed. Sign out and sign in again.')
     }
