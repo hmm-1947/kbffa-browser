@@ -22,6 +22,7 @@ import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth
 import { playSound } from './sounds.js'
 import { setupAccount } from './account.js'
 import { TabList, coffeeLink } from './tablist.js'
+import { chatCompletion } from './chat-completion.js'
 import { mountTouchControls } from './touch.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
@@ -80,7 +81,6 @@ async function main() {
   const fpsCounter = document.getElementById('fpsCounter')
   const btnShowFps = document.getElementById('btnShowFps')
   const tabList = new TabList(document.getElementById('hud'))
-  document.getElementById('serverCoffee').appendChild(coffeeLink())
   document.getElementById('pauseCoffee').appendChild(coffeeLink())
   hud.setHotbarSwapHandler((a, b) => {
     const h = [...settings.hotbar]
@@ -722,6 +722,7 @@ async function main() {
   const chatInput = document.getElementById('chatInput')
   const chatBox = document.getElementById('chatBox')
   const chatView = document.getElementById('chatView')
+  const chatSuggestions = document.getElementById('chatSuggestions')
 
   // Render all static menu text with Minecraft's own bitmap font (the same
   // ascii.png glyph atlas the game already uses for the HUD) instead of a
@@ -765,6 +766,7 @@ async function main() {
   let online = false
   let activeServer = null
   let joinedAccount = null
+  let joinedAdmin = false
   let reconnectTimer
   const connectionStatus = document.getElementById('connectionStatus')
   const sendLoadout = () => {
@@ -973,8 +975,10 @@ async function main() {
     signedIn = Boolean(user)
     slProfile.hidden = !user
     if (user) {
-      profilePic.src = user.photoURL || ''
-      profilePic.style.visibility = user.photoURL ? '' : 'hidden'
+      profilePic.hidden = !user.photoURL
+      if (user.photoURL) profilePic.src = user.photoURL
+      else profilePic.removeAttribute('src')
+      if (!profile) mcSet(profileName, user.displayName || 'Signed in with Google', '#ffffff')
       requestProfile()
     } else {
       profile = null
@@ -1433,6 +1437,7 @@ async function main() {
       const message = JSON.parse(data)
       if (message.type === 'servers') { drawServers(message.servers); joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
       if (message.type === 'command_result') addChatLine(message.message)
+      if (message.type === 'admin_status') joinedAdmin = message.admin === true
       if (message.type === 'moderation_removed') {
         sessionStorage.setItem('kbffaModerationNotice', message.message)
         location.reload()
@@ -1449,6 +1454,7 @@ async function main() {
 
       if (message.type === 'joined') {
         joinedAccount = message.accountId ?? null
+        joinedAdmin = message.admin === true
         activeServer = message.server
         lastNetworkSnapshot = performance.now()
         receivedMapSnapshot = false
@@ -1695,8 +1701,53 @@ async function main() {
   let chatFocusAt = 0
   let chatViewKey = ''
   let chatViewText = null
+  let completion = null
+  let completionKey = ''
+  let completionIndex = 0
+  const renderCompletions = () => {
+    chatSuggestions.replaceChildren()
+    chatSuggestions.hidden = !completion
+    chatInput.removeAttribute('aria-activedescendant')
+    if (!completion) return
+    const first = Math.max(0, completionIndex - 5)
+    for (const [offset, match] of completion.matches.slice(first, first + 6).entries()) {
+      const index = first + offset
+      const row = document.createElement('div')
+      row.id = `chatSuggestion${index}`
+      row.setAttribute('role', 'option')
+      row.setAttribute('aria-selected', String(index === completionIndex))
+      row.setAttribute('aria-label', match)
+      row.appendChild(mcText(match, index === completionIndex ? '#ffff55' : '#ffffff'))
+      row.addEventListener('mousedown', event => event.preventDefault())
+      row.addEventListener('click', () => applyCompletion(match))
+      chatSuggestions.appendChild(row)
+      if (index === completionIndex) chatInput.setAttribute('aria-activedescendant', row.id)
+    }
+  }
+  const updateCompletions = () => {
+    const caret = chatInput.selectionStart
+    const next = chatOpen && caret === chatInput.selectionEnd
+      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin)
+      : null
+    const key = next ? JSON.stringify(next) : ''
+    if (key === completionKey) return
+    completionKey = key
+    completion = next
+    completionIndex = 0
+    renderCompletions()
+  }
+  const applyCompletion = (match) => {
+    const { start, end } = completion
+    const suffix = chatInput.value.slice(end)
+    const replace = match + (suffix.startsWith(' ') ? '' : ' ')
+    chatInput.setRangeText(replace, start, end, 'end')
+    if (suffix.startsWith(' ')) chatInput.setSelectionRange(start + match.length + 1, start + match.length + 1)
+    chatFocusAt = performance.now()
+    renderChatInput()
+  }
   const renderChatInput = () => {
     if (!chatOpen) return
+    updateCompletions()
     const s = guiS()
     const v = chatInput.value
     const ss = chatInput.selectionStart ?? v.length
@@ -1831,6 +1882,7 @@ async function main() {
       else game.command(msg, local.id)
     }
     chatOpen = false
+    updateCompletions()
     chatScroll = 0
     chatNewSince = false
     chatBox.classList.remove('show')
@@ -1866,7 +1918,17 @@ async function main() {
   }
   chatInput.addEventListener('keydown', (e) => {
     e.stopPropagation()
-    if (e.key === 'Enter') closeChat(true)
+    if (e.isComposing) return
+    updateCompletions()
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      if (completion) applyCompletion(completion.matches[completionIndex])
+    } else if (completion && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault()
+      const count = completion.matches.length
+      completionIndex = (completionIndex + (e.key === 'ArrowUp' ? -1 : 1) + count) % count
+      renderCompletions()
+    } else if (e.key === 'Enter') closeChat(true)
     else if (e.key === 'Escape') { e.preventDefault(); closeChat(false) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveInHistory(-1) }
     else if (e.key === 'ArrowDown') { e.preventDefault(); moveInHistory(1) }

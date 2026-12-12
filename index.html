@@ -39,7 +39,7 @@
   </div>
   <div id="connectionStatus" role="status" hidden></div>
   <div id="menu">
-    <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="serverCoffee" class="sl-coffee"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
+    <div class="sl-header"><div id="slTitle" class="sl-title"></div><div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div></div>
     <button id="skinButton" type="button" class="mc-btn sl-skin sl-w74">Skin...</button>
     <div id="serverList" class="sl-list" tabindex="-1"></div>
     <div id="slScroll" class="sl-sb"><div class="sl-sb-thumb"></div></div>
@@ -186,7 +186,7 @@
   <div id="heCursor" class="he-cursor"></div>
   <div id="chatWrap">
     <div id="chatLog"></div>
-    <div id="chatBox"><input id="chatInput" type="text" enterkeyhint="send" maxlength="256" autocomplete="off" spellcheck="false"><div id="chatView"></div></div>
+    <div id="chatBox"><input id="chatInput" type="text" enterkeyhint="send" maxlength="256" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="chatSuggestions"><div id="chatView"></div><div id="chatSuggestions" role="listbox" aria-label="Command suggestions" hidden></div></div>
   </div>
   <script type="module" src="/src/main.js"></script>
 </body>

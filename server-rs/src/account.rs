@@ -15,6 +15,13 @@ const API: &str = "https://firestore.googleapis.com/v1";
 const SCOPE: &str = "https://www.googleapis.com/auth/datastore";
 const AUDIENCE: &str = "//iam.googleapis.com/projects/911876914142/locations/global/workloadIdentityPools/kbffa-vercel/providers/production";
 type Result<T> = std::result::Result<T, &'static str>;
+const ADMIN_EMAIL: &str = "jonathanbiju2010@gmail.com";
+
+#[derive(Clone)]
+pub struct Identity {
+    pub uid: String,
+    pub verified_admin_email: bool,
+}
 
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 pub struct Moderation {
@@ -35,7 +42,7 @@ pub struct Accounts {
     token: Mutex<Option<(Instant, String)>>,
     adc: OnceCell<Arc<dyn gcp_auth::TokenProvider>>,
     runtime_identity: std::sync::RwLock<Option<String>>,
-    verified: std::sync::Mutex<std::collections::HashMap<String, (Instant, String)>>,
+    verified: std::sync::Mutex<std::collections::HashMap<String, (Instant, Identity)>>,
     profiles: std::sync::Mutex<std::collections::HashMap<String, (Option<String>, i64)>>,
     owners: std::sync::Mutex<std::collections::HashMap<String, (Instant, Option<String>)>>,
 }
@@ -207,16 +214,16 @@ impl Accounts {
         claims["exp"].as_i64()?.checked_mul(1000).filter(|expiry| *expiry > crate::now_ms())
     }
 
-    pub async fn identity(&self, token: &Value) -> Result<Option<String>> {
+    pub async fn identity(&self, token: &Value) -> Result<Option<Identity>> {
         if token.is_null() {
             return Ok(None);
         }
         let invalid = "Google session expired or invalid. Sign in again.";
         Self::token_expiry(token).ok_or(invalid)?;
         let token = token.as_str().ok_or(invalid)?;
-        if let Some((until, uid)) = self.verified.lock().unwrap().get(token) {
+        if let Some((until, identity)) = self.verified.lock().unwrap().get(token) {
             if *until > Instant::now() {
-                return Ok(Some(uid.clone()));
+                return Ok(Some(identity.clone()));
             }
         }
         let payload = token.split('.').nth(1).ok_or(invalid)?;
@@ -241,8 +248,9 @@ impl Accounts {
             .error_for_status()
             .map_err(|_| invalid)?;
         let user: Value = response.json().await.map_err(|_| invalid)?;
-        let uid = user["users"][0]["localId"].as_str().ok_or(invalid)?;
-        if user["users"][0]["disabled"] == true
+        let user = &user["users"][0];
+        let uid = user["localId"].as_str().ok_or(invalid)?;
+        if user["disabled"] == true
             || claims["sub"] != uid
             || uid.is_empty()
             || uid.len() > 128
@@ -256,8 +264,13 @@ impl Accounts {
         if verified.len() > 5000 {
             verified.retain(|_, (until, _)| *until > Instant::now());
         }
-        verified.insert(token.to_owned(), (Instant::now() + Duration::from_secs(ttl), uid.to_owned()));
-        Ok(Some(uid.to_owned()))
+        let identity = Identity {
+            uid: uid.to_owned(),
+            verified_admin_email: user["emailVerified"] == true
+                && user["email"].as_str().is_some_and(|email| email.eq_ignore_ascii_case(ADMIN_EMAIL)),
+        };
+        verified.insert(token.to_owned(), (Instant::now() + Duration::from_secs(ttl), identity.clone()));
+        Ok(Some(identity))
     }
 
     pub fn observe_request(&self, headers: &hyper::HeaderMap) {
@@ -449,11 +462,12 @@ impl Accounts {
         Ok(owner)
     }
 
-    pub async fn claim_name(&self, uid: &str, old: Option<&str>, name: &str, now: i64) -> Result<()> {
+    pub async fn claim_name(&self, uid: &str, old: Option<&str>, name: &str, now: i64, verified_admin_email: bool) -> Result<()> {
         if old.is_some_and(|old| old.eq_ignore_ascii_case("JonuMon")) && !name.eq_ignore_ascii_case("JonuMon") {
             return Err("The JonuMon admin name is reserved.");
         }
         if name.eq_ignore_ascii_case("JonuMon")
+            && !verified_admin_email
             && !std::env::var("KBFFA_ADMIN_UID").ok().is_some_and(|admin| admin == uid)
         {
             return Err("The JonuMon admin name is reserved.");

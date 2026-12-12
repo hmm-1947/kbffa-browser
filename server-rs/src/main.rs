@@ -193,10 +193,14 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let mut account = None;
+    let mut verified_admin_email = false;
     let mut saved = SavedStats::default();
     if matches!(mtype, "join" | "list" | "profile" | "rename") && m.get("idToken").is_some() {
         let result = async {
-            account = server.accounts.identity(&m["idToken"]).await?;
+            if let Some(identity) = server.accounts.identity(&m["idToken"]).await? {
+                verified_admin_email = identity.verified_admin_email;
+                account = Some(identity.uid);
+            }
             if let Some(uid) = &account {
                 if mtype == "list" {
                     let (stats, profile) = tokio::join!(server.accounts.load(uid), server.accounts.profile(uid));
@@ -242,7 +246,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 Err(e) => return send_error(tx, e).await,
                 _ => {}
             }
-            if let Err(e) = server.accounts.claim_name(uid, current.as_deref(), &name, now).await {
+            if let Err(e) = server.accounts.claim_name(uid, current.as_deref(), &name, now, verified_admin_email).await {
                 return send_error(tx, e).await;
             }
             current = Some(name);
@@ -281,7 +285,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                     if !valid_name(name) {
                         return send_error(tx, "Name must start with a letter and use only letters, numbers, or _.").await;
                     }
-                    if let Err(e) = server.accounts.claim_name(uid, None, name, now_ms()).await {
+                    if let Err(e) = server.accounts.claim_name(uid, None, name, now_ms(), verified_admin_email).await {
                         return send_error(tx, e).await;
                     }
                     name.to_owned()
@@ -320,13 +324,16 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         } else { None };
         let _moderation = server.moderation_gate.lock().await;
         let key = moderation::key(account.as_deref(), guest_stats_key.as_deref());
-        let rank = match server.accounts.moderation(&key).await {
+        let state = match server.accounts.moderation(&key).await {
             Ok(state) if state.ban_until > now_ms() => {
                 return send_error(tx, &moderation::ban_message(state.ban_until)).await;
             }
             Err(error) => return send_error(tx, error).await,
-            Ok(state) => state.rank,
+            Ok(state) => state,
         };
+        let admin = account.as_deref().is_some_and(|uid| {
+            verified_admin_email || state.admin || moderation::owner(uid, &name)
+        });
         if let Some(uid) = &account {
             match server.accounts.load(uid).await {
                 Ok(stats) => saved = stats,
@@ -361,7 +368,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             }
             if let Some(p) = g.players.get_mut(&id) {
                 p.progress_key = progress_key;
-                p.rank = rank;
+                p.rank = state.rank;
+                p.verified_admin_email = verified_admin_email;
                 p.guest_stats_key = guest_stats_key;
                 p.progress_writer = writer;
                 if let Some(uid) = &account {
@@ -383,7 +391,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             if server_id == "parkour" { g.command(id, "/parkour"); }
             id
         };
-        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved }).to_string().into()).await;
+        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved, "admin": admin }).to_string().into()).await;
         server.clients.lock().await.insert(conn_id, ClientSession { player_id, expires_at_ms });
         return;
     }
@@ -398,7 +406,12 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     if mtype == "chat" {
         if let Some(text) = m["text"].as_str() {
             let text: String = text.chars().take(256).filter(|c| *c != '\u{a7}').collect();
-            if let Some(command) = moderation::Command::parse(&text) {
+            let vote = server.game.lock().await.map_vote_command(player_id, &text);
+            if let Some(reply) = vote {
+                if let Some(message) = reply {
+                    let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
+                }
+            } else if let Some(command) = moderation::Command::parse(&text) {
                 let message = match command {
                     Ok(command) => moderation::execute(server, player_id, command).await
                         .unwrap_or_else(|error| error),

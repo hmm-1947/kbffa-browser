@@ -1,5 +1,6 @@
 use rand::Rng;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use crate::blocks::{id_of, sound_of};
 use crate::config::*;
@@ -86,6 +87,7 @@ impl Default for PlayerStats {
 
 pub struct Player {
     pub account_uid: Option<String>,
+    pub verified_admin_email: bool,
     pub guest_stats_key: Option<String>,
     pub skin: Option<String>,
     pub skin_revision: u32,
@@ -157,6 +159,7 @@ impl Player {
             name,
             rank: None,
             account_uid: None,
+            verified_admin_email: false,
             guest_stats_key: None,
             skin: None,
             skin_revision: 0,
@@ -315,6 +318,16 @@ pub struct Spawn {
     pub z: f64,
 }
 
+struct MapVote {
+    eligible: HashSet<u64>,
+    ballots: HashMap<u64, bool>,
+    deadline: Instant,
+}
+
+fn required_map_votes(players: usize) -> usize {
+    (players * 3).div_ceil(5)
+}
+
 pub struct Game {
     pub world: World,
     pub parkour: World,
@@ -323,6 +336,7 @@ pub struct Game {
     pub progress: crate::progress::Shared,
     pub map_revision: u64,
     pub next_rotation: std::time::Instant,
+    map_vote: Option<MapVote>,
     pub spawn: Spawn,
     pub players: HashMap<u64, Player>,
     pub arrows: Vec<Projectile>,
@@ -350,6 +364,7 @@ impl Game {
             progress: Default::default(),
             map_revision: 0,
             next_rotation: std::time::Instant::now() + std::time::Duration::from_secs(600),
+            map_vote: None,
             spawn: Spawn { x: 0.5, y: spawn_y, z: 0.5 },
             players: HashMap::new(),
             arrows: Vec::new(),
@@ -514,7 +529,8 @@ impl Game {
         self.events.push(GameEvent::simple("respawn", p.id));
     }
 
-    pub(crate) fn change_map(&mut self) {
+    fn change_map(&mut self) {
+        self.map_vote = None;
         self.map_revision += 1;
         let (name, spawn_y) = build_map(&mut self.world, self.map_revision as usize);
         self.spawn.y = spawn_y;
@@ -543,10 +559,90 @@ impl Game {
         self.world_chat(false, format!("Map changed to {name}"));
     }
 
+    fn arena_voter(player: &Player) -> bool {
+        !player.parkour && !player.is_bot
+    }
+
+    fn check_map_vote(&mut self) {
+        let Some(vote) = &self.map_vote else { return; };
+        let reason = if Instant::now() >= vote.deadline {
+            "Map vote expired."
+        } else if self.players.values().filter(|p| Self::arena_voter(p)).count() != vote.eligible.len()
+            || vote.eligible.iter().any(|id| !self.players.get(id).is_some_and(Self::arena_voter))
+        {
+            "Map vote canceled because the arena roster changed. Use /changemap to start a new one."
+        } else {
+            return;
+        };
+        self.map_vote = None;
+        self.world_chat(false, reason.into());
+    }
+
+    pub(crate) fn map_vote_command(&mut self, id: u64, text: &str) -> Option<Option<&'static str>> {
+        let mut words = text.split_whitespace();
+        let command = words.next()?;
+        let start = command.eq_ignore_ascii_case("/changemap");
+        if !start && !command.eq_ignore_ascii_case("/vote") { return None; }
+        if !self.players.get(&id).is_some_and(Self::arena_voter) {
+            return Some(Some("Map votes are available in the KBFFA arena."));
+        }
+        self.check_map_vote();
+        let reply = if start {
+            if words.next().is_some() { return Some(Some("Usage: /changemap")); }
+            self.start_map_vote(id)
+        } else {
+            match (words.next(), words.next()) {
+                (Some(choice), None) if choice.eq_ignore_ascii_case("yes") => self.cast_map_vote(id, true),
+                (Some(choice), None) if choice.eq_ignore_ascii_case("no") => self.cast_map_vote(id, false),
+                _ => Some("Usage: /vote yes or /vote no"),
+            }
+        };
+        Some(reply)
+    }
+
+    fn start_map_vote(&mut self, id: u64) -> Option<&'static str> {
+        if self.map_vote.is_some() {
+            return Some("A map vote is already open. Use /vote yes or /vote no.");
+        }
+        let eligible: HashSet<_> = self.players.values().filter(|p| Self::arena_voter(p)).map(|p| p.id).collect();
+        if eligible.len() == 1 {
+            self.change_map();
+            return None;
+        }
+        let required = required_map_votes(eligible.len());
+        let name = &self.players[&id].name;
+        self.world_chat(false, format!("\u{a7}eMap vote started by {name}. Yes: 1/{required} required."));
+        self.world_chat(false, "Vote with /vote yes or /vote no within 30 seconds.".into());
+        self.map_vote = Some(MapVote {
+            eligible,
+            ballots: HashMap::from([(id, true)]),
+            deadline: Instant::now() + Duration::from_secs(30),
+        });
+        None
+    }
+
+    fn cast_map_vote(&mut self, id: u64, yes: bool) -> Option<&'static str> {
+        let Some(vote) = &mut self.map_vote else { return Some("There is no active map vote."); };
+        if vote.ballots.contains_key(&id) { return Some("You already voted."); }
+        vote.ballots.insert(id, yes);
+        let count = vote.ballots.values().filter(|&&yes| yes).count();
+        let required = required_map_votes(vote.eligible.len());
+        let remaining = vote.eligible.len() - vote.ballots.len();
+        if count + remaining < required {
+            self.map_vote = None;
+            self.world_chat(false, "Map vote failed. At least 60% of the arena must vote yes.".into());
+            return None;
+        }
+        self.world_chat(false, format!("\u{a7}eMap vote: {count}/{required} yes required."));
+        if count >= required { self.change_map(); }
+        None
+    }
+
     pub fn update(&mut self) {
         if std::time::Instant::now() >= self.next_rotation {
             self.change_map();
         }
+        self.check_map_vote();
         self.time += 1;
         let ids: Vec<u64> = self.players.keys().copied().collect();
         for id in ids {
@@ -1694,6 +1790,48 @@ mod tests {
         game.tick_player(id);
         assert_eq!(game.players[&id].input_ack, 1);
         assert_eq!(game.players[&id].queue.len(), 9);
+    }
+
+    #[test]
+    fn map_vote_requires_sixty_percent_and_counts_each_player_once() {
+        let mut game = Game::new();
+        let parkour = game.add_player("Parkour".into());
+        game.players.get_mut(&parkour).unwrap().parkour = true;
+        let players: Vec<_> = (0..10).map(|i| game.add_player(format!("Voter{i}"))).collect();
+        assert_eq!(game.map_vote_command(players[0], "/changemap"), Some(None));
+        assert!(matches!(game.map_vote_command(players[1], "/changemap"), Some(Some(_))));
+        assert!(matches!(game.map_vote_command(parkour, "/vote yes"), Some(Some(_))));
+        assert_eq!(game.map_vote_command(players[9], "/vote no"), Some(None));
+        for &id in &players[1..5] {
+            assert_eq!(game.map_vote_command(id, "/vote yes"), Some(None));
+        }
+        assert!(matches!(game.map_vote_command(players[1], "/vote yes"), Some(Some(_))));
+        assert_eq!(game.map_revision, 0);
+        assert!(matches!(game.map_vote_command(players[9], "/vote yes"), Some(Some(_))));
+        assert_eq!(game.map_vote_command(players[5], "/vote yes"), Some(None));
+        assert_eq!(game.map_revision, 1);
+        assert!(game.map_vote.is_none());
+    }
+
+    #[test]
+    fn two_player_vote_can_fail_and_solo_can_switch_immediately() {
+        let mut game = Game::new();
+        let first = game.add_player("First".into());
+        let second = game.add_player("Second".into());
+        game.map_vote_command(first, "/changemap");
+        game.map_vote_command(second, "/vote no");
+        assert!(game.map_vote.is_none());
+        assert_eq!(game.map_revision, 0);
+        game.map_vote_command(first, "/changemap");
+        game.map_vote_command(second, "/vote yes");
+        assert_eq!(game.map_revision, 1);
+        game.map_vote_command(first, "/changemap");
+        game.remove_player(second);
+        game.check_map_vote();
+        assert!(game.map_vote.is_none());
+        assert_eq!(game.map_revision, 1);
+        game.map_vote_command(first, "/changemap");
+        assert_eq!(game.map_revision, 2);
     }
 
     #[test]

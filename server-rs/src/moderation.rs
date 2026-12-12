@@ -46,7 +46,6 @@ pub fn coin_balance(balance: i64, amount: i64) -> Result<i64, &'static str> {
 }
 
 pub enum Command<'a> {
-    ChangeMap,
     Give(&'a str, i64),
     Kick(&'a str),
     Ban(&'a str, i64),
@@ -60,8 +59,6 @@ impl<'a> Command<'a> {
         let command = words.next()?.to_ascii_lowercase();
         let args: Vec<_> = words.collect();
         Some(match (command.as_str(), args.as_slice()) {
-            ("/changemap", []) => Ok(Self::ChangeMap),
-            ("/changemap", _) => Err("Usage: /changemap"),
             ("/give", [coin, name, amount]) if coin.eq_ignore_ascii_case("coin") => {
                 amount.parse().ok().filter(|amount| (1..=MAX_COINS).contains(amount))
                     .map(|amount| Self::Give(name, amount))
@@ -99,6 +96,12 @@ pub fn ban_message(until: i64) -> String {
     format!("You are temporarily banned. Days remaining: {days}.")
 }
 
+pub fn owner(uid: &str, name: &str) -> bool {
+    let configured_admin = std::env::var("KBFFA_ADMIN_UID").ok();
+    configured_admin.as_deref() == Some(uid)
+        || (configured_admin.is_none() && name.eq_ignore_ascii_case("JonuMon"))
+}
+
 async fn remove(server: &Server, player_id: u64, message: &str) {
     let conn_id = {
         let mut clients = server.clients.lock().await;
@@ -118,23 +121,19 @@ async fn remove(server: &Server, player_id: u64, message: &str) {
 
 pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Result<String, String> {
     let _gate = server.moderation_gate.lock().await;
-    let (uid, name) = {
+    let (uid, name, verified_admin_email) = {
         let game = server.game.lock().await;
         let player = game.players.get(&actor).ok_or("You are no longer in the game.")?;
-        (player.account_uid.clone().ok_or("Only signed-in administrators can use this command.")?, player.name.clone())
+        (player.account_uid.clone().ok_or("Only signed-in administrators can use this command.")?,
+            player.name.clone(), player.verified_admin_email)
     };
-    let configured_admin = std::env::var("KBFFA_ADMIN_UID").ok();
-    let owner = configured_admin.as_deref() == Some(uid.as_str())
-        || (configured_admin.is_none() && name.eq_ignore_ascii_case("JonuMon"));
-    if !owner && !server.accounts.moderation(&key(Some(&uid), None)).await?.admin {
+    if !verified_admin_email && !owner(&uid, &name)
+        && !server.accounts.moderation(&key(Some(&uid), None)).await?.admin
+    {
         return Err("Only administrators can use this command.".into());
     }
 
     let target = match command {
-        Command::ChangeMap => {
-            server.game.lock().await.change_map();
-            return Ok("Map changed.".into());
-        }
         Command::Give(target, _) | Command::Kick(target) | Command::Ban(target, _)
         | Command::Admin(target) | Command::Rank(target, _) => target,
     };
@@ -191,11 +190,20 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
             Ok(format!("Banned {name}."))
         }
         Command::Admin(_) => {
-            let uid = match online {
-                Some((_, account, _, _)) => account.ok_or("Administrators must have a signed-in account.")?,
-                None => server.accounts.name_owner(target).await?.ok_or("Registered player not found.")?,
+            let (id, uid) = match online {
+                Some((id, account, _, _)) => (Some(id), account.ok_or("Administrators must have a signed-in account.")?),
+                None => (None, server.accounts.name_owner(target).await?.ok_or("Registered player not found.")?),
             };
             server.accounts.update_moderation(&key(Some(&uid), None), Some(true), None, None).await?;
+            if let Some(id) = id {
+                let conn = server.clients.lock().await.iter()
+                    .find_map(|(&conn, session)| (session.player_id == id).then_some(conn));
+                if let Some(conn) = conn {
+                    if let Some(tx) = server.outboxes.lock().await.get(&conn) {
+                        let _ = tx.try_send(json!({"type":"admin_status","admin":true}).to_string().into());
+                    }
+                }
+            }
             Ok(format!("{target} is now an administrator."))
         }
         Command::Rank(_, rank) => {
@@ -214,7 +222,6 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
             }
             Ok(format!("Updated the rank for {target}."))
         }
-        Command::ChangeMap => unreachable!(),
     }
 }
 
@@ -224,8 +231,6 @@ mod tests {
 
     #[test]
     fn commands_check_names_arguments_and_positive_amounts() {
-        assert!(matches!(Command::parse(" /CHANGEMAP "), Some(Ok(Command::ChangeMap))));
-        assert!(matches!(Command::parse("/changemap extra"), Some(Err(_))));
         assert!(matches!(Command::parse("/give coin JonuMon 15"), Some(Ok(Command::Give("JonuMon", 15)))));
         assert!(matches!(Command::parse("/give coin JonuMon -1"), Some(Err(_))));
         assert!(matches!(Command::parse("/tempban Guest 0"), Some(Err(_))));
