@@ -409,7 +409,7 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .sl-links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; font: 11px system-ui, sans-serif; }
 .sl-links a { color: #fff; text-shadow: 1px 1px 0 #000; }
 
-#worldLoading { position: fixed; inset: 0; z-index: 150; display: grid; place-items: center; background: linear-gradient(#0a0f22a8, #0b0e19aa), url(/maps/world-loading.webp) center / cover, #101725; text-align: center; }
+#worldLoading { position: fixed; inset: 0; z-index: 150; display: grid; place-items: center; background: linear-gradient(#0a0f22a8, #0b0e19aa), var(--terrain-image, url(/maps/world-loading.webp)) center / cover, #101725; text-align: center; }
 #worldLoading[hidden] { display: none; }
 .world-loading-message { width: min(300px, calc(100vw - 40px)); display: grid; justify-items: center; gap: 13px; }
 #worldLoadingName, #worldLoadingStatus { min-height: 1em; }
@@ -419,3 +419,13 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 @keyframes terrain-loading { from { transform: translateX(-100%); } to { transform: translateX(280%); } }
 html.page-leaving #menu { opacity: 0; transition: opacity 180ms ease; }
 @media (prefers-reduced-motion: reduce) { .world-loading-progress span { animation: none; width: 100%; } }
+
+#lavaFire { --flame-size: min(35vw, 36dvh, 270px); position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 2; opacity: 0.78; }
+#lavaFire[hidden] { display: none; }
+#lavaFire span { position: absolute; bottom: -10px; width: var(--flame-size); height: var(--flame-size); overflow: hidden; }
+#lavaFire span:first-child { left: 16%; }
+#lavaFire span:last-child { right: 16%; transform: scaleX(-1); }
+#lavaFire span::before { content: ''; position: absolute; top: 0; left: 0; width: 100%; height: 3200%; background: url(/textures/blocks/fire_0.png) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; animation: lava-flames 1.6s steps(32) infinite; }
+#lavaFire span:last-child::before { animation-delay: -0.35s; }
+@keyframes lava-flames { to { transform: translateY(-100%); } }
+@media (prefers-reduced-motion: reduce) { #lavaFire span::before { animation: none; } }

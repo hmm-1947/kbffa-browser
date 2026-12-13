@@ -49,7 +49,8 @@ async function main() {
   ])]
   let [arenas] = await Promise.all([loadArenas(), loadTextures()])
   applyLoadout()
-  let atlas = buildAtlas()
+  const arenaAtlas = buildAtlas()
+  let atlas = arenaAtlas
   const game = new Game(nik)
   const local = game.addPlayer('Player')
   for (let i = 0; i < C.BOTS; i++) game.addPlayer(`Bot${i + 1}`, true)
@@ -63,7 +64,8 @@ async function main() {
     if (e.target.closest('button')) playSound('ui_click', { volume: 0.35 })
   })
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, touchDevice ? 1.5 : 2))
+  const arenaPixelRatio = Math.min(devicePixelRatio, touchDevice ? 1.5 : 2)
+  renderer.setPixelRatio(arenaPixelRatio)
   // Mip levels remove distant pixel shimmer; anisotropy keeps those mips
   // stable across ground surfaces viewed at a shallow angle.
   atlas.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
@@ -109,9 +111,11 @@ async function main() {
   let queueFor = null
   let viewKey = ''
   let waiting = -1
-  const VIEW = 10
-  const fog = new THREE.Fog(scene.background, VIEW * 12, VIEW * 16)
-  const regionOf = (k) => k.split(',').map((v) => v >> 2).join(',')
+  const PARKOUR_VIEW = 5
+  const PARKOUR_VERTICAL_VIEW = 4
+  const fog = new THREE.Fog(scene.background, 49, PARKOUR_VIEW * 16)
+  let regionShift = 2
+  const regionOf = (key) => key.split(',').map(v => v >> regionShift).join(',')
   const clearChunks = () => {
     for (const m of chunks.values()) {
       scene.remove(m)
@@ -129,23 +133,39 @@ async function main() {
       scene.fog = far ? fog : null
       chunkMat.needsUpdate = waterMat.needsUpdate = true
     }
-    const sx = (camera.position.x + world.ox) >> 4, sz = (camera.position.z + world.oz) >> 4
-    const inView = (cx, cz, pad) => !far || (cx - sx) ** 2 + (cz - sz) ** 2 <= (VIEW + pad) ** 2
-    const view = `${far},${sx},${sz}`
+    const sx = (camera.position.x + world.ox) >> 4
+    const sy = camera.position.y >> 4
+    const sz = (camera.position.z + world.oz) >> 4
+    const inView = (cx, cy, cz, pad = 0) => !far ||
+      (Math.abs(cy - sy) <= PARKOUR_VERTICAL_VIEW + pad &&
+        (cx - sx) ** 2 + (cz - sz) ** 2 <= (PARKOUR_VIEW + pad) ** 2)
+    const regionInView = (key, pad = 1) => {
+      const [x, y, z] = key.split(',').map(Number)
+      const width = 1 << regionShift
+      const center = (width - 1) / 2
+      return inView(x * width + center, y * width + center, z * width + center, pad)
+    }
+    const view = far ? `${sx},${sy},${sz}` : 'arena'
     const moved = view !== viewKey
     if (moved) {
       viewKey = view
-      for (const [r, m] of chunks) {
-        const [a, , c] = r.split(',').map(Number)
-        m.visible = inView(a * 4 + 2, c * 4 + 2, 3)
+      for (const [region, mesh] of chunks) {
+        mesh.visible = regionInView(region)
+        if (!far || mesh.visible || regionInView(region, 5)) continue
+        for (const key of parts.get(region).keys()) dirty.add(key)
+        parts.delete(region)
+        staleRegions.delete(region)
+        chunks.delete(region)
+        scene.remove(mesh)
+        mesh.geometry.dispose()
       }
     }
     if (!dirty.size && !staleRegions.size) return
     if (queueFor !== dirty || moved || (!queue.length && dirty.size !== waiting)) {
       const px = (camera.position.x + world.ox) / 16, py = camera.position.y / 16, pz = (camera.position.z + world.oz) / 16
       queue = [...dirty].filter((k) => {
-        const [a, , c] = k.split(',').map(Number)
-        return inView(a, c, 0)
+        const [a, b, c] = k.split(',').map(Number)
+        return inView(a, b, c)
       }).map((k) => {
         const [a, b, c] = k.split(',')
         return [(a - px) ** 2 + (b - py) ** 2 + (c - pz) ** 2, k]
@@ -190,6 +210,7 @@ async function main() {
         const g = mergeChunks([...region.values()])
         const m = new THREE.Mesh(g, g.userData.liquid ? [chunkMat, waterMat] : chunkMat)
         m.matrixAutoUpdate = false
+        m.visible = regionInView(r)
         scene.add(m)
         chunks.set(r, m)
       }
@@ -287,6 +308,29 @@ async function main() {
     sprite.renderOrder = 999
     return sprite
   }
+  let flameTexture = null
+  let flameMaterial = null
+  const syncPlayerFlames = (model, player) => {
+    const burning = player.alive && player.burning
+    if (!burning) {
+      if (model.flames) model.flames.visible = false
+      return
+    }
+    if (!flameMaterial) {
+      const frames = img('blocks', 'fire_0')
+      if (!frames) return
+      flameTexture = makeTexture('blocks', 'fire_0')
+      flameTexture.repeat.y = frames.width / frames.height
+      flameMaterial = new THREE.SpriteMaterial({ map: flameTexture, transparent: true, depthWrite: false })
+    }
+    if (!model.flames) {
+      model.flames = new THREE.Sprite(flameMaterial)
+      model.flames.position.y = 0.65
+      model.flames.scale.set(1.3, 1.3, 1)
+      model.group.add(model.flames)
+    }
+    model.flames.visible = true
+  }
   const syncPlayers = (alpha, dt, localAlpha) => {
     for (const [id, m] of models) {
       if (!game.players.has(id)) {
@@ -327,6 +371,7 @@ async function main() {
         m.group.add(m.nameTag)
       }
       m.group.visible = p.alive
+      syncPlayerFlames(m, p)
       if (!self && p.skinRevision && m.skinRevision !== p.skinRevision &&
           (m.skinRequested !== p.skinRevision || performance.now() - m.skinRequestedAt > 3000) &&
           socket?.readyState === WebSocket.OPEN) {
@@ -801,9 +846,26 @@ async function main() {
   const worldLoading = document.getElementById('worldLoading')
   const worldLoadingName = document.getElementById('worldLoadingName')
   const worldLoadingStatus = document.getElementById('worldLoadingStatus')
+  const lavaFire = document.getElementById('lavaFire')
+  const arenaLoadingImages = ['world-loading.webp', 'space-loading.webp', 'turtle-loading.webp']
+  let arenaLoadingImage = Math.floor(Math.random() * arenaLoadingImages.length)
+  let loadingImageTimer = null
+  const setLoadingImage = (file) => worldLoading.style.setProperty('--terrain-image', `url(/maps/${file})`)
+  const nextArenaLoadingImage = () => {
+    setLoadingImage(arenaLoadingImages[arenaLoadingImage])
+    arenaLoadingImage = (arenaLoadingImage + 1) % arenaLoadingImages.length
+  }
   let loadingDestination = null
   let nextParkourSync = 0
   const beginWorldLoad = (server, name = null) => {
+    if (loadingDestination !== server) {
+      clearInterval(loadingImageTimer)
+      if (server === 'parkour') setLoadingImage('parkour-loading.webp')
+      else {
+        nextArenaLoadingImage()
+        loadingImageTimer = setInterval(nextArenaLoadingImage, 4000)
+      }
+    }
     loadingDestination = server
     worldLoading.hidden = false
     const title = name ?? (server === 'parkour' ? 'Parkour' : 'KBFFA')
@@ -814,6 +876,7 @@ async function main() {
     nextParkourSync = 0
   }
   const finishWorldLoad = () => {
+    clearInterval(loadingImageTimer)
     loadingDestination = null
     worldLoading.hidden = true
   }
@@ -1365,6 +1428,7 @@ async function main() {
   }
   let receivedMapSnapshot = false
   let parkourMap = null
+  let parkourAtlas = null
   let parkourLoading = null
   let parkourRetryAt = 0
   let arenaAssetVersion = null
@@ -1377,23 +1441,27 @@ async function main() {
     if (parkourMap || parkourLoading || performance.now() < parkourRetryAt) return
     parkourLoading = loadParkour().then(async (m) => {
       await loadBlockTextures(m.textures)
-      atlas = buildAtlas()
-      atlas.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
-      chunkMat.map = atlas.texture
-      chunkMat.needsUpdate = true
-      waterMat.map = atlas.texture
-      waterMat.needsUpdate = true
-      shownEditorBlock = 0
-      for (const geometry of remoteBlockGeometry.values()) geometry.dispose()
-      remoteBlockGeometry.clear()
-      for (const model of [localModel, ...models.values()]) model.heldKey = null
-      cube.geometry.dispose()
-      cube.geometry = blockCubeGeometry(atlas, ID[C.PLACE_BLOCK])
+      parkourAtlas = buildAtlas()
+      parkourAtlas.texture.anisotropy = Math.min(2, renderer.capabilities.getMaxAnisotropy())
       parkourMap = m
     }).catch(error => {
       console.error(error)
       parkourRetryAt = performance.now() + 2000
     }).finally(() => { parkourLoading = null })
+  }
+  const useWorldAtlas = (wantParkour) => {
+    const nextAtlas = wantParkour ? parkourAtlas : arenaAtlas
+    if (atlas === nextAtlas) return
+    atlas = nextAtlas
+    renderer.setPixelRatio(wantParkour ? Math.min(devicePixelRatio, 1) : arenaPixelRatio)
+    chunkMat.map = waterMat.map = atlas.texture
+    chunkMat.needsUpdate = waterMat.needsUpdate = true
+    shownEditorBlock = 0
+    for (const geometry of remoteBlockGeometry.values()) geometry.dispose()
+    remoteBlockGeometry.clear()
+    for (const model of [localModel, ...models.values()]) model.heldKey = null
+    cube.geometry.dispose()
+    cube.geometry = blockCubeGeometry(atlas, ID[C.PLACE_BLOCK])
   }
   const ensureArenaAssets = () => {
     if (arenaLoading || performance.now() < arenaRetryAt || arenaAssetVersion === serverArenaVersion) return
@@ -1447,6 +1515,8 @@ async function main() {
       game.map = wantParkour ? parkourMap : arenas[snapshot.mapRevision % arenas.length]
       world.onSet = null
       clearChunks()
+      regionShift = wantParkour ? 1 : 2
+      useWorldAtlas(wantParkour)
       world.reset(wantParkour ? parkourMap.dims : C.WORLD)
       game.map.build(world)
       game.updateSpawnPlatform()
@@ -1485,6 +1555,7 @@ async function main() {
       const spectator = !!state.sim?.spectator
       const modeChanged = p.spectator !== spectator || p.creative !== Array.isArray(state.creativeSlots)
       p.spectator = spectator
+      p.burning = !!state.sim?.burning
       const prior = oldPlayers.get(state.id)
       if (p !== local) {
         Object.assign(p.pos, state.pos)
@@ -1627,6 +1698,7 @@ async function main() {
         activeMapVote = submittedMapVote = null
         updateMapVote()
         local.spectator = false
+        local.burning = false
         local.spectatorSpeed = 4
         local.creative = false
         local.creativeSlots = null
@@ -3171,17 +3243,21 @@ async function main() {
   const render = (alpha, dt) => {
     if (game.map?.parkour) {
       parkour.flush({ world, base: game.map.base, local, chat: addChatLine, atlas, material: chunkMat })
-      parkour.update(dt)
       animationTime += dt
-      if (animationTime >= 0.15) {
+      if (animationTime >= 0.15 && worldLoading.hidden) {
         animationTime = 0
-        atlas.animate(++animationFrame)
+        atlas.animate(renderer, ++animationFrame)
       }
     }
     syncPlates()
     const networkAlpha = online ? Math.min(1, (performance.now() - lastNetworkSnapshot) / 50) : alpha
     syncProjectiles(networkAlpha)
     syncPlayers(networkAlpha, dt, alpha)
+    if (flameTexture) {
+      const frameCount = Math.round(1 / flameTexture.repeat.y)
+      const frame = Math.floor(performance.now() / 50) % frameCount
+      flameTexture.offset.y = (frameCount - 1 - frame) / frameCount
+    }
     // The local player is predicted every game tick, so it can use the same
     // smooth fixed-timestep interpolation as offline play.  Remote players
     // use their received network interpolation in syncPlayers above.
@@ -3250,8 +3326,11 @@ async function main() {
       outline.position.set(h.x + 0.5, h.y + 0.5, h.z + 0.5)
     }
     hud.update(local, game)
+    const showFire = started && worldLoading.hidden && local.alive && local.burning && perspective === 0
+    if (lavaFire.hidden === showFire) lavaFire.hidden = !showFire
     glintTime.value = (performance.now() % 3000) / 3000
     syncChunks()
+    if (game.map?.parkour) parkour.update(dt, game.map.base)
     renderer.render(scene, camera)
     if (loadingDestination && receivedMapSnapshot && activeServer === loadingDestination) {
       if (game.map?.parkour && !parkour.fullSyncReady) {

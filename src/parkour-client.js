@@ -102,6 +102,7 @@ export class ParkourClient {
     this.group = new THREE.Group()
     scene.add(this.group)
     this.ents = new Map()
+    this.distant = new Map()
     this.particles = []
     this.queue = []
     this.overlay = document.createElement('div')
@@ -137,6 +138,7 @@ export class ParkourClient {
     this.fullSyncReady = false
     for (const e of this.ents.values()) this.drop(e)
     this.ents.clear()
+    this.distant.clear()
     for (const p of this.particles) this.group.remove(p.mesh)
     this.particles.length = 0
     for (const el of [this.title, this.subtitle, this.actionbar]) el.replaceChildren()
@@ -162,11 +164,13 @@ export class ParkourClient {
         this.fullSyncReady = true
         for (const e of this.ents.values()) this.drop(e)
         this.ents.clear()
+        this.distant.clear()
       }
       for (const id of d.removed) {
         const e = this.ents.get(id)
         if (e) this.drop(e)
         this.ents.delete(id)
+        this.distant.delete(id)
       }
       for (const s of d.ents) this.upsert(s, base)
     } else if (type === 'pk_tp') {
@@ -287,8 +291,18 @@ export class ParkourClient {
     return root
   }
 
+  distanceToCamera([x, y, z]) {
+    const p = this.camera.position
+    return (p.x - x) ** 2 + (p.y - y) ** 2 + (p.z - z) ** 2
+  }
+
   upsert(s, base) {
     const old = this.ents.get(s.id)
+    if (!old && this.distanceToCamera(s.pos) > 64 ** 2) {
+      this.distant.set(s.id, s)
+      return
+    }
+    this.distant.delete(s.id)
     const key = JSON.stringify([s.kind, s.b, s.text, s.Item?.id, s.facing, s.name])
     const ticks = Math.max(1, s.interpolation_duration || 0, s.teleport_duration || 0, MOBS[s.kind] ? 2 : 0)
     const pos = new THREE.Vector3(...s.pos)
@@ -319,19 +333,35 @@ export class ParkourClient {
     }
   }
 
-  update(dt) {
-    for (const e of this.ents.values()) {
-      const billboard = e.state.billboard
-      if (billboard === 'center' || billboard === 'vertical') e.root.rotation.y = Math.atan2(this.camera.position.x - e.root.position.x, this.camera.position.z - e.root.position.z)
-      for (const child of e.root.children) {
-        if (child.userData.face) child.rotation.y = Math.atan2(this.camera.position.x - e.root.position.x, this.camera.position.z - e.root.position.z) - e.root.rotation.y
+  update(dt, base) {
+    let builds = 0
+    for (const state of this.distant.values()) {
+      if (this.distanceToCamera(state.pos) > 64 ** 2) continue
+      this.upsert(state, base)
+      if (++builds >= 8) break
+    }
+    for (const [id, e] of this.ents) {
+      if (e.root.position.distanceToSquared(this.camera.position) > 100 ** 2 &&
+          this.distanceToCamera(e.state.pos) > 100 ** 2) {
+        this.distant.set(id, e.state)
+        this.drop(e)
+        this.ents.delete(id)
+        continue
       }
-      e.root.visible = e.root.position.distanceToSquared(this.camera.position) < 96 * 96
-      if (e.t >= 1) continue
-      e.t = Math.min(1, e.t + dt / e.length)
-      e.root.position.lerpVectors(e.from.pos, e.to.pos, e.t)
-      for (let i = 0; i < 16; i++) e.matrix.elements[i] = e.from.matrix.elements[i] + (e.to.matrix.elements[i] - e.from.matrix.elements[i]) * e.t
-      this.apply(e, e.matrix)
+      if (e.t < 1) {
+        e.t = Math.min(1, e.t + dt / e.length)
+        e.root.position.lerpVectors(e.from.pos, e.to.pos, e.t)
+        for (let i = 0; i < 16; i++) e.matrix.elements[i] = e.from.matrix.elements[i] + (e.to.matrix.elements[i] - e.from.matrix.elements[i]) * e.t
+        this.apply(e, e.matrix)
+      }
+      e.root.visible = e.root.position.distanceToSquared(this.camera.position) < 76 ** 2
+      if (!e.root.visible) continue
+      const billboard = e.state.billboard
+      const yaw = Math.atan2(this.camera.position.x - e.root.position.x, this.camera.position.z - e.root.position.z)
+      if (billboard === 'center' || billboard === 'vertical') e.root.rotation.y = yaw
+      for (const child of e.root.children) {
+        if (child.userData.face) child.rotation.y = yaw - e.root.rotation.y
+      }
     }
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i]

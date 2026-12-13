@@ -75,7 +75,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
             } else {
                 p.rank.as_ref().map(|rank| rank.display(&p.name))
             };
-            let sim = json!({ "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects, "flying": p.flying, "spectator": p.spectator });
+            let sim = json!({ "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects, "flying": p.flying, "spectator": p.spectator, "burning": p.fire > 0 });
             json!({
                 "id": p.id,
                 "name": p.name,

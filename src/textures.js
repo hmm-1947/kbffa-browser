@@ -64,7 +64,14 @@ export function makeTexture(cat, name) {
 }
 
 export function buildAtlas() {
-  const names = CATS.blocks
+  const frameCount = (im) => im.height % im.width === 0 ? im.height / im.width : 1
+  const staticNames = []
+  const animatedNames = []
+  for (const name of CATS.blocks) {
+    const list = frameCount(img('blocks', name)) > 1 ? animatedNames : staticNames
+    list.push(name)
+  }
+  const names = staticNames.concat(animatedNames)
   // Keep every sprite in a power-of-two cell.  That lets each mip level keep
   // one isolated copy of every block texture instead of filtering into the
   // neighbouring atlas cell.
@@ -117,23 +124,44 @@ export function buildAtlas() {
   texture.mipmaps = mipmaps
   texture.colorSpace = THREE.SRGBColorSpace
   texture.needsUpdate = true
-  const animated = names
-    .map((n, i) => ({ im: img('blocks', n), x: i % cols, y: Math.floor(i / cols) }))
-    .filter((a) => a.im.height > a.im.width && a.im.height % a.im.width === 0)
-  const animate = (frame) => {
-    if (!animated.length) return
-    for (let level = 0; level < mipmaps.length; level++) {
+  // Animated cells are grouped into short rows. Upload those dirty strips
+  // only, at each mip level, instead of re-uploading the entire atlas.
+  const strips = []
+  for (let i = staticNames.length; i < names.length;) {
+    const column = i % cols
+    const row = Math.floor(i / cols)
+    const end = Math.min(i + cols - column, names.length)
+    const frames = names.slice(i, end).map(n => img('blocks', n))
+    const levels = mipmaps.map((mip, level) => {
       const size = tile >> level
-      const mg = mipmaps[level].getContext('2d')
-      mg.imageSmoothingEnabled = level > 0
-      for (const a of animated) {
-        const w = a.im.width
-        const f = frame % (a.im.height / w)
-        mg.clearRect(a.x * size, a.y * size, size, size)
-        mg.drawImage(a.im, 0, f * w, w, w, a.x * size, a.y * size, size, size)
+      const strip = document.createElement('canvas')
+      strip.width = frames.length * size
+      strip.height = size
+      const context = strip.getContext('2d')
+      context.imageSmoothingEnabled = level > 0
+      return {
+        context, size,
+        source: new THREE.CanvasTexture(strip),
+        destination: new THREE.Vector2(column * size, mip.height - (row + 1) * size)
+      }
+    })
+    strips.push({ frames, levels })
+    i = end
+  }
+  const animate = (renderer, frame) => {
+    for (const { frames, levels } of strips) {
+      for (let level = 0; level < levels.length; level++) {
+        const { context, size, source, destination } = levels[level]
+        context.clearRect(0, 0, source.image.width, size)
+        for (let i = 0; i < frames.length; i++) {
+          const image = frames[i]
+          const w = image.width
+          const row = frame % frameCount(image)
+          context.drawImage(image, 0, row * w, w, w, i * size, 0, size, size)
+        }
+        renderer.copyTextureToTexture(source, texture, null, destination, level)
       }
     }
-    texture.needsUpdate = true
   }
   return { texture, uv: (n) => map[n], animate }
 }

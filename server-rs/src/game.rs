@@ -2580,12 +2580,16 @@ mod tests {
         player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         game.update();
         assert_eq!(game.players[&id].health, 16.0);
+        let snapshot = crate::serialize::serialize_snapshot(&game, true);
+        assert_eq!(snapshot["players"][0]["sim"]["burning"], true);
         for _ in 0..100 {
             game.update();
             let player = &game.players[&id];
             if (player.pos.x, player.pos.y, player.pos.z) == (checkpoint.0, checkpoint.1, checkpoint.2) {
                 assert_eq!(player.health, 20.0);
                 assert_eq!(player.fire, 0);
+                let snapshot = crate::serialize::serialize_snapshot(&game, true);
+                assert_eq!(snapshot["players"][0]["sim"]["burning"], false);
                 return;
             }
         }
