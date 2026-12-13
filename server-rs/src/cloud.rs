@@ -1,52 +1,98 @@
 use crate::account::Accounts;
 use crate::analytics;
 use crate::stats::{SavedStats, StatsStore};
+use futures_util::future::join_all;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 const EVENTS: &str = "kbffaAnalytics";
 const GUESTS: &str = "kbffaGuests";
+const INDEX: &str = "index";
+const ALL: &str = "all";
 const FLUSH: Duration = Duration::from_secs(3);
+const STALE: Duration = Duration::from_secs(30);
+const WAIT: Duration = Duration::from_secs(3);
 const CHUNK_BYTES: usize = 600_000;
 const HOUR_MS: i64 = 3_600_000;
 
-static LOADING: AtomicBool = AtomicBool::new(false);
-
-pub async fn ready() {
-    for _ in 0..80 {
-        if !LOADING.load(Ordering::Relaxed) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+#[derive(Default)]
+struct State {
+    loaded: Option<Instant>,
+    flushing: bool,
+    saved: HashMap<String, SavedStats>,
 }
 
-async fn load(accounts: &Accounts, collection: &str) -> Vec<(String, String)> {
-    loop {
-        match accounts.blob_list(collection).await {
-            Ok(rows) => return rows,
-            Err(error) => eprintln!("{collection}: {error}"),
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-}
+static CONTEXT: OnceLock<(Arc<Accounts>, Arc<StatsStore>)> = OnceLock::new();
+static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
 pub fn start(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
-    LOADING.store(true, Ordering::Relaxed);
-    tokio::spawn(async move {
-        let events = load(&accounts, EVENTS).await;
-        analytics::replay(events.iter().flat_map(|(_, data)| data.lines()));
-        let saved: HashMap<String, SavedStats> = load(&accounts, GUESTS).await.into_iter()
-            .filter_map(|(key, data)| Some((key, serde_json::from_str(&data).ok()?)))
-            .collect();
-        stats.data.lock().await.extend(saved.clone());
-        LOADING.store(false, Ordering::Relaxed);
+    let _ = CONTEXT.set((accounts, stats));
+}
+
+pub async fn ready() {
+    let Some((accounts, stats)) = CONTEXT.get() else { return };
+    let task = tokio::spawn(refresh(accounts.clone(), stats.clone()));
+    let _ = tokio::time::timeout(WAIT, task).await;
+}
+
+fn state() -> &'static Mutex<State> {
+    STATE.get_or_init(Default::default)
+}
+
+async fn refresh(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
+    let mut state = state().lock().await;
+    if !state.flushing {
+        state.flushing = true;
         tokio::spawn(flush_events(accounts.clone()));
-        flush_guests(accounts, stats, saved).await;
-    });
+        tokio::spawn(flush_guests(accounts.clone(), stats.clone()));
+    }
+    if state.loaded.is_some_and(|at| at.elapsed() < STALE) {
+        return;
+    }
+    let (events, guests) = tokio::join!(load_events(&accounts), load_guests(&accounts));
+    if let Some(events) = events {
+        analytics::replay(events.iter().flat_map(|data| data.lines()));
+    }
+    if let Some(guests) = guests {
+        let mut data = stats.data.lock().await;
+        for (key, value) in guests {
+            if data.get(&key).is_none_or(|local| state.saved.get(&key) == Some(local)) {
+                data.insert(key.clone(), value.clone());
+                state.saved.insert(key, value);
+            }
+        }
+    }
+    state.loaded = Some(Instant::now());
+}
+
+async fn index(accounts: &Accounts) -> Option<Vec<String>> {
+    let text = accounts.blob_get(EVENTS, INDEX).await.ok()?;
+    Some(text.map_or_else(Vec::new, |text| text.lines().map(str::to_owned).collect()))
+}
+
+async fn load_events(accounts: &Accounts) -> Option<Vec<String>> {
+    let ids = index(accounts).await?;
+    let chunks = join_all(ids.iter().map(|id| accounts.blob_get(EVENTS, id))).await;
+    let chunks: Result<Vec<_>, _> = chunks.into_iter().collect();
+    Some(chunks.ok()?.into_iter().flatten().collect())
+}
+
+async fn load_guests(accounts: &Accounts) -> Option<HashMap<String, SavedStats>> {
+    match accounts.blob_get(GUESTS, ALL).await.ok()? {
+        Some(text) => serde_json::from_str(&text).ok(),
+        None => Some(HashMap::new()),
+    }
+}
+
+async fn register(accounts: &Accounts, id: &str) -> bool {
+    let Some(mut ids) = index(accounts).await else { return false };
+    if ids.iter().any(|known| known == id) {
+        return true;
+    }
+    ids.push(id.to_owned());
+    accounts.blob_put(EVENTS, INDEX, &ids.join("\n")).await.is_ok()
 }
 
 async fn flush_events(accounts: Arc<Accounts>) {
@@ -55,6 +101,7 @@ async fn flush_events(accounts: Arc<Accounts>) {
     let mut hour = 0;
     let mut chunk = String::new();
     let mut dirty = false;
+    let mut registered = false;
     let mut waiting: Vec<String> = Vec::new();
     loop {
         tokio::time::sleep(FLUSH).await;
@@ -64,6 +111,7 @@ async fn flush_events(accounts: Arc<Accounts>) {
             hour = now / HOUR_MS;
             id = format!("{now:013}-{instance:08x}");
             chunk.clear();
+            registered = false;
         }
         let mut taken = 0;
         for line in &waiting {
@@ -76,30 +124,33 @@ async fn flush_events(accounts: Arc<Accounts>) {
         }
         waiting.drain(..taken);
         dirty |= taken > 0;
-        if dirty {
-            match accounts.blob_put(EVENTS, &id, &chunk).await {
-                Ok(()) => dirty = false,
-                Err(error) => eprintln!("analytics save: {error}"),
+        if dirty && accounts.blob_put(EVENTS, &id, &chunk).await.is_ok() {
+            if !registered {
+                registered = register(&accounts, &id).await;
             }
+            dirty = !registered;
         }
     }
 }
 
-async fn flush_guests(accounts: Arc<Accounts>, stats: Arc<StatsStore>, mut saved: HashMap<String, SavedStats>) {
+async fn flush_guests(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
     loop {
         tokio::time::sleep(FLUSH).await;
-        let changed: Vec<(String, SavedStats)> = stats.data.lock().await.iter()
-            .filter(|(key, value)| saved.get(*key) != Some(*value) && !key.contains(['/', '?', '#', '%']))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        for (key, value) in changed {
-            let Ok(data) = serde_json::to_string(&value) else { continue };
-            match accounts.blob_put(GUESTS, &key, &data).await {
-                Ok(()) => {
-                    saved.insert(key, value);
-                }
-                Err(error) => eprintln!("guest stats save: {error}"),
-            }
+        let changed: Vec<(String, SavedStats)> = {
+            let state = state().lock().await;
+            stats.data.lock().await.iter()
+                .filter(|(key, value)| state.saved.get(*key) != Some(*value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        };
+        if changed.is_empty() {
+            continue;
+        }
+        let Some(mut all) = load_guests(&accounts).await else { continue };
+        all.extend(changed.iter().cloned());
+        let Ok(text) = serde_json::to_string(&all) else { continue };
+        if accounts.blob_put(GUESTS, ALL, &text).await.is_ok() {
+            state().lock().await.saved.extend(changed);
         }
     }
 }

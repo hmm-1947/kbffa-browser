@@ -620,22 +620,20 @@ impl Accounts {
         Ok(rows)
     }
 
-    pub async fn blob_list(&self, collection: &str) -> Result<Vec<(String, String)>> {
+    pub async fn blob_get(&self, collection: &str, id: &str) -> Result<Option<String>> {
         let failed = "Could not load saved data. Try again.";
-        let token = self.bearer().await?;
-        let mut page = String::new();
-        let mut rows = Vec::new();
-        loop {
-            let body = self.list_document_page(collection, &token, &page, failed).await?;
-            for doc in body["documents"].as_array().into_iter().flatten() {
-                if let (Some(path), Some(data)) = (doc["name"].as_str(), doc["fields"]["data"]["stringValue"].as_str()) {
-                    rows.push((path.rsplit('/').next().unwrap_or_default().to_owned(), data.to_owned()));
-                }
-            }
-            let Some(next) = body["nextPageToken"].as_str().filter(|page| !page.is_empty()) else { break };
-            page = next.to_owned();
+        let response = self.client.get(format!("{API}/{DOCUMENTS}/{collection}/{id}"))
+            .bearer_auth(self.bearer().await?)
+            .send().await.map_err(|_| failed)?;
+        if response.status() == 404 {
+            return Ok(None);
         }
-        Ok(rows)
+        if !response.status().is_success() {
+            eprintln!("firestore read {collection}: {}", response.status());
+            return Err(failed);
+        }
+        let doc: Value = response.json().await.map_err(|_| failed)?;
+        Ok(doc["fields"]["data"]["stringValue"].as_str().map(str::to_owned))
     }
 
     pub async fn blob_put(&self, collection: &str, id: &str, data: &str) -> Result<()> {
@@ -644,7 +642,10 @@ impl Accounts {
             .bearer_auth(self.bearer().await?)
             .json(&json!({"fields":{"data":{"stringValue":data}}}))
             .send().await.map_err(|_| failed)?
-            .error_for_status().map_err(|_| failed)?;
+            .error_for_status().map_err(|error| {
+                eprintln!("firestore write {collection}: {:?}", error.status());
+                failed
+            })?;
         Ok(())
     }
 
