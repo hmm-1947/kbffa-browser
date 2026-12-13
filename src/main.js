@@ -21,7 +21,9 @@ import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
 import { overlapsSolid, playerBox } from './physics.js'
 import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS, keyLabel, CHAT_POSITIONS } from './settings.js'
 import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth, makeGlyphCanvas } from './bitmapfont.js'
-import { playSound, playWaterSplash } from './sounds.js'
+import { playSound, playWaterSplash, getRecordingAudio } from './sounds.js'
+import { createRecorder, SHORT_W, SHORT_H } from './recorder.js'
+import { createDirector } from './director.js'
 import { setupAccount } from './account.js'
 import { drawMenuPerch } from './menu-perch.js'
 import { TabList, coffeeLink } from './tablist.js'
@@ -67,6 +69,84 @@ async function main() {
     if (e.target.closest('button')) playSound('ui_click', { volume: 0.35 })
   })
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false })
+  const recorder = createRecorder(getRecordingAudio, () => joinedAdmin)
+  const chaseCam = new THREE.PerspectiveCamera(70, SHORT_W / SHORT_H, 0.05, 600)
+  let director = null
+  let shortTarget = null
+  let pendingTransition = null
+  const QUALITY = [1, 0.8, 0.667, 0.5]
+  let qIdx = 1
+  try { qIdx = Math.min(QUALITY.length - 1, Math.max(0, Number(localStorage.getItem("kbffa-rec-q") ?? 1) | 0)) } catch {}
+  let qInit = false
+  let frameEma = 1 / 60
+  let slowTime = 0
+  let fastTime = 0
+  const applyQuality = () => {
+    recorder.setScale(QUALITY[qIdx])
+    try { localStorage.setItem("kbffa-rec-q", String(qIdx)) } catch {}
+  }
+  const renderShort = (ex, ey, ez, d, dt) => {
+    director ??= createDirector(world, raycastBlocks, C.VOID_Y)
+    if (!qInit) {
+      qInit = true
+      frameEma = 1 / 60
+      slowTime = fastTime = 0
+      applyQuality()
+    }
+    frameEma += (dt - frameEma) * 0.05
+    if (frameEma > 0.024) {
+      slowTime += dt
+      fastTime = 0
+    } else if (frameEma < 0.0185) {
+      fastTime += dt
+      slowTime = 0
+    } else slowTime = fastTime = 0
+    if (slowTime > 1.2 && qIdx < QUALITY.length - 1) {
+      qIdx++
+      slowTime = 0
+      applyQuality()
+    } else if (fastTime > 30 && qIdx > 0) {
+      qIdx--
+      fastTime = 0
+      applyQuality()
+    }
+    const size = recorder.size
+    if (!shortTarget || shortTarget.width !== size.w) {
+      shortTarget?.dispose()
+      shortTarget = new THREE.WebGLRenderTarget(size.w, size.h, { samples: 0, depthBuffer: true })
+      shortTarget.texture.colorSpace = THREE.SRGBColorSpace
+    }
+    const eye = local.sneaking ? 1.54 : 1.62
+    const studio = window.__studio?.view()
+    const mine = game.pearls.filter((pr) => pr.owner === local.id)
+    const foes = []
+    for (const q of game.players.values()) {
+      if (q !== local && q.alive && !q.spectator) foes.push({ id: q.id, x: q.pos.x, y: q.pos.y, z: q.pos.z })
+    }
+    const st = director.update(dt, studio || { x: ex, y: ey - eye, z: ez, dir: d, pearls: mine, foes, dead: !local.alive })
+    if (!st) return
+    if (st.respawn) recorder.fadeIn()
+    if (st.transition) pendingTransition = st.transition
+    if (!recorder.ready()) return
+    chaseCam.position.set(st.pos.x + st.shakeX, st.pos.y + st.shakeY, st.pos.z + st.shakeZ)
+    chaseCam.up.copy(st.up)
+    chaseCam.lookAt(st.look)
+    chaseCam.rotateZ(st.roll + st.rollShake)
+    chaseCam.fov = st.fov
+    chaseCam.updateProjectionMatrix()
+    const was = localModel.group.visible
+    if (st.body) localModel.group.position.set(st.body.x, st.body.y - 1, st.body.z)
+    else localModel.group.position.set(ex, ey - eye, ez)
+    localModel.group.visible = !studio
+    renderer.setRenderTarget(shortTarget)
+    renderer.render(scene, chaseCam)
+    renderer.setRenderTarget(null)
+    localModel.group.visible = was
+    const transition = pendingTransition
+    pendingTransition = null
+    const sz = recorder.size
+    recorder.capture((buf) => renderer.readRenderTargetPixelsAsync(shortTarget, 0, 0, sz.w, sz.h, buf), transition, st.fade)
+  }
   const arenaPixelRatio = Math.min(devicePixelRatio, touchDevice ? 1.5 : 2)
   renderer.setPixelRatio(arenaPixelRatio)
   // Mip levels remove distant pixel shimmer; anisotropy keeps those mips
@@ -78,6 +158,7 @@ async function main() {
   camera.rotation.order = 'YXZ'
   scene.add(camera)
   const billboard = createBillboard(scene)
+  let recPixelRatio = false
   const resize = () => {
     renderer.setSize(innerWidth, innerHeight, false)
     billboard.resize(innerWidth, innerHeight)
@@ -355,7 +436,7 @@ async function main() {
     for (const p of game.players.values()) {
       const self = p === local
       const blend = self ? localAlpha : alpha
-      if (self && perspective === 0) continue
+      if (self && perspective === 0 && !recorder.active) continue
       let m = self ? localModel : models.get(p.id)
       if (!m) {
         m = buildPlayerModel(skin)
@@ -1752,6 +1833,7 @@ async function main() {
       }
       if (message.type === 'admin_status') {
         joinedAdmin = message.admin === true
+        if (!joinedAdmin) recorder.stop()
         updateCompletions()
       }
       if (message.type === 'editor_selection' && local.creative && message.parkour === !!game.map?.parkour) {
@@ -2949,7 +3031,28 @@ async function main() {
   btnControls.addEventListener('click', () => showPauseLayer(controls))
   btnControlsDone.addEventListener('click', () => showPauseLayer(pause))
 
+  if (new URLSearchParams(location.search).has('studio')) {
+    window.showDirectoryPicker = undefined
+    import('./studio.js').then((m) => m.start({
+      world,
+      game,
+      local,
+      recorder,
+      isAdmin: () => joinedAdmin,
+      resetDirector: () => director?.reset(),
+      send: (message) => socket?.send(JSON.stringify(message)),
+      join: () => {
+        playerName.value = 'Cam_' + Date.now().toString(36).slice(-6)
+        selectEntry('kbffa')
+        joinSelected()
+      }
+    }))
+  }
   addEventListener('keydown', (e) => {
+    if (e.code === 'F9') {
+      e.preventDefault()
+      if (!e.repeat) recorder.toggle()
+    }
     if (e.code === 'F5' || ((e.ctrlKey || e.metaKey) && (e.code === 'KeyW' || e.code === 'KeyR'))) e.preventDefault()
   }, true)
   addEventListener('beforeunload', (e) => {
@@ -3437,6 +3540,7 @@ async function main() {
   }
   const handleEvents = () => {
     for (const ev of game.events) {
+      if (director && recorder.active) director.notify(ev, window.__studio?.view()?.id ?? local.id)
       // KBFFA has no spatial sound engine yet, so play only sounds caused by
       // the local player. This keeps bot sounds from stacking on top of one
       // another while retaining every player action's Minecraft event mapping.
@@ -3588,6 +3692,17 @@ async function main() {
     glintTime.value = (performance.now() % 3000) / 3000
     syncChunks()
     if (game.map?.parkour) parkour.update(dt, game.map.base)
+    if (recorder.active !== recPixelRatio) {
+      recPixelRatio = recorder.active
+      renderer.setPixelRatio(recPixelRatio ? 1 : game.map?.parkour ? Math.min(devicePixelRatio, 1) : arenaPixelRatio)
+      resize()
+    }
+    if (recorder.active) {
+      if (window.__studio?.view() || (!local.spectator && (local.alive || director?.deathActive))) renderShort(ex, ey, ez, d, dt)
+    } else if (director) {
+      director.reset()
+      qInit = false
+    }
     renderer.render(scene, camera)
     if (loadingDestination && receivedMapSnapshot && activeServer === loadingDestination) {
       if (game.map?.parkour && !parkour.fullSyncReady) {

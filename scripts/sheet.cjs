@@ -1,0 +1,11 @@
+const path = require('path')
+const { execFileSync } = require('child_process')
+const fs = require('fs')
+const pkgs = path.join(process.env.LOCALAPPDATA, 'Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe')
+const build = fs.readdirSync(pkgs).find((d) => d.startsWith('ffmpeg'))
+const ffmpeg = path.join(pkgs, build, 'bin/ffmpeg.exe')
+const root = path.join(__dirname, '..')
+const rows = process.argv.slice(2)
+rows.forEach((id) => {
+  execFileSync(ffmpeg, ['-v', 'error', '-y', '-i', path.join(root, 'shorts', id + '.webm'), '-vf', 'fps=1,scale=144:256,tile=8x2', '-frames:v', '1', path.join(root, 'public/shots', '_' + id + '.png')])
+})

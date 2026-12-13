@@ -8,3 +8,4 @@ server-rs/target/
 data/parkour-progress.json
 data/accounts.json
 data/accounts.tmp
+shorts/

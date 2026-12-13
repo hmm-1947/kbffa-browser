@@ -1,6 +1,13 @@
 import { settings } from './settings.js'
 
 let context
+let recordDest
+
+export function getRecordingAudio() {
+  if (!context) return null
+  recordDest ??= context.createMediaStreamDestination()
+  return recordDest.stream
+}
 const soundBuffers = new Map()
 
 function warmAudio() {
@@ -91,7 +98,9 @@ export function playSound(event, { volume = 1, pitch = 1 } = {}) {
     source.buffer = buffer
     source.playbackRate.value = pitch
     gain.gain.value = volume * master
-    source.connect(gain).connect(context.destination)
+    source.connect(gain)
+    gain.connect(context.destination)
+    if (recordDest) gain.connect(recordDest)
     source.start()
     return
   }
