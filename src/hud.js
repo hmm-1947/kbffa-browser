@@ -78,9 +78,9 @@ const el = (tag, cls, parent) => {
 }
 
 export class Hud {
-  showMapTitle(title, subtitle, duration) {
+  showMapTitle(title, subtitle, duration, color = '#55ff55') {
     clearTimeout(this.mapTitleTimer)
-    this.mapTitle.replaceChildren(guiText(title, '#55ff55'), guiText(subtitle, '#ffffff'))
+    this.mapTitle.replaceChildren(guiText(title, color), guiText(subtitle, '#ffffff'))
     this.mapTitleTimer = setTimeout(() => this.mapTitle.replaceChildren(), duration)
   }
 
@@ -152,8 +152,7 @@ export class Hud {
     const storage = el('div', 'inv-storage', instructions)
     const arrows = el('div', 'inv-slot', storage)
     arrows.appendChild(itemIcon('arrow'))
-    setPixelText(el('div', 'count', arrows), '64', 2, '#ffffff')
-    el('span', 'inv-caption', storage).textContent = 'Arrow storage'
+    el('span', 'inv-caption', storage).textContent = 'Arrows'
     el('div', 'inv-caption inv-hotbar-label', this.inv).textContent = 'Hotbar'
     const hotbarGrid = el('div', 'inv-grid', this.inv)
     this.invHotbarSlots = []
@@ -297,6 +296,7 @@ export class Hud {
       this.xpKey = ''
     }
     this.sel.style.left = `calc(${player.slot * 20 - 1}px * var(--s))`
+    this.hotbar.hidden = !!player.spectator
     this.hotbar.classList.toggle('editing', !!player.creative)
     for (const [index, sl] of this.slots.entries()) {
       const block = player.creativeSlots?.[index]
@@ -310,8 +310,7 @@ export class Hud {
       let cd = ''
       let hide = parkour
       if (def) {
-        if (def.type === 'block') txt = '64'
-        else if (def.type === 'pearl') {
+        if (def.type === 'pearl') {
           // No pearls: hide the icon. Exactly one: show the icon without a number.
           const n = Math.max(0, player.pearls ?? 0)
           txt = n > 1 ? String(n) : ''
@@ -370,8 +369,9 @@ export class Hud {
       this.boardPing = Number.isFinite(player.ping) ? String(Math.round(player.ping)) + 'ms' : '0ms'
     }
     const ping = this.boardPing
-    const creative = player.creative ? [['Game Mode:', 'Creative']] : []
-    if (player.invisible) creative.push(['Invisible:', 'ON'])
+    const mode = player.spectator ? 'Spectator' : player.creative ? 'Creative' : null
+    const creative = mode ? [['Game Mode:', mode]] : []
+    if (player.invisible && !player.spectator) creative.push(['Invisible:', 'ON'])
     const boardState = parkour ? [
       ...creative,
       ['Level:', String(player.level ?? '-')],

@@ -19,3 +19,13 @@ footer { border-top: 1px solid #2b3340; padding: 18px 0 32px; font-size: 14px; c
 .support a { display: inline-flex; align-items: center; gap: 8px; padding: 8px 20px; border-radius: 4px; font-weight: 700; text-decoration: none; }
 .support .coffee { background: #ffdd57; color: #1e1e1f; }
 .support .yt { background: #c4302b; color: #fff; }
+
+.info-page header a { transition: color 180ms ease; }
+.info-page header a:hover, .info-page header a:focus-visible { color: #d1e3ff; }
+@media (prefers-reduced-motion: no-preference) {
+  .info-page > header, .info-page > main, .info-page > footer { animation: page-arrive 260ms ease-out both; }
+  html.page-leaving .info-page { opacity: 0; transition: opacity 180ms ease; }
+  .scroll-reveal { opacity: 0; transform: translateY(10px); transition: opacity 320ms ease-out, transform 320ms ease-out; }
+  .scroll-reveal.scroll-revealed, .scroll-reveal:focus-within { opacity: 1; transform: none; }
+}
+@keyframes page-arrive { from { opacity: 0; } to { opacity: 1; } }

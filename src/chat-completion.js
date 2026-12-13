@@ -1,7 +1,7 @@
-const COMMANDS = ['/changemap', '/hub', '/kbffa', '/lobby', '/parkour', '/vote']
-const ADMIN_COMMANDS = ['/admin', '/ban', '/gamemode', '/give', '/invis', '/kick', '/rank', '/tempban']
+const COMMANDS = ['/bounty', '/changemap', '/help', '/kbffa', '/parkour']
+const ADMIN_COMMANDS = ['/admin', '/admins', '/ban', '/deadmin', '/gamemode', '/give', '/hub', '/invis', '/kick', '/lobby', '/pardon', '/rank', '/tempban', '/tp']
 const COLORS = ['aqua', 'blue', 'gold', 'gray', 'green', 'pink', 'purple', 'red', 'white', 'yellow']
-const PLAYER_COMMANDS = ['/admin', '/ban', '/kick', '/rank', '/tempban']
+const PLAYER_COMMANDS = ['/ban', '/kick', '/pardon', '/rank', '/tempban', '/tp']
 
 export function chatCompletion(value, caret, players, admin) {
   if (!value.startsWith('/') || caret < 1) return null
@@ -13,16 +13,14 @@ export function chatCompletion(value, caret, players, admin) {
   const [command] = words
   let choices = []
   if (start === 0) choices = admin ? [...COMMANDS, ...ADMIN_COMMANDS] : COMMANDS
-  else if (command === '/vote' && words.length === 1) choices = ['yes', 'no']
-  else if (admin && command === '/gamemode' && words.length === 1) choices = ['creative', 'survival']
-  else if (admin && command === '/give' && words.length === 1) choices = ['coin']
-  else if (admin && ((PLAYER_COMMANDS.includes(command) && words.length === 1)
-    || (command === '/give' && words[1] === 'coin' && words.length === 2))) {
-    choices = [...players].map(player => {
-      const guest = player.name.match(/^(\S+) \[Guest (#\d+)\]$/)
-      if (!guest) return player.name
-      return prefix && !prefix.startsWith('#') ? guest[1] : guest[2]
-    })
+  else if (admin && command === '/gamemode' && words.length === 1) choices = ['creative', 'spectator', 'survival']
+  else if (command === '/bounty' && words.length === 1) choices = ['add']
+  else if (admin && command === '/give' && words.length === 1) choices = ['coin', 'enderpearl']
+  else if ((command === '/bounty' && words[1] === 'add' && words.length === 2)
+    || (admin && ((PLAYER_COMMANDS.includes(command) && words.length === 1)
+    || (command === '/tp' && words.length === 2)
+    || (command === '/give' && ['coin', 'enderpearl'].includes(words[1]) && words.length === 2)))) {
+    choices = [...players].map(player => player.name)
   } else if (admin && command === '/rank' && words.length >= 3) choices = COLORS
 
   const matches = [...new Set(choices.filter(choice => choice.toLowerCase().startsWith(prefix)))].sort()

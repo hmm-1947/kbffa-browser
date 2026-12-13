@@ -667,7 +667,10 @@ impl Mcf {
         self.pspawn.get(&id).copied()
     }
 
-    pub fn player_left(&mut self, id: u64) {
+    pub fn player_left(&mut self, id: u64, name: &str) {
+        for scores in self.scores.values_mut() {
+            scores.remove(name);
+        }
         self.ptags.remove(&id);
         self.pmode.remove(&id);
         self.pspawn.remove(&id);
@@ -702,7 +705,7 @@ impl Mcf {
         }
         let _ = want_p;
         for p in env.players.values() {
-            if p.parkour {
+            if p.parkour && !p.spectator {
                 out.push(Cand { r: Ref::P(p.id), pos: (p.pos.x, p.pos.y, p.pos.z), rot: (p.yaw.to_degrees(), p.pitch.to_degrees()), kind: "player".to_string(), name: p.name.clone(), w: 0.6, h: 1.8 });
             }
         }
@@ -718,7 +721,7 @@ impl Mcf {
         let s = s.trim();
         if !s.starts_with('@') {
             for p in env.players.values() {
-                if p.parkour && p.name == s {
+                if p.parkour && !p.spectator && p.name == s {
                     return vec![Ref::P(p.id)];
                 }
             }

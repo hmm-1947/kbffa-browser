@@ -133,6 +133,8 @@ export class ParkourClient {
   }
 
   reset() {
+    this.queue.length = 0
+    this.fullSyncReady = false
     for (const e of this.ents.values()) this.drop(e)
     this.ents.clear()
     for (const p of this.particles) this.group.remove(p.mesh)
@@ -157,6 +159,7 @@ export class ParkourClient {
       this.blockMaterial = material
       for (const [x, y, z, id] of d.blocks) world.set(x, y, z, id ? base + id : 0)
       if (d.full) {
+        this.fullSyncReady = true
         for (const e of this.ents.values()) this.drop(e)
         this.ents.clear()
       }

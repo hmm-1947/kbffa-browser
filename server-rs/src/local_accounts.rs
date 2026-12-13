@@ -45,7 +45,7 @@ impl LocalAccounts {
         let mut rows = self.rows.lock().await;
         let mut updated = rows.clone();
         let state = &mut updated.entry(key.to_owned()).or_default().moderation;
-        if let Some(admin) = admin { state.admin = admin; }
+        if let Some(admin) = admin { state.admin = Some(admin); }
         if let Some(until) = ban_until { state.ban_until = until; }
         if let Some(rank) = rank { state.rank = Some(rank.clone()); }
         self.save(&updated).await?;
@@ -86,6 +86,7 @@ impl LocalAccounts {
         let stats = &mut updated.get_mut(uid).ok_or(io::ErrorKind::NotFound)?.stats;
         stats.kills += next.kills - prior.kills;
         stats.coins += next.coins - prior.coins;
+        stats.bounty += next.bounty - prior.bounty;
         for id in &next.unlocked_blocks {
             if !stats.unlocked_blocks.contains(id) { stats.unlocked_blocks.push(*id); }
         }

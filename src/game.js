@@ -287,6 +287,19 @@ export class Game {
     p.sneaking = inp.sneak
     if (p.hurtTime > 0) p.hurtTime--
     if (p.hurtAnim > 0) p.hurtAnim--
+    if (p.spectator) {
+      const speed = 0.55 * 1.25 ** ((p.spectatorSpeed ?? 4) - 4) / Math.max(1, Math.hypot(inp.fwd, inp.strafe))
+      const forward = inp.fwd * Math.cos(p.pitch)
+      v.x = (inp.strafe * Math.cos(p.yaw) - forward * Math.sin(p.yaw)) * speed
+      v.z = (forward * Math.cos(p.yaw) + inp.strafe * Math.sin(p.yaw)) * speed
+      v.y = (Number(inp.jump) - Number(inp.sneak) - inp.fwd * Math.sin(p.pitch)) * speed
+      const w = this.world
+      p.pos.x = Math.max(-w.ox - 64, Math.min(w.sx - w.ox + 64, p.pos.x + v.x))
+      p.pos.y = Math.max(-8, Math.min(w.sy + 64, p.pos.y + v.y))
+      p.pos.z = Math.max(-w.oz - 64, Math.min(w.sz - w.oz + 64, p.pos.z + v.z))
+      p.onGround = p.sneaking = p.sprinting = false
+      return
+    }
     if (p.creative && p.flying) {
       const w = this.world
       if (p.act.sprintTap && inp.fwd > 0) p.wantSprint = true
@@ -566,7 +579,7 @@ export class Game {
     const x = h.x + h.nx
     const y = h.y + h.ny
     const z = h.z + h.nz
-    if (!this.canPlace(x, y, z) || this.isSpawnProtected({ x: x + 0.5, y, z: z + 0.5 })) return false
+    if (!this.canPlace(x, y, z) || this.inSpawnCombatZone({ x: x + 0.5, y, z: z + 0.5 })) return false
     this.world.set(x, y, z, ID[C.PLACE_BLOCK])
     this.placed.set(`${x},${y},${z}`, this.time + C.BLOCK_LIFETIME)
     if (p.stats) p.stats.blocksPlaced++
@@ -799,11 +812,6 @@ export class Game {
     p.respawnAt = this.time + C.RESPAWN_TICKS
     p.bowTicks = -1
     this.events.push({ type: 'death', victim: p.id, killer: killer ? killer.id : null, victimName: p.name, killerName: killer ? killer.name : null })
-  }
-
-  isSpawnProtected(pos) {
-    const s = this.map.spawn
-    return Math.abs(pos.x - s.x) <= 2 && Math.abs(pos.z - s.z) <= 2 && pos.y >= s.y - 1 && pos.y <= s.y + 2
   }
 
   inSpawnCombatZone(pos) {

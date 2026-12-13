@@ -15,7 +15,7 @@ const API: &str = "https://firestore.googleapis.com/v1";
 const SCOPE: &str = "https://www.googleapis.com/auth/datastore";
 const AUDIENCE: &str = "//iam.googleapis.com/projects/911876914142/locations/global/workloadIdentityPools/kbffa-vercel/providers/production";
 type Result<T> = std::result::Result<T, &'static str>;
-const ADMIN_EMAILS: &[&str] = &[
+pub(crate) const ADMIN_EMAILS: &[&str] = &[
     "jonathanbiju2010@gmail.com",
     "joshuabijupiravom@gmail.com",
 ];
@@ -31,18 +31,20 @@ fn is_verified_admin(user: &Value) -> bool {
 pub struct Identity {
     pub uid: String,
     pub verified_admin_email: bool,
+    pub verified_email: Option<String>,
 }
 
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 pub struct Moderation {
-    pub admin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin: Option<bool>,
     pub ban_until: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<crate::moderation::Rank>,
 }
 
 impl Moderation {
-    pub fn is_empty(&self) -> bool { !self.admin && self.ban_until == 0 && self.rank.is_none() }
+    pub fn is_empty(&self) -> bool { self.admin.is_none() && self.ban_until == 0 && self.rank.is_none() }
 }
 
 pub struct Accounts {
@@ -98,7 +100,7 @@ mod tests {
         assert_eq!(reopened.get("google-1").await.stats.kills, 3);
         assert_eq!(reopened.get("google-1").await.stats.coins, 25);
         let state = reopened.get("account-google-1").await.moderation;
-        assert!(state.admin);
+        assert_eq!(state.admin, Some(true));
         assert_eq!(state.ban_until, 4321);
         assert_eq!(Accounts::parse_stats(&json!({"name":{"stringValue":"PlayerOne"}})).unwrap().kills, 0);
         tokio::fs::remove_file(path).await.unwrap();
@@ -286,6 +288,7 @@ impl Accounts {
         let identity = Identity {
             uid: uid.to_owned(),
             verified_admin_email: is_verified_admin(user),
+            verified_email: (user["emailVerified"] == true).then(|| user["email"].as_str()).flatten().map(str::to_ascii_lowercase),
         };
         verified.insert(token.to_owned(), (Instant::now() + Duration::from_secs(ttl), identity.clone()));
         Ok(Some(identity))
@@ -530,6 +533,38 @@ impl Accounts {
         }
     }
 
+    async fn list_document_page(&self, collection: &str, token: &str, page: &str, failed: &'static str) -> Result<Value> {
+        self.client.get(format!("{API}/{DOCUMENTS}/{collection}"))
+            .bearer_auth(token)
+            .query(&[("pageSize", "300"), ("pageToken", page)])
+            .send().await.map_err(|_| failed)?
+            .error_for_status().map_err(|_| failed)?
+            .json().await.map_err(|_| failed)
+    }
+
+    pub async fn email_admin_overrides(&self) -> Result<Vec<(String, bool)>> {
+        if let Some(local) = &self.local {
+            return Ok(local.records().await.into_iter().filter_map(|(key, row)| {
+                key.starts_with("email-").then_some((key, row.moderation.admin?))
+            }).collect());
+        }
+        let failed = "Could not load the admin email list. Try again.";
+        let token = self.bearer().await?;
+        let mut page = String::new();
+        let mut overrides = Vec::new();
+        loop {
+            let body = self.list_document_page("kbffaModeration", &token, &page, failed).await?;
+            overrides.extend(body["documents"].as_array().into_iter().flatten().filter_map(|doc| {
+                let key = doc["name"].as_str()?.rsplit('/').next()?;
+                let admin = doc["fields"]["admin"]["booleanValue"].as_bool()?;
+                key.starts_with("email-").then(|| (key.to_owned(), admin))
+            }));
+            let Some(next) = body["nextPageToken"].as_str().filter(|page| !page.is_empty()) else { break };
+            page = next.to_owned();
+        }
+        Ok(overrides)
+    }
+
     pub async fn leaderboard(&self) -> Result<Vec<(String, String, SavedStats)>> {
         if let Some(local) = &self.local {
             return Ok(local.records().await.into_iter().filter(|(_, row)| !row.name.is_empty())
@@ -540,12 +575,7 @@ impl Accounts {
         let mut page = String::new();
         let mut rows = Vec::new();
         loop {
-            let body: Value = self.client.get(format!("{API}/{DOCUMENTS}/kbffaPlayers"))
-                .bearer_auth(&token)
-                .query(&[("pageSize", "300"), ("pageToken", page.as_str())])
-                .send().await.map_err(|_| failed)?
-                .error_for_status().map_err(|_| failed)?
-                .json().await.map_err(|_| failed)?;
+            let body = self.list_document_page("kbffaPlayers", &token, &page, failed).await?;
             for doc in body["documents"].as_array().into_iter().flatten() {
                 let fields = &doc["fields"];
                 if let (Some(path), Some(name)) = (doc["name"].as_str(), fields["name"]["stringValue"].as_str()) {
@@ -573,7 +603,7 @@ impl Accounts {
         };
         let fields = &doc["fields"];
         Ok(Moderation {
-            admin: fields["admin"]["booleanValue"].as_bool().unwrap_or(false),
+            admin: fields["admin"]["booleanValue"].as_bool(),
             ban_until: fields["banUntil"]["integerValue"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
             rank: fields["rank"]["stringValue"].as_str().and_then(|text| serde_json::from_str(text).ok()),
         })
@@ -698,6 +728,7 @@ impl Accounts {
                 let mut transforms: Vec<_> = [
                     ("coins", next.coins - prior.coins), ("kills", next.kills - prior.kills), ("deaths", next.deaths - prior.deaths),
                     ("pearlsThrown", next.pearls_thrown - prior.pearls_thrown),
+                    ("bounty", next.bounty - prior.bounty),
                     ("blocksPlaced", next.blocks_placed - prior.blocks_placed),
                 ].into_iter().map(|(field, delta)| json!({"fieldPath":field,"increment":{"integerValue":delta.to_string()}}))
                     .chain(std::iter::once(json!({"fieldPath":"maxKillStreak","maximum":{"integerValue":next.max_kill_streak.to_string()}}))).collect();

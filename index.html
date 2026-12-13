@@ -41,6 +41,13 @@
     </div>
   </div>
   <div id="connectionStatus" role="status" hidden></div>
+  <div id="worldLoading" role="status" hidden>
+    <div class="world-loading-message">
+      <div id="worldLoadingName"></div>
+      <div id="worldLoadingStatus"></div>
+      <div class="world-loading-progress" aria-hidden="true"><span></span></div>
+    </div>
+  </div>
   <div id="menu">
     <div class="sl-header">
       <div id="slTitle" class="sl-title"></div>
@@ -67,7 +74,7 @@
     </div>
     <div class="sl-footer-links">
       <div id="serverCoffee"></div>
-      <nav class="sl-links"><a href="/home.html">About</a><a href="/privacy.html">Privacy Policy</a></nav>
+      <nav class="sl-links"><a data-page-transition href="/home.html">About</a><a data-page-transition href="/privacy.html">Privacy Policy</a></nav>
     </div>
   </div>
   <dialog id="skinDialog" class="skin-dialog" aria-label="Player skin">
@@ -204,8 +211,10 @@
   <div id="heCursor" class="he-cursor"></div>
   <div id="chatWrap">
     <div id="chatLog"></div>
-    <div id="chatBox"><input id="chatInput" type="text" enterkeyhint="send" maxlength="256" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="chatSuggestions"><div id="chatView"></div><div id="chatSuggestions" role="listbox" aria-label="Command suggestions" hidden></div></div>
+    <div id="mapVoteNotice" role="status" hidden><strong>Map Vote</strong><span>Open chat to vote</span></div>
+    <div id="chatBox"><input id="chatInput" type="text" enterkeyhint="send" maxlength="256" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="chatSuggestions"><div id="chatView"></div><div id="mapVote" hidden><strong>Change the arena map?</strong><div class="map-vote-actions"><button class="mc-btn" type="button" data-vote="yes">Yes</button><button class="mc-btn" type="button" data-vote="no">No</button></div></div><div id="chatSuggestions" role="listbox" aria-label="Command suggestions" hidden></div></div>
   </div>
+  <script defer src="/site-motion.js"></script>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

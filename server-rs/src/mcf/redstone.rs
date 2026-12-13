@@ -177,7 +177,7 @@ impl Mcf {
     fn step_plates(&mut self, env: &mut Env) {
         let now = self.tick;
         let mut stood = Vec::new();
-        for p in env.players.values().filter(|p| p.parkour && p.alive) {
+        for p in env.players.values().filter(|p| p.parkour && p.alive && !p.spectator) {
             let y = (p.pos.y + 0.01).floor() as i32;
             for x in (p.pos.x - 0.2375).floor() as i32..=(p.pos.x + 0.2375).floor() as i32 {
                 for z in (p.pos.z - 0.2375).floor() as i32..=(p.pos.z + 0.2375).floor() as i32 {
@@ -293,7 +293,7 @@ impl Mcf {
         self.set_prop(env, x, y, z, "extended", if extend { "true" } else { "false" });
         if dy == 1 && extend {
             let top = (far.1 + 1) as f64;
-            for p in env.players.values_mut().filter(|p| p.parkour && p.alive) {
+            for p in env.players.values_mut().filter(|p| p.parkour && p.alive && !p.spectator) {
                 let bounds = crate::physics::player_box(&p.pos, 0.0);
                 if bounds.min_y >= far.1 as f64 && bounds.min_y < top
                     && bounds.min_x < (x + 1) as f64 && bounds.max_x > x as f64

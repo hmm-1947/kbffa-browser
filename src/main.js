@@ -41,11 +41,11 @@ async function main() {
     loadArena('red-desert', 'Red Desert'),
     loadArena('kb-space', 'KB Space'),
     loadArena('kb-mushroom', 'KB Mushroom'),
-    loadArena('ocean-works', 'Ocean Works', 126),
+    loadArena('ocean-works', 'Ocean Works', { y: 126 }),
     loadArena('speedway', 'Speedway'),
-    loadArena('halloween', 'Halloween', 138),
-    loadArena('turtle-isles', 'Turtle Isles', 138),
-    loadArena('terracotta-isles', 'Terracotta Isles')
+    loadArena('halloween', 'Halloween', { y: 138 }),
+    loadArena('turtle-isles', 'Turtle Isles', { y: 138 }),
+    loadArena('terracotta-isles', 'Terracotta Isles', { x: 2.5, y: 151, z: -7.5 })
   ])]
   let [arenas] = await Promise.all([loadArenas(), loadTextures()])
   applyLoadout()
@@ -158,8 +158,10 @@ async function main() {
         pending.set(r, (pending.get(r) || 0) + 1)
       }
     }
-    const until = performance.now() + (queue.length > 64 ? 14 : 8)
-    while (queue.length && performance.now() < until) {
+    const start = performance.now()
+    const chunkDeadline = start + (queue.length > 64 ? 5 : 3)
+    const meshDeadline = chunkDeadline + 2
+    while (queue.length && performance.now() < chunkDeadline) {
       const k = queue.pop()
       const left = regionOf(k)
       pending.set(left, pending.get(left) - 1)
@@ -191,7 +193,7 @@ async function main() {
         scene.add(m)
         chunks.set(r, m)
       }
-      if (performance.now() > until + 6) break
+      if (performance.now() > meshDeadline) break
     }
   }
 
@@ -630,7 +632,7 @@ async function main() {
       st.tick++
       handTick()
     }
-    const shown = local.alive && st.init ? st.shown : null
+    const shown = local.alive && !local.spectator && st.init ? st.shown : null
     for (const k in held) held[k].visible = k === shown
     arm.visible = shown === 'empty'
     itemRig.visible = shown !== null && shown !== 'empty'
@@ -741,6 +743,10 @@ async function main() {
   const chatWrap = document.getElementById('chatWrap')
   const chatLog = document.getElementById('chatLog')
   const chatInput = document.getElementById('chatInput')
+  const mapVote = document.getElementById('mapVote')
+  const mapVoteNotice = document.getElementById('mapVoteNotice')
+  let activeMapVote = null
+  let submittedMapVote = null
   const chatBox = document.getElementById('chatBox')
   const chatView = document.getElementById('chatView')
   const chatSuggestions = document.getElementById('chatSuggestions')
@@ -792,6 +798,25 @@ async function main() {
   let renewSessionTimer
   let pendingJoin = null
   const connectionStatus = document.getElementById('connectionStatus')
+  const worldLoading = document.getElementById('worldLoading')
+  const worldLoadingName = document.getElementById('worldLoadingName')
+  const worldLoadingStatus = document.getElementById('worldLoadingStatus')
+  let loadingDestination = null
+  let nextParkourSync = 0
+  const beginWorldLoad = (server, name = null) => {
+    loadingDestination = server
+    worldLoading.hidden = false
+    const title = name ?? (server === 'parkour' ? 'Parkour' : 'KBFFA')
+    worldLoading.setAttribute('aria-label', `Loading ${title} terrain`)
+    setPixelText(worldLoadingName, title, 3, '#9be1ff')
+    setPixelText(worldLoadingStatus, 'Loading terrain...', 2, '#ffffff')
+    parkour.reset()
+    nextParkourSync = 0
+  }
+  const finishWorldLoad = () => {
+    loadingDestination = null
+    worldLoading.hidden = true
+  }
   const sendLoadout = () => {
     if (online && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'loadout', hotbar: settings.hotbar.join(','), block: settings.placeBlock }))
   }
@@ -1070,7 +1095,7 @@ async function main() {
       }
     } catch (error) {
       if (ws !== socket) return
-      if (pendingJoin === message) pendingJoin = null
+      if (pendingJoin === message) { pendingJoin = null; finishWorldLoad() }
       if (!forceTokenRefresh) joinError.textContent = error.message
     }
   }
@@ -1089,6 +1114,7 @@ async function main() {
     if (!selectedServer || pendingJoin) return
     moderationNotice = null
     pendingJoin = { type: 'join', server: selectedServer, name: playerName.value.trim() }
+    beginWorldLoad(pendingJoin.server)
     joinError.textContent = 'Joining server...'
     if (pendingJoin.server === 'parkour') ensureParkourMap()
     if (socket?.readyState === WebSocket.OPEN) sendAccountMessage(socket, pendingJoin)
@@ -1219,7 +1245,7 @@ async function main() {
     const x = h.x + h.nx
     const y = h.y + h.ny
     const z = h.z + h.nz
-    if (!game.canPlace(x, y, z) || game.isSpawnProtected({ x: x + 0.5, y, z: z + 0.5 })) return
+    if (!game.canPlace(x, y, z) || game.inSpawnCombatZone({ x: x + 0.5, y, z: z + 0.5 })) return
     for (const q of game.players.values()) {
       if (!q.alive) continue
       const b = playerBox(q.pos)
@@ -1252,6 +1278,8 @@ async function main() {
     while (pendingInputs.length && pendingInputs[0].seq <= s.inputAck) pendingInputs.shift()
     const sim = s.sim || {}
     const wasFlying = local.flying
+    const spectatorSpeed = local.spectatorSpeed
+    const currentPitch = local.pitch
     local.flying = !!sim.flying
     if (!local.alive) {
       pendingInputs.length = 0
@@ -1272,6 +1300,7 @@ async function main() {
     }
     const cur = {
       pos: { ...local.pos },
+      prev: { ...local.prev },
       vel: { ...local.vel },
       onGround: local.onGround,
       wantSprint: local.wantSprint,
@@ -1299,6 +1328,8 @@ async function main() {
       local.input.jump = r.jump
       local.input.sneak = r.sneak
       local.yaw = r.yaw
+      local.pitch = r.pitch
+      local.spectatorSpeed = r.spectatorSpeed
       if (r.stopSprint) local.wantSprint = false
       local.act.sprintTap = !!r.sprint
       applyFlightToggle(r.toggleFlight)
@@ -1306,12 +1337,15 @@ async function main() {
     }
     game.events.length = eventCount
     local.yaw = cur.yaw
+    local.pitch = currentPitch
+    local.spectatorSpeed = spectatorSpeed
     Object.assign(local.input, cur.input)
     local.act.sprintTap = cur.tap
     local.stepDistance = cur.stepDistance
     const error = Math.hypot(local.pos.x - cur.pos.x, local.pos.y - cur.pos.y, local.pos.z - cur.pos.z)
     if (error < 0.03 && wasFlying === local.flying) {
       Object.assign(local.pos, cur.pos)
+      Object.assign(local.prev, cur.prev)
       Object.assign(local.vel, cur.vel)
       local.onGround = cur.onGround
       local.wantSprint = cur.wantSprint
@@ -1322,7 +1356,12 @@ async function main() {
       return
     }
     addCamOffset(cur.pos, local.pos)
-    Object.assign(local.prev, local.pos)
+    if (error > 3) Object.assign(local.prev, local.pos)
+    else {
+      local.prev.x = cur.prev.x + local.pos.x - cur.pos.x
+      local.prev.y = cur.prev.y + local.pos.y - cur.pos.y
+      local.prev.z = cur.prev.z + local.pos.z - cur.pos.z
+    }
   }
   let receivedMapSnapshot = false
   let parkourMap = null
@@ -1371,7 +1410,12 @@ async function main() {
     const player = snapshot.players.find(s => s.id === local.id)
     if (!player) return
     const wantParkour = !!player.parkour
-    activeServer = wantParkour ? 'parkour' : 'kbffa'
+    const destination = wantParkour ? 'parkour' : 'kbffa'
+    if (loadingDestination && loadingDestination !== destination) return
+    if (activeServer !== destination) beginWorldLoad(destination)
+    activeMapVote = snapshot.mapVote ?? null
+    updateMapVote()
+    activeServer = destination
     if (wantParkour) parkour.receive(snapshot.events, local.id)
     if (wantParkour && !parkourMap) {
       receivedMapSnapshot = false
@@ -1399,10 +1443,7 @@ async function main() {
       parkourAim = parkourUseTarget = null
       local.fallDistance = 0
       game.mapKey = mapKey
-      if (!wantParkour) {
-        parkour.reset()
-        parkour.queue.length = 0
-      }
+      if (!wantParkour) parkour.reset()
       game.map = wantParkour ? parkourMap : arenas[snapshot.mapRevision % arenas.length]
       world.onSet = null
       clearChunks()
@@ -1414,9 +1455,11 @@ async function main() {
       blockPredictions.length = pendingInputs.length = 0
       camOffset.x = camOffset.y = camOffset.z = 0
     }
-    if (changedMap && receivedMapSnapshot && !wantParkour && !switchedWorld) {
-      hud.showMapTitle('Map Changed', game.map.name, 3000)
-      playSound('chicken_egg')
+    if (changedMap && !wantParkour) {
+      if (receivedMapSnapshot && !switchedWorld) {
+        playSound('chicken_egg')
+      }
+      if (loadingDestination !== 'kbffa') hud.showMapTitle('Jump Down', game.map.name, 3000, '#ffcc55')
     } else if (!wantParkour && game.mapSeconds >= 1 && game.mapSeconds <= 5 &&
                (!receivedMapSnapshot || game.mapSeconds !== previousSeconds)) {
       hud.showMapTitle(String(game.mapSeconds), 'Map Changing', 1200)
@@ -1438,6 +1481,9 @@ async function main() {
       seen.add(p.id)
       p.name = state.name
       p.displayName = state.displayName
+      const spectator = !!state.sim?.spectator
+      const modeChanged = p.spectator !== spectator || p.creative !== Array.isArray(state.creativeSlots)
+      p.spectator = spectator
       const prior = oldPlayers.get(state.id)
       if (p !== local) {
         Object.assign(p.pos, state.pos)
@@ -1446,11 +1492,17 @@ async function main() {
       }
       if (p === local) {
         const wasAlive = p.alive && !changedMap
+        if (modeChanged) {
+          p.spectatorSpeed = 4
+          lastCreativeJump = -Infinity
+          flightToggleQueued = false
+          pendingInputs.length = 0
+        }
         if (Number.isFinite(state.pingAt)) p.ping = Math.max(0, performance.now() - state.pingAt)
         const { pos, prev, vel, yaw, pitch, prevYaw, prevPitch, input, act, swingTick, onGround, sneaking, sprinting, slot, sim, ping, ...serverState } = state
         Object.assign(p, serverState)
         p.creative = Array.isArray(state.creativeSlots)
-        localSync = { state, wasAlive }
+        localSync = { state, wasAlive: wasAlive && !modeChanged }
       } else Object.assign(p, state)
     }
     for (const [id, p] of game.players) if (p !== local && !seen.has(id)) game.removePlayer(id)
@@ -1479,8 +1531,9 @@ async function main() {
     networkBlocks.clear()
     for (const [key, block] of nextBlocks) networkBlocks.set(key, block)
     if (localSync) {
-      if (predictingDuringStall) pendingInputs.length = 0
-      reconcileLocal(localSync.state, localSync.wasAlive && !predictingDuringStall)
+      const teleported = snapshot.events?.some(event => event.type === 'teleport' && event.id === local.id)
+      if (teleported || predictingDuringStall) pendingInputs.length = 0
+      reconcileLocal(localSync.state, localSync.wasAlive && !predictingDuringStall && !teleported)
       predictingDuringStall = false
     }
     const syncEntities = (target, states = []) => {
@@ -1535,15 +1588,12 @@ async function main() {
       if (message.type === 'servers') { drawServers(message.servers); if (!pendingJoin) joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
       if (message.type === 'session_renewed') scheduleSessionRenewal(ws, message.expiresAt)
       if (message.type === 'command_result') {
-        if (typeof message.creative === 'boolean' && local.creative !== message.creative) {
-          local.creative = message.creative
-          local.flying = false
-          lastCreativeJump = -Infinity
-          flightToggleQueued = false
-        }
-        addChatLine(message.message)
+        for (const line of message.message.split('\n')) addChatLine(line)
       }
-      if (message.type === 'admin_status') joinedAdmin = message.admin === true
+      if (message.type === 'admin_status') {
+        joinedAdmin = message.admin === true
+        updateCompletions()
+      }
       if (message.type === 'editor_selection' && local.creative && message.parkour === !!game.map?.parkour) {
         local.creativeSlots ??= Array(9).fill(0)
         local.creativeSlots[message.slot] = message.block
@@ -1560,6 +1610,7 @@ async function main() {
       }
       if (message.type === 'error') {
         pendingJoin = null
+        finishWorldLoad()
         if (renameScreen.classList.contains('show')) showRenameError(message.message)
         else joinError.textContent = message.message
       }
@@ -1572,10 +1623,15 @@ async function main() {
         pendingJoin = null
         joinedAccount = message.accountId ?? null
         joinedAdmin = message.admin === true
+        activeMapVote = submittedMapVote = null
+        updateMapVote()
+        local.spectator = false
+        local.spectatorSpeed = 4
         local.creative = false
         local.creativeSlots = null
         local.flying = false
         activeServer = message.server
+        beginWorldLoad(activeServer)
         if (Number.isFinite(message.expiresAt)) scheduleSessionRenewal(ws, message.expiresAt)
         serverArenaVersion = message.arenaVersion ?? arenaAssetVersion
         arenaAssetVersion ??= serverArenaVersion
@@ -1668,6 +1724,7 @@ async function main() {
     }
   }
   const setSlot = (n) => {
+    if (local.spectator) return
     const previous = local.slot
     game.setSlot(local, ((n % 9) + 9) % 9)
     if (local.creative) {
@@ -1743,6 +1800,7 @@ async function main() {
     }
     updateChat()
   }
+  let visibleChatLines = new Set()
   const updateChat = () => {
     const s = guiS()
     const top = settings.chatPosition.startsWith('top')
@@ -1753,7 +1811,7 @@ async function main() {
     const per = chatPerPage()
     const now = performance.now()
     const n = Math.max(0, Math.min(chatTrim.length - chatScroll, per))
-    for (const ln of chatTrim) ln.el.style.display = 'none'
+    const visibleLines = new Set()
     let count = 0
     for (let i = n - 1; i >= 0; i--) {
       const ln = chatTrim[i + chatScroll]
@@ -1764,7 +1822,8 @@ async function main() {
       }
       if (a <= 1e-5) continue
       const st = ln.el.style
-      st.display = 'block'
+      visibleLines.add(ln.el)
+      if (!visibleChatLines.has(ln.el)) st.display = 'block'
       st.left = right ? '' : '0'
       st.right = right ? '0' : ''
       if (top) {
@@ -1778,6 +1837,10 @@ async function main() {
       ln.el.firstChild.style.opacity = a * textOp
       count++
     }
+    for (const line of visibleChatLines) {
+      if (!visibleLines.has(line)) line.style.display = 'none'
+    }
+    visibleChatLines = visibleLines
     const total = chatTrim.length
     const chatHeight = count * 9
     const virtual = total * 9
@@ -1823,6 +1886,7 @@ async function main() {
       const el = document.createElement('div')
       el.className = 'chat-line'
       el.appendChild(mcGlyphs(p.wrapped ? [{ ch: ' ', color: '#ffffff', bold: false, italic: false, underline: false, strike: false }, ...p.glyphs] : p.glyphs))
+      el.style.display = 'none'
       chatLog.appendChild(el)
       chatTrim.unshift({ el, at: now })
     }
@@ -1836,7 +1900,8 @@ async function main() {
   let chatViewText = null
   let completion = null
   let completionKey = ''
-  let completionIndex = 0
+  let completionIndex = -1
+  let completionPreview = null
   const renderCompletions = () => {
     chatSuggestions.replaceChildren()
     chatSuggestions.hidden = !completion
@@ -1859,6 +1924,13 @@ async function main() {
   }
   const updateCompletions = () => {
     const caret = chatInput.selectionStart
+    if (completionPreview) {
+      if (chatOpen && completionPreview.value === chatInput.value
+        && completionPreview.caret === caret && caret === chatInput.selectionEnd
+        && completionPreview.admin === joinedAdmin) return
+      completionPreview = null
+      completionKey = null
+    }
     const next = chatOpen && caret === chatInput.selectionEnd
       ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin)
       : null
@@ -1866,15 +1938,23 @@ async function main() {
     if (key === completionKey) return
     completionKey = key
     completion = next
-    completionIndex = 0
+    completionIndex = -1
     renderCompletions()
   }
-  const applyCompletion = (match) => {
+  const applyCompletion = (match, keepSuggestions = false) => {
     const { start, end } = completion
     const suffix = chatInput.value.slice(end)
     const replace = match + (suffix.startsWith(' ') ? '' : ' ')
     chatInput.setRangeText(replace, start, end, 'end')
     if (suffix.startsWith(' ')) chatInput.setSelectionRange(start + match.length + 1, start + match.length + 1)
+    if (keepSuggestions) {
+      completion.end = start + match.length
+      completionPreview = { value: chatInput.value, caret: chatInput.selectionStart, admin: joinedAdmin }
+      renderCompletions()
+    } else if (completionPreview) {
+      completionPreview = null
+      completionKey = null
+    }
     chatFocusAt = performance.now()
     renderChatInput()
   }
@@ -1988,6 +2068,7 @@ async function main() {
     if (!started || isPauseLayerOpen()) return
     tabList.setVisible(false)
     chatOpen = true
+    updateMapVote()
     suppressPause = true
     chatInput.value = initial
     chatHistPos = recentChat.length
@@ -2007,14 +2088,23 @@ async function main() {
   const closeChat = (submit) => {
     const msg = chatInput.value.trim().replace(/\s+/g, ' ').slice(0, 256)
     if (submit && msg) {
-      if (recentChat[recentChat.length - 1] !== msg) recentChat.push(msg)
-      if (recentChat.length > 100) recentChat.shift()
+      if (msg.startsWith('/')) {
+        if (recentChat[recentChat.length - 1] !== msg) recentChat.push(msg)
+        if (recentChat.length > 100) recentChat.shift()
+      }
       if (online) {
-        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'chat', text: msg }))
+        if (socket?.readyState === WebSocket.OPEN) {
+          const command = msg.split(' ')[0].toLowerCase()
+          const world = command === '/parkour' ? 'parkour'
+            : (command === '/kbffa' || (joinedAdmin && ['/hub', '/lobby'].includes(command))) ? 'kbffa' : null
+          if (world && world !== activeServer) beginWorldLoad(world)
+          socket.send(JSON.stringify({ type: 'chat', text: msg }))
+        }
       }
       else game.command(msg, local.id)
     }
     chatOpen = false
+    updateMapVote()
     updateCompletions()
     chatScroll = 0
     chatNewSince = false
@@ -2025,6 +2115,22 @@ async function main() {
       if (submit) startRelockPoll()
       else setTimeout(() => { if (!chatOpen && !paused && !invOpen) startRelockPoll() }, 350)
     }
+  }
+  const updateMapVote = () => {
+    const canVote = activeMapVote !== null && activeMapVote !== submittedMapVote
+    mapVoteNotice.hidden = !canVote || chatOpen
+    mapVote.hidden = !canVote || !chatOpen
+  }
+  for (const button of mapVote.querySelectorAll('button')) {
+    button.addEventListener('mousedown', event => event.preventDefault())
+    button.addEventListener('click', () => {
+      if (mapVote.hidden || socket?.readyState !== WebSocket.OPEN) return
+      socket.send(JSON.stringify({ type: 'map_vote', vote: activeMapVote, yes: button.dataset.vote === 'yes' }))
+      submittedMapVote = activeMapVote
+      updateMapVote()
+      if (!chatInput.value) closeChat(false)
+      else chatInput.focus()
+    })
   }
   const closeInventory = () => {
     invOpen = false
@@ -2044,7 +2150,7 @@ async function main() {
       closeInventory()
       return
     }
-    if (!started || chatOpen || isPauseLayerOpen()) return
+    if (!started || chatOpen || isPauseLayerOpen() || local.spectator) return
     if (local.creative) {
       invOpen = true
       suppressPause = true
@@ -2074,25 +2180,28 @@ async function main() {
     e.stopPropagation()
     if (e.isComposing) return
     updateCompletions()
-    if (e.key === 'Tab') {
-      e.preventDefault()
-      if (completion) applyCompletion(completion.matches[completionIndex])
-    } else if (completion && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    if (e.key === 'Tab' && completion) {
       e.preventDefault()
       const count = completion.matches.length
-      completionIndex = (completionIndex + (e.key === 'ArrowUp' ? -1 : 1) + count) % count
-      renderCompletions()
-    } else if (e.key === 'Enter') closeChat(true)
-    else if (e.key === 'Escape') { e.preventDefault(); closeChat(false) }
+      completionIndex = completionIndex < 0 ? (e.shiftKey ? count - 1 : 0)
+        : (completionIndex + (e.shiftKey ? -1 : 1) + count) % count
+      applyCompletion(completion.matches[completionIndex], true)
+    } else if (e.key === 'Enter') {
+      closeChat(true)
+    } else if (e.key === 'Escape') { e.preventDefault(); closeChat(false) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveInHistory(-1) }
     else if (e.key === 'ArrowDown') { e.preventDefault(); moveInHistory(1) }
     else if (e.key === 'PageUp') { e.preventDefault(); scrollChat(chatPerPage() - 1) }
     else if (e.key === 'PageDown') { e.preventDefault(); scrollChat(-chatPerPage() + 1) }
   })
-  chatInput.addEventListener('blur', () => { if (chatOpen) setTimeout(() => chatOpen && chatInput.focus(), 0) })
+  chatInput.addEventListener('blur', (event) => {
+    if (chatOpen && !mapVote.contains(event.relatedTarget)) {
+      setTimeout(() => chatOpen && chatInput.focus(), 0)
+    }
+  })
 
   const openPause = () => {
-    if (!started || invOpen || chatOpen) return
+    if (!started || !worldLoading.hidden || invOpen || chatOpen) return
     paused = true
     showPauseLayer(pause)
     document.exitPointerLock?.()
@@ -2700,12 +2809,12 @@ async function main() {
     for (let n = 1; n <= 9; n++) {
       if (e.code === settings.keys['hotbar' + n]) setSlot(n - 1)
     }
-    if (locked && e.code === settings.keys.attack) {
+    if (locked && !local.spectator && e.code === settings.keys.attack) {
       if (local.creative) sendMapEdit('break')
       else local.act.attack = true
       local.swingTick = clientAnimationTick
     }
-    if (locked && e.code === settings.keys.use) {
+    if (locked && !local.spectator && e.code === settings.keys.use) {
       if (local.creative) sendMapEdit(keys[settings.keys.sneak] ? 'replace' : 'place')
       else {
         local.act.useHeld = true
@@ -2740,7 +2849,7 @@ async function main() {
   })
 
   canvas.addEventListener('click', () => {
-    if (!locked && !isPauseLayerOpen() && !chatOpen && !invOpen) lockPointer()
+    if (!locked && worldLoading.hidden && !isPauseLayerOpen() && !chatOpen && !invOpen) lockPointer()
   })
   document.addEventListener('pointerlockchange', () => {
     if (touchDevice) return
@@ -2812,7 +2921,8 @@ async function main() {
       const steps = Math.trunc(wheelAcc)
       if (steps !== 0) {
         wheelAcc -= steps
-        setSlot(local.slot + Math.sign(steps))
+        if (local.spectator) local.spectatorSpeed = Math.max(0, Math.min(10, local.spectatorSpeed - steps))
+        else setSlot(local.slot + Math.sign(steps))
       }
     },
     { passive: true }
@@ -2880,8 +2990,8 @@ async function main() {
   const pollInput = () => {
     const i = local.input
     const k = settings.keys
-    const inputLive = started && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
-    if (touchDevice && !local.creative) {
+    const inputLive = started && worldLoading.hidden && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
+    if (touchDevice && !local.creative && !local.spectator) {
       local.act.useHeld = inputLive && touch.held('use')
       if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
         local.act.attack = true
@@ -2903,6 +3013,7 @@ async function main() {
       strafe: i.strafe,
       jump: i.jump,
       toggleFlight: inputLive && local.creative && flightToggleQueued,
+      spectatorSpeed: local.spectatorSpeed,
       sneak: i.sneak,
       yaw: local.yaw,
       pitch: local.pitch,
@@ -2942,10 +3053,10 @@ async function main() {
       return
     }
     const act = local.act
-    const useClick = act.useClick
+    const useClick = !local.spectator && act.useClick
     act.useClick = false
     if (useClick) act.usePending = true
-    const slotType = game.map?.parkour || local.creative ? undefined : C.HOTBAR[local.slot]?.type
+    const slotType = game.map?.parkour || local.creative || local.spectator ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
     if (local.alive && (locked || touchDevice) && !game.map?.parkour && (useClick || act.useHeld || act.usePending)) {
@@ -2967,15 +3078,15 @@ async function main() {
       local.useDelay = 4
       act.usePending = false
     }
-    rec.attack = act.attack
+    rec.attack = !local.spectator && act.attack
     act.attack = false
-    rec.useHeld = act.useHeld
+    rec.useHeld = !local.spectator && act.useHeld
     rec.useClick = useClick
     rec.target = target
     rec.placeSeq = placeSeq
     rec.seq = ++inputSeq
     const drawingBow = slotType === 'bow' && rec.useHeld && (local.bowTicks >= 0 || local.arrows > 0)
-    pendingInputs.push({ seq: rec.seq, fwd: rec.fwd, strafe: rec.strafe, jump: rec.jump, toggleFlight: rec.toggleFlight, sneak: rec.sneak, yaw: rec.yaw, sprint: rec.sprint, stopSprint: rec.stopSprint, drawingBow })
+    pendingInputs.push({ ...rec, drawingBow })
     if (pendingInputs.length > 60) pendingInputs.shift()
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
     if (local.alive && local.pos.y >= C.VOID_Y) {
@@ -3066,7 +3177,6 @@ async function main() {
         atlas.animate(++animationFrame)
       }
     }
-    syncChunks()
     syncPlates()
     const networkAlpha = online ? Math.min(1, (performance.now() - lastNetworkSnapshot) / 50) : alpha
     syncProjectiles(networkAlpha)
@@ -3105,7 +3215,7 @@ async function main() {
       camera.updateProjectionMatrix()
     }
     updateHand(alpha, dt)
-    localModel.group.visible = started && local.alive && perspective !== 0
+    localModel.group.visible = started && local.alive && !local.spectator && perspective !== 0
     const d = local.look()
     if (localModel.group.visible) {
       localModel.group.position.set(ex, ey - (local.sneaking ? 1.54 : 1.62), ez)
@@ -3123,7 +3233,7 @@ async function main() {
         const boxes = outlineBoxes(world, id)
         h = { ...hit, id, boxes: boxes.length ? boxes : [[0, 0, 0, 1, 1, 1]] }
       }
-    } else if (local.alive) {
+    } else if (local.alive && !local.spectator) {
       h = raycastOutline(world, [ex, ey, ez], [d.x, d.y, d.z], C.REACH_BLOCK, outlineBoxes)
     }
     parkourAim = game.map?.parkour && !local.creative ? h : null
@@ -3140,7 +3250,20 @@ async function main() {
     }
     hud.update(local, game)
     glintTime.value = (performance.now() % 3000) / 3000
+    syncChunks()
     renderer.render(scene, camera)
+    if (loadingDestination && receivedMapSnapshot && activeServer === loadingDestination) {
+      if (game.map?.parkour && !parkour.fullSyncReady) {
+        const now = performance.now()
+        if (now >= nextParkourSync && socket?.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'parkour_sync' }))
+          nextParkourSync = now + 1500
+        }
+      } else if (chunks.size > 0) {
+        finishWorldLoad()
+        if (!game.map?.parkour) hud.showMapTitle('Jump Down', game.map.name, 3000, '#ffcc55')
+      }
+    }
     if (started && perspective === 0 && local.alive) {
       // Keep the world color, but give the arm and held item their own depth buffer contents.
       handCamera.projectionMatrix.copy(camera.projectionMatrix)
@@ -3155,14 +3278,58 @@ async function main() {
     if (invOpen) inventoryPreview?.render(dt)
   }
 
+  const idleAfter = 60_000
+  const idleFrameInterval = 1000 / 15
   let last = performance.now()
+  let lastActivity = last
+  let lastRender = last
+  let nextIdleRender = 0
   let acc = 0
   let fpsStart = 0
   let fpsFrames = 0
-  document.addEventListener('visibilitychange', () => { fpsStart = 0 })
+  const markActivity = () => { lastActivity = performance.now() }
+  for (const event of ['keydown', 'keyup', 'pointerdown', 'pointermove', 'pointerup', 'wheel']) {
+    addEventListener(event, markActivity, { capture: true, passive: true })
+  }
+  document.addEventListener('visibilitychange', () => {
+    fpsStart = 0
+    markActivity()
+  })
   const frame = (now) => {
     requestAnimationFrame(frame)
-    touch.update(!started || isPauseLayerOpen() ? '' : chatOpen ? 'chat' : invOpen ? 'inventory' : tabList.visible ? 'players' : 'play')
+    touch.update(!started || !worldLoading.hidden || isPauseLayerOpen() ? '' : chatOpen ? 'chat' : invOpen ? 'inventory' : tabList.visible ? 'players' : 'play')
+    const dt = Math.min(now - last, 250)
+    last = now
+    acc += dt
+    while (acc >= 50) {
+      const rec = pollInput()
+      if (rec.fwd || rec.strafe || rec.jump || rec.sneak || local.act.useHeld) lastActivity = now
+      clientAnimationTick++
+      if (!online) game.update()
+      else {
+        Object.assign(local.prev, local.pos)
+        local.prevYaw = local.yaw
+        local.prevPitch = local.pitch
+        if (local.useDelay > 0) local.useDelay--
+        onlineTick(rec)
+        const selected = C.HOTBAR[local.slot]
+        visualBowTicks = selected?.type === 'bow' && local.act.useHeld ? visualBowTicks + 1 : -1
+      }
+      if (hurtCam.time > 0) hurtCam.time--
+      fovModOld = fovMod
+      fovMod += ((local.sprinting ? 1.15 : 1) - fovMod) * 0.5
+      handleEvents()
+      acc -= 50
+    }
+    if (started && now - lastActivity >= idleAfter) {
+      if (now < nextIdleRender) return
+      nextIdleRender += idleFrameInterval
+      if (nextIdleRender <= now) nextIdleRender = now + idleFrameInterval
+    } else {
+      nextIdleRender = 0
+    }
+    const renderDt = Math.min(now - lastRender, 250)
+    lastRender = now
     const showFps = started && settings.showFps
     if (fpsCounter.hidden === showFps) fpsCounter.hidden = !showFps
     if (!showFps) {
@@ -3185,29 +3352,7 @@ async function main() {
         fpsFrames = 0
       }
     }
-    const dt = Math.min(now - last, 250)
-    last = now
-    acc += dt
-    while (acc >= 50) {
-      const rec = pollInput()
-      clientAnimationTick++
-      if (!online) game.update()
-      else {
-        Object.assign(local.prev, local.pos)
-        local.prevYaw = local.yaw
-        local.prevPitch = local.pitch
-        if (local.useDelay > 0) local.useDelay--
-        onlineTick(rec)
-        const selected = C.HOTBAR[local.slot]
-        visualBowTicks = selected?.type === 'bow' && local.act.useHeld ? visualBowTicks + 1 : -1
-      }
-      if (hurtCam.time > 0) hurtCam.time--
-      fovModOld = fovMod
-      fovMod += ((local.sprinting ? 1.15 : 1) - fovMod) * 0.5
-      handleEvents()
-      acc -= 50
-    }
-    render(acc / 50, dt / 1000)
+    render(acc / 50, renderDt / 1000)
   }
   requestAnimationFrame(frame)
   document.documentElement.classList.remove('booting')

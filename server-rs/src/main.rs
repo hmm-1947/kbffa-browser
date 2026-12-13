@@ -61,6 +61,7 @@ async fn send_error(tx: &mpsc::Sender<Arc<str>>, message: &str) {
 }
 
 struct ClientSession {
+    next_parkour_sync_ms: i64,
     player_id: u64,
     expires_at_ms: Option<i64>,
 }
@@ -102,8 +103,8 @@ impl Server {
 
     async fn list_servers(&self) -> Value {
         let game = self.game.lock().await;
-        let parkour = game.players.values().filter(|p| p.parkour && !p.invisible).count();
-        let arena = game.players.values().filter(|p| !p.parkour && !p.invisible).count();
+        let parkour = game.players.values().filter(|p| p.parkour && !p.hidden()).count();
+        let arena = game.players.values().filter(|p| !p.parkour && !p.hidden()).count();
         json!([
             { "id": "kbffa", "name": "KBFFA", "players": arena },
             { "id": "parkour", "name": "Parkour Paradise 3", "players": parkour }
@@ -115,7 +116,7 @@ impl Server {
             .map(|(uid, name, stats)| (uid, (name, stats, false))).collect();
         let game = self.game.lock().await;
         for player in game.players.values() {
-            if let Some(uid) = player.account_uid.as_ref().filter(|_| !player.invisible) {
+            if let Some(uid) = player.account_uid.as_ref().filter(|_| !player.hidden()) {
                 scores.insert(uid.clone(), (player.name.clone(), SavedStats::from(&player.stats), true));
             }
         }
@@ -207,10 +208,17 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             let expires = account::Accounts::token_expiry(token)?;
             let identity = server.accounts.identity(token).await.ok()??;
             if identity.uid != current_uid { return None; }
+            let _moderation = server.moderation_gate.read().await;
+            let legacy = server.accounts.moderation(&moderation::key(Some(&current_uid), None)).await.ok()?;
+            let admin = moderation::account_admin(&server.accounts, &current_uid, identity.verified_email.as_deref(),
+                identity.verified_admin_email, legacy.admin == Some(true)).await.ok()?;
             {
                 let mut game = server.game.lock().await;
                 let player = game.players.get_mut(&player_id)?;
-                player.verified_admin_email = identity.verified_admin_email;
+                player.verified_email = identity.verified_email;
+                let admin = admin || player.local_admin;
+                game.set_admin(player_id, admin);
+                let _ = tx.try_send(json!({"type":"admin_status","admin":admin}).to_string().into());
             }
             let mut clients = server.clients.lock().await;
             let session = clients.get_mut(&conn_id).filter(|session| session.player_id == player_id)?;
@@ -222,11 +230,13 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     }
     let mut account = None;
     let mut verified_admin_email = false;
+    let mut verified_email = None;
     let mut saved = SavedStats::default();
     if matches!(mtype, "join" | "list" | "profile" | "rename") && m.get("idToken").is_some() {
         let result = async {
             if let Some(identity) = server.accounts.identity(&m["idToken"]).await? {
                 verified_admin_email = identity.verified_admin_email;
+                verified_email = identity.verified_email;
                 account = Some(identity.uid);
             }
             if let Some(uid) = &account {
@@ -339,7 +349,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             };
             let token = token.to_ascii_lowercase();
             let namespace = if lan_guest_only { "lan-guest" } else { "guest" };
-            (format!("{alias} [Guest #{conn_id}]"), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
+            (alias.to_owned(), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
         };
         let _moderation = server.moderation_gate.read().await;
         let key = moderation::key(account.as_deref(), guest_stats_key.as_deref());
@@ -366,14 +376,19 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             Err(error) => return send_error(tx, error).await,
             Ok(state) => state,
         };
-        let admin = local_admin || account.as_deref().is_some_and(|uid| {
-            verified_admin_email || state.admin || moderation::owner(uid, &name)
-        });
+        let admin = match account.as_deref() {
+            Some(uid) if !local_admin => match moderation::account_admin(&server.accounts, uid, verified_email.as_deref(),
+                verified_admin_email, state.admin == Some(true)).await {
+                    Ok(admin) => admin,
+                    Err(error) => return send_error(tx, error).await,
+                },
+            _ => local_admin,
+        };
         let cloud = match signed_data {
             Ok((stats, cloud)) => { saved = stats; cloud }
             Err(error) => return send_error(tx, error).await,
         };
-        let player_id = {
+        {
             let mut g = server.game.lock().await;
             if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name) || (account.is_some() && p.account_uid == account) || (guest_stats_key.is_some() && p.guest_stats_key == guest_stats_key)) {
                 drop(g);
@@ -402,7 +417,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             if let Some(p) = g.players.get_mut(&id) {
                 p.progress_key = progress_key;
                 p.rank = state.rank;
-                p.verified_admin_email = verified_admin_email;
+                p.verified_email = verified_email;
+                p.admin = admin;
                 p.local_admin = local_admin;
                 p.guest_stats_key = guest_stats_key;
                 p.progress_writer = writer;
@@ -412,6 +428,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 }
                 p.stats.kills = saved.kills;
                 p.stats.coins = saved.coins;
+                p.stats.bounty = saved.bounty;
                 p.stats.unlocked_blocks = saved.unlocked_blocks.clone();
                 p.stats.deaths = saved.deaths;
                 p.stats.max_kill_streak = saved.max_kill_streak;
@@ -423,24 +440,48 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 p.death_streak = saved.death_streak;
             }
             if server_id == "parkour" { g.command(id, "/parkour"); }
-            id
-        };
-        let _ = tx.send(json!({ "type": "joined", "server": server_id, "playerId": player_id, "name": name, "accountId": account, "stats": saved, "admin": admin, "expiresAt": expires_at_ms, "arenaVersion": world::arena_version() }).to_string().into()).await;
-        server.clients.lock().await.insert(conn_id, ClientSession { player_id, expires_at_ms });
+            let joined = json!({ "type": "joined", "server": server_id, "playerId": id, "name": name,
+                "accountId": account, "stats": saved, "admin": admin, "expiresAt": expires_at_ms,
+                "arenaVersion": world::arena_version() }).to_string().into();
+            if tx.try_send(joined).is_err() {
+                g.remove_player(id);
+                return;
+            }
+            server.clients.lock().await.insert(conn_id, ClientSession { player_id: id, expires_at_ms, next_parkour_sync_ms: 0 });
+        }
         return;
     }
 
     let player_id = {
-        let clients = server.clients.lock().await;
-        match clients.get(&conn_id) {
-            Some(s) => s.player_id,
-            None => return,
+        let mut clients = server.clients.lock().await;
+        let Some(session) = clients.get_mut(&conn_id) else { return; };
+        if mtype == "parkour_sync" {
+            let now = now_ms();
+            if now < session.next_parkour_sync_ms { return; }
+            session.next_parkour_sync_ms = now + 1000;
         }
+        session.player_id
     };
+    if mtype == "parkour_sync" {
+        server.game.lock().await.sync_parkour_player(player_id);
+        return;
+    }
+    if mtype == "map_vote" {
+        if let (Some(vote), Some(yes)) = (m["vote"].as_u64(), m["yes"].as_bool()) {
+            let message = server.game.lock().await.cast_map_vote(player_id, vote, yes);
+            if let Some(message) = message {
+                let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
+            }
+        }
+        return;
+    }
     if mtype == "chat" {
         if let Some(text) = m["text"].as_str() {
             let text: String = text.chars().take(256).filter(|c| *c != '\u{a7}').collect();
-            let vote = server.game.lock().await.map_vote_command(player_id, &text);
+            let vote = {
+                let _moderation = server.moderation_gate.read().await;
+                server.game.lock().await.map_vote_command(player_id, &text)
+            };
             if let Some(reply) = vote {
                 if let Some(message) = reply {
                     let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
@@ -451,12 +492,19 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                         .unwrap_or_else(|error| error),
                     Err(usage) => usage.to_owned(),
                 };
-                let creative = server.game.lock().await.players.get(&player_id).is_some_and(|player| player.creative);
-                let result = json!({"type":"command_result","message":message,"creative":creative}).to_string().into();
+                let result = json!({"type":"command_result","message":message}).to_string().into();
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(1), tx.send(result)).await;
             } else {
                 let mut game = server.game.lock().await;
-                if game.players.contains_key(&player_id) { game.command(player_id, &text); }
+                if let Some(player) = game.players.get(&player_id) {
+                    let command = text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                    if !command.starts_with('/') || matches!(command.as_str(), "/kbffa" | "/parkour")
+                        || (player.admin && matches!(command.as_str(), "/hub" | "/lobby")) {
+                        game.command(player_id, &text);
+                    } else {
+                        let _ = tx.try_send(json!({"type":"command_result","message":"Unknown command."}).to_string().into());
+                    }
+                }
             }
         }
         return;
@@ -494,7 +542,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         let target = m["playerId"].as_u64().and_then(|id| g.players.get(&id));
         let requester = g.players.get(&player_id);
         if let (Some(target), Some(requester)) = (target, requester) {
-            if target.parkour == requester.parkour && (!target.invisible || target.id == requester.id) {
+            if target.parkour == requester.parkour && target.visible_to(Some(requester)) {
                 let response = json!({
                     "type": "skin", "playerId": target.id,
                     "revision": target.skin_revision, "pixels": target.skin
@@ -562,6 +610,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             strafe: num("strafe", 0.0).clamp(-1.0, 1.0),
             jump: flag("jump"),
             toggle_flight: flag("toggleFlight"),
+            spectator_speed: int("spectatorSpeed").map_or(p.spectator_speed, |speed| speed.clamp(0, 10) as u8),
             sneak: flag("sneak"),
             yaw: num("yaw", p.yaw).rem_euclid(std::f64::consts::TAU),
             pitch: num("pitch", p.pitch).clamp(-half_pi, half_pi),
@@ -593,6 +642,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         }
     }
 
+    if p.spectator { return; }
     if mtype == "loadout" {
         if let Some(h) = m.get("hotbar").and_then(|v| v.as_str()).and_then(game::parse_hotbar) {
             p.hotbar = h;
@@ -739,6 +789,14 @@ async fn main() {
 
     let mut game = Game::new();
     game.progress = progress;
+    let arena_edits_path = root.join("data").join("arena-edits.json");
+    let arena_edits = match tokio::fs::read_to_string(&arena_edits_path).await {
+        Ok(edits) => edits,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => include_str!("../../data/arena-edits.json").to_owned(),
+        Err(error) => panic!("Could not read arena edits: {error}"),
+    };
+    game.load_arena_edits(&arena_edits).expect("read saved arena edits");
+    let save_arena_edits = std::env::var_os("VERCEL").is_none();
 
     let server = Arc::new(Server {
         accounts: Arc::new(account::Accounts::for_server(&root).await.expect("open account storage")),
@@ -765,6 +823,18 @@ async fn main() {
                     {
                         let mut g = server.game.lock().await;
                         g.update();
+                        if save_arena_edits && g.arena_edits_dirty && g.time % config::TPS as i64 == 0 {
+                            let result = async {
+                                let json = g.arena_edits_json().map_err(std::io::Error::other)?;
+                                let temp = arena_edits_path.with_extension("tmp");
+                                tokio::fs::write(&temp, json + "\n").await?;
+                                tokio::fs::rename(temp, &arena_edits_path).await
+                            }.await;
+                            match result {
+                                Ok(()) => g.arena_edits_dirty = false,
+                                Err(error) => eprintln!("Could not save arena edits: {error}"),
+                            }
+                        }
                         for p in g.players.values_mut() {
                             p.stats.kills = p.kills;
                             p.stats.deaths = p.deaths;
@@ -782,7 +852,7 @@ async fn main() {
                         }
                         parkour_ids = g.players.values().filter(|p| p.parkour).map(|p| p.id).collect();
                         snapshot_values = [false, true].map(|w| Arc::<str>::from(serialize::serialize_snapshot(&g, w).to_string()));
-                        private_snapshots = g.players.values().filter(|p| p.invisible)
+                        private_snapshots = g.players.values().filter(|p| p.hidden())
                             .map(|p| (p.id, Arc::from(serialize::serialize_snapshot_for(&g, p.parkour, Some(p.id)).to_string())))
                             .collect();
                         g.events.clear();
@@ -823,11 +893,16 @@ async fn main() {
                         let Some(lan_guest_only) = websocket_access(req.headers(), peer.ip(), lan_host.as_deref()) else {
                             return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
                         };
+                        let localhost = peer.ip().is_loopback()
+                            && req.headers().get("origin").and_then(|value| value.to_str().ok())
+                                .and_then(|origin| origin.parse::<hyper::Uri>().ok())
+                                .and_then(|origin| origin.host().map(|host| {
+                                    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+                                }))
+                                .unwrap_or(false);
                         let local_admin = server.accounts.uses_local_storage()
-                            && std::env::var("KBFFA_LOCAL_ADMIN").as_deref() == Ok("1")
-                            && (lan_guest_only || (peer.ip().is_loopback()
-                                && req.headers().get("origin").and_then(|v| v.to_str().ok())
-                                    .is_some_and(|origin| origin.starts_with("http://"))));
+                            && (localhost || (lan_guest_only
+                                && std::env::var("KBFFA_LOCAL_ADMIN").as_deref() == Ok("1")));
                         match hyper_tungstenite::upgrade(req, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_message_size: Some(24 * 1024), max_frame_size: Some(24 * 1024), ..Default::default() })) {
                             Ok((response, ws_fut)) => {
                                 let server = server.clone();

@@ -15,7 +15,8 @@ pub fn serialize_snapshot(game: &Game, parkour: bool) -> Value {
 }
 
 pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -> Value {
-    let visible = |id| game.players.get(&id).is_none_or(|p| !p.invisible || viewer == Some(id));
+    let viewer_player = viewer.and_then(|id| game.players.get(&id));
+    let visible = |id| game.players.get(&id).is_none_or(|p| p.visible_to(viewer_player));
     let blocks: Vec<Value> = game
         .placed
         .keys()
@@ -69,12 +70,18 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
         .values()
         .filter(|p| p.parkour == parkour && visible(p.id))
         .map(|p| {
+            let display_name = if p.stats.bounty > 0 {
+                Some(format!("{} \u{a7}e[Bounty: {}]\u{a7}r", p.display_name(), p.stats.bounty))
+            } else {
+                p.rank.as_ref().map(|rank| rank.display(&p.name))
+            };
+            let sim = json!({ "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects, "flying": p.flying, "spectator": p.spectator });
             json!({
                 "id": p.id,
                 "name": p.name,
                 "creativeSlots": p.creative.then_some(p.creative_slots),
-                "invisible": p.invisible,
-                "displayName": p.rank.as_ref().map(|rank| rank.display(&p.name)),
+                "invisible": p.hidden(),
+                "displayName": display_name,
                 "pos": Vec3Out { x: p.pos.x, y: p.pos.y, z: p.pos.z },
                 "prev": Vec3Out { x: p.prev.x, y: p.prev.y, z: p.prev.z },
                 "vel": Vec3Out { x: p.vel.x, y: p.vel.y, z: p.vel.z },
@@ -105,7 +112,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "health": p.health,
                 "inputAck": p.input_ack,
                 "placeAck": p.place_ack,
-                "sim": { "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects, "flying": p.flying }
+                "sim": sim
             })
         })
         .collect();
@@ -128,6 +135,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
     json!({
         "type": "snapshot",
         "mapRevision": game.map_revision,
+        "mapVote": if parkour || viewer_player.is_some_and(|p| p.hidden()) { None } else { game.open_map_vote() },
         "mapSeconds": game.next_rotation.saturating_duration_since(std::time::Instant::now()).as_secs_f64().ceil() as u64,
         "time": game.time,
         "blocks": blocks,

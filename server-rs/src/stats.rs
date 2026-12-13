@@ -11,6 +11,8 @@ pub struct SavedStats {
     pub kills: i64,
     #[serde(default)]
     pub coins: i64,
+    #[serde(default)]
+    pub bounty: i64,
     #[serde(default, rename = "unlockedBlocks")]
     pub unlocked_blocks: Vec<u8>,
     pub deaths: i64,
@@ -29,6 +31,7 @@ impl From<&crate::game::PlayerStats> for SavedStats {
         Self {
             kills: stats.kills,
             coins: stats.coins,
+            bounty: stats.bounty,
             unlocked_blocks: stats.unlocked_blocks.clone(),
             deaths: stats.deaths,
             max_kill_streak: stats.max_kill_streak,

@@ -1,11 +1,11 @@
 // Arena runs contain a little-endian length and a block ID.
-export async function loadArena(slug, name, spawnY = 101) {
+export async function loadArena(slug, name, { x = 0.5, y = 101, z = 0.5 } = {}) {
   const response = await fetch(`/maps/${slug}.bin`, { cache: 'no-store' })
   if (!response.ok) throw new Error(`Could not load ${name}`)
   const runs = new DataView(await response.arrayBuffer())
   return {
     name,
-    spawn: { x: 0.5, y: spawnY, z: 0.5 },
+    spawn: { x, y, z },
     build(world) {
       let offset = 0
       for (let i = 0; i < runs.byteLength; i += 5) {
