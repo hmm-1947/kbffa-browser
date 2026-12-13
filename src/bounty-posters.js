@@ -3,21 +3,21 @@ import { makeBitmapTextCanvas, textWidth } from './bitmapfont.js'
 import { inAdZone } from './config.js'
 
 const MIN_BOUNTY = 101
-const PW = 3
-const PH = 4
-const MAX_SPOTS = 16
-const MAX_PLAYERS = 4
-const PER_PLAYER = 4
+const copiesFor = (bounty) => bounty >= 2000 ? 20 : bounty >= 1000 ? 15 : bounty >= 500 ? 10 : 5
+const POSTER_SIZE = 1
 const RADIUS = 64
 const EPS = 0.03
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 const ROT = [Math.PI / 2, -Math.PI / 2, 0, Math.PI]
 
-function findCandidates(world, spawn) {
+function findCandidates(world, spawn, relaxed) {
   const cx = Math.floor(spawn.x)
   const cz = Math.floor(spawn.z)
-  const y0 = Math.max(0, Math.floor(spawn.y) - 25)
-  const y1 = Math.min(world.sy - 1, Math.floor(spawn.y) + 35)
+  const yLow = relaxed ? 25 : 15
+  const yHigh = relaxed ? 35 : 20
+  const maxDist = relaxed ? RADIUS : 40
+  const y0 = Math.max(0, Math.floor(spawn.y) - yLow)
+  const y1 = Math.min(world.sy - 1, Math.floor(spawn.y) + yHigh)
   const gx0 = cx - RADIUS - 1
   const gz0 = cz - RADIUS - 1
   const GW = 2 * RADIUS + 3
@@ -42,30 +42,20 @@ function findCandidates(world, spawn) {
     const step = dx + dz * GW
     const face = new Uint8Array(solid.length)
     for (let k = 0; k < solid.length; k++) if (solid[k] && air[k + step]) face[k] = 1
-    const tx = dz !== 0 ? 1 : 0
-    const tz = dx !== 0 ? 1 : 0
-    const tStep = tx + tz * GW
-    for (let y = y0; y <= y1 - PH + 1; y++) {
-      for (let z = gz0 + 1; z < gz0 + GD - 1 - tz * (PW - 1); z++) {
-        for (let x = gx0 + 1; x < gx0 + GW - 1 - tx * (PW - 1); x++) {
+    for (let y = y0; y <= y1; y++) {
+      for (let z = gz0 + 1; z < gz0 + GD - 1; z++) {
+        for (let x = gx0 + 1; x < gx0 + GW - 1; x++) {
           const base = (y - y0) * layer + (z - gz0) * GW + (x - gx0)
           if (!face[base]) continue
-          let ok = true
-          for (let a = 0; a < PW && ok; a++) {
-            for (let b = 0; b < PH; b++) {
-              if (!face[base + a * tStep + b * layer]) { ok = false; break }
-            }
-          }
-          if (!ok) continue
           if (inAdZone(x, y, z)) continue
-          const px = dx !== 0 ? (dx > 0 ? x + 1 + EPS : x - EPS) : x + PW / 2
-          const pz = dz !== 0 ? (dz > 0 ? z + 1 + EPS : z - EPS) : z + PW / 2
-          const py = y + PH / 2
+          const px = x + 0.5 + dx * (0.5 + EPS)
+          const pz = z + 0.5 + dz * (0.5 + EPS)
+          const py = y + 0.5
           const toX = spawn.x - px
           const toZ = spawn.z - pz
-          if (toX * dx + toZ * dz <= 0) continue
+          if (!relaxed && toX * dx + toZ * dz <= 0) continue
           const dist = Math.hypot(toX, toZ)
-          if (dist < 6 || dist > RADIUS) continue
+          if (dist < 6 || dist > maxDist) continue
           out.push({ d, px, py, pz })
         }
       }
@@ -93,9 +83,9 @@ function pickSpots(cands, count) {
     let bestScore = -1
     for (let i = 0; i < cands.length; i++) {
       const s = Math.sqrt(minD[i]) + (used[cands[i].d] === 0 ? 10 : 0)
-      if (s > bestScore) { bestScore = s; best = i }
+      if (minD[i] > 0 && s > bestScore) { bestScore = s; best = i }
     }
-    if (best < 0 || Math.sqrt(minD[best]) < 8) break
+    if (best < 0) break
     next = best
   }
   return out
@@ -104,9 +94,15 @@ function pickSpots(cands, count) {
 const fitText = (text, maxW, maxScale, color) => {
   let scale = maxScale
   while (scale > 1 && textWidth(text, scale) > maxW) scale--
-  let t = text
-  while (t.length > 1 && textWidth(t, scale) > maxW) t = t.slice(0, -1)
-  return makeBitmapTextCanvas(t, scale, color, false)
+  const label = makeBitmapTextCanvas(text, scale, color, false)
+  if (label.width <= maxW) return label
+  const canvas = document.createElement('canvas')
+  canvas.width = maxW
+  canvas.height = label.height
+  const context = canvas.getContext('2d')
+  context.imageSmoothingEnabled = false
+  context.drawImage(label, 0, 0, maxW, label.height)
+  return canvas
 }
 
 const toDrawable = (image) => {
@@ -173,10 +169,14 @@ function drawPoster(name, bounty, skinImage) {
 
 export function createBountyPosters(scene, world) {
   let spots = []
+  let spawn = null
+  let candidates
+  let relaxed = false
+  let owners = []
   let meshes = []
   let textures = []
-  let key = ''
-  const geometry = new THREE.PlaneGeometry(PW, PH)
+  let displayed = []
+  const geometry = new THREE.PlaneGeometry(POSTER_SIZE, POSTER_SIZE)
 
   const clearMeshes = () => {
     for (const m of meshes) {
@@ -190,23 +190,40 @@ export function createBountyPosters(scene, world) {
 
   const setMap = (map, parkour) => {
     clearMeshes()
-    key = ''
-    spots = parkour || !map?.spawn ? [] : pickSpots(findCandidates(world, map.spawn), MAX_SPOTS)
+    displayed = []
+    spots = []
+    candidates = undefined
+    relaxed = false
+    spawn = parkour ? null : map?.spawn
   }
 
   const sync = (players, skinOf) => {
-    if (!spots.length) return
+    if (!spawn) return
     const list = [...players]
       .filter((p) => !p.invisible && (p.stats?.bounty ?? 0) >= MIN_BOUNTY)
-      .sort((a, b) => b.stats.bounty - a.stats.bounty)
-      .slice(0, MAX_PLAYERS)
-    const next = list.map((p) => `${p.id}:${p.stats.bounty}:${p.skinRevision ?? 0}:${p.name}`).join('|')
-    if (next === key) return
-    key = next
+      .sort((a, b) => b.stats.bounty - a.stats.bounty || a.id - b.id)
+      .map((p) => ({ id: p.id, name: p.name, bounty: p.stats.bounty, skin: skinOf(p) }))
+    owners = []
+    const most = list.reduce((m, p) => Math.max(m, copiesFor(p.bounty)), 0)
+    for (let r = 0; r < most; r++) list.forEach((p, i) => { if (r < copiesFor(p.bounty)) owners.push(i) })
+    const need = owners.length
+    if (need > spots.length) {
+      candidates ??= findCandidates(world, spawn, false)
+      if (candidates.length < need && !relaxed) {
+        relaxed = true
+        candidates = findCandidates(world, spawn, true)
+      }
+      if (spots.length < candidates.length) spots = pickSpots(candidates, need)
+    }
+    if (list.length === displayed.length && list.every((p, i) => {
+      const previous = displayed[i]
+      return p.id === previous.id && p.name === previous.name && p.bounty === previous.bounty && p.skin === previous.skin
+    })) return
+    displayed = list
     clearMeshes()
     if (!list.length) return
     const tex = list.map((p) => {
-      const t = new THREE.CanvasTexture(drawPoster(p.name, p.stats.bounty, skinOf(p)))
+      const t = new THREE.CanvasTexture(drawPoster(p.name, p.bounty, p.skin))
       t.magFilter = THREE.NearestFilter
       t.minFilter = THREE.NearestFilter
       t.generateMipmaps = false
@@ -214,10 +231,10 @@ export function createBountyPosters(scene, world) {
       textures.push(t)
       return t
     })
-    const total = Math.min(spots.length, list.length * PER_PLAYER)
+    const total = Math.min(spots.length, need)
     for (let i = 0; i < total; i++) {
       const s = spots[i]
-      const mat = new THREE.MeshBasicMaterial({ map: tex[i % list.length], polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+      const mat = new THREE.MeshBasicMaterial({ map: tex[owners[i]], polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
       const m = new THREE.Mesh(geometry, mat)
       m.position.set(s.px, s.py, s.pz)
       m.rotation.y = ROT[s.d]
