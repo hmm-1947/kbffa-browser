@@ -1,4 +1,6 @@
 mod account;
+mod admin;
+mod analytics;
 mod moderation;
 mod blocks;
 mod config;
@@ -101,7 +103,10 @@ impl Server {
 
     async fn remove_player(&self, id: u64) {
         let mut game = self.game.lock().await;
-        if let Some(player) = game.players.get(&id) { self.save_player_stats(player).await; }
+        if let Some(player) = game.players.get(&id) {
+            self.save_player_stats(player).await;
+            analytics::left(id, player);
+        }
         game.remove_player(id);
     }
 
@@ -183,7 +188,7 @@ impl Server {
     }
 }
 
-async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool, local_admin: bool) {
+async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool, local_admin: bool, ip: String) {
     let (mut write, mut read) = ws_stream.split();
     let conn_id = server.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel::<Arc<str>>(4);
@@ -236,7 +241,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
             send_error(&tx, "Sign-in requires HTTPS. You can join this LAN game as a guest.").await;
             continue;
         }
-        handle_message(&server, conn_id, &tx, m, lan_guest_only, local_admin).await;
+        handle_message(&server, conn_id, &tx, m, lan_guest_only, local_admin, &ip).await;
     }
 
     server.detach(conn_id).await;
@@ -244,7 +249,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     send_task.abort();
 }
 
-async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool, local_admin: bool) {
+async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Arc<str>>, m: Value, lan_guest_only: bool, local_admin: bool, ip: &str) {
     let mtype = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if mtype == "renew_session" {
         let renewed = async {
@@ -467,7 +472,10 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                     .map(|(token, session)| (token.clone(), session.player_id)).collect();
                 for (token, id) in stale {
                     detached.remove(&token);
-                    if let Some(p) = g.players.get(&id) { server.save_player_stats(p).await; }
+                    if let Some(p) = g.players.get(&id) {
+                        server.save_player_stats(p).await;
+                        analytics::left(id, p);
+                    }
                     g.remove_player(id);
                 }
             }
@@ -530,6 +538,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 g.remove_player(id);
                 return;
             }
+            if let Some(p) = g.players.get(&id) { analytics::joined(id, p, ip); }
             server.clients.lock().await.insert(conn_id, ClientSession { player_id: id, expires_at_ms, next_parkour_sync_ms: 0, resume_token, detached_until: None });
         }
         return;
@@ -566,20 +575,25 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     if mtype == "chat" {
         if let Some(text) = m["text"].as_str() {
             let text: String = text.chars().take(256).filter(|c| *c != '\u{a7}').collect();
+            let actor = server.game.lock().await.players.get(&player_id).map(analytics::actor);
             let vote = {
                 let _moderation = server.moderation_gate.read().await;
                 server.game.lock().await.map_vote_command(player_id, &text)
             };
             if let Some(reply) = vote {
+                if let Some(a) = &actor { analytics::command(a, &text, true, reply.as_deref().unwrap_or("")); }
                 if let Some(message) = reply {
                     let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
                 }
             } else if let Some(command) = moderation::Command::parse(&text) {
-                let message = match command {
-                    Ok(command) => moderation::execute(server, player_id, command).await
-                        .unwrap_or_else(|error| error),
-                    Err(usage) => usage.to_owned(),
+                let (ok, message) = match command {
+                    Ok(command) => match moderation::execute(server, player_id, command).await {
+                        Ok(message) => (true, message),
+                        Err(error) => (false, error),
+                    },
+                    Err(usage) => (false, usage.to_owned()),
                 };
+                if let Some(a) = &actor { analytics::command(a, &text, ok, &message); }
                 let result = json!({"type":"command_result","message":message}).to_string().into();
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(1), tx.send(result)).await;
             } else {
@@ -589,7 +603,11 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                     if !command.starts_with('/') || matches!(command.as_str(), "/kbffa" | "/parkour")
                         || (player.admin && matches!(command.as_str(), "/hub" | "/lobby")) {
                         game.command(player_id, &text);
+                        if let Some(a) = &actor {
+                            if command.starts_with('/') { analytics::command(a, &text, true, ""); } else { analytics::chat(a, &text); }
+                        }
                     } else {
+                        if let Some(a) = &actor { analytics::command(a, &text, false, "Unknown command."); }
                         let _ = tx.try_send(json!({"type":"command_result","message":"Unknown command."}).to_string().into());
                     }
                 }
@@ -832,10 +850,26 @@ mod security_tests {
 async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
     let url_path = req.uri().path();
     let host = req.headers().get("host").and_then(|value| value.to_str().ok()).unwrap_or("");
+    let admin_host = admin::is_admin_host(host);
+    let local_host = admin::is_local_host(host);
+    if local_host && url_path == "/admin" {
+        return Ok(Response::builder().status(301).header("location", "/admin/").body(Full::new(Bytes::new())).unwrap());
+    }
     let home = if matches!(host, "rnaserver.me" | "www.rnaserver.me") { "home.html" } else { "index.html" };
-    let rel = if url_path == "/" { home } else { url_path.trim_start_matches('/') };
+    let admin_rel;
+    let rel = if admin_host {
+        admin_rel = if url_path == "/" { "admin/index.html".to_owned() } else { format!("admin/{}", url_path.trim_start_matches('/')) };
+        admin_rel.as_str()
+    } else if local_host && matches!(url_path, "/admin" | "/admin/") {
+        "admin/index.html"
+    } else if url_path == "/" {
+        home
+    } else {
+        url_path.trim_start_matches('/')
+    };
     let decoded = percent_decode(rel);
-    if decoded.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':'])) {
+    if decoded.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':']))
+        || (decoded.starts_with("admin/") && !admin_host && !local_host) {
         return Ok(Response::builder().status(404).body(Full::new(Bytes::new())).unwrap());
     }
     let bytes = if cfg!(debug_assertions) || std::env::var_os("VERCEL").is_none() {
@@ -851,7 +885,12 @@ async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Res
     match bytes.or_else(|| bundled_asset(&decoded).map(Bytes::from_static)) {
         Some(bytes) => {
             let mime = mime_guess::from_path(&decoded).first_or_octet_stream();
-            Ok(Response::builder().status(200).header("content-type", mime.to_string()).body(Full::new(bytes)).unwrap())
+            let mut builder = Response::builder().status(200).header("content-type", mime.to_string());
+            if decoded.starts_with("admin/") {
+                builder = builder.header("cache-control", "no-store").header("x-frame-options", "DENY")
+                    .header("x-content-type-options", "nosniff").header("referrer-policy", "no-referrer");
+            }
+            Ok(builder.body(Full::new(bytes)).unwrap())
         }
         None => Ok(Response::builder().status(404).body(Full::new(Bytes::from("File not found"))).unwrap()),
     }
@@ -888,6 +927,8 @@ async fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let stats = StatsStore::load(&root).await;
     stats.spawn_save_loop();
+    analytics::init(&root);
+    analytics::spawn_flush();
     let progress = progress::load(&root);
     progress::spawn_save_loop(progress.clone());
 
@@ -951,6 +992,7 @@ async fn main() {
                         for p in g.players.values() {
                             server.save_player_stats(p).await;
                         }
+                        analytics::tick(&g);
                         if g.players.is_empty() {
                             g.events.clear();
                             continue;
@@ -990,10 +1032,14 @@ async fn main() {
                 let server = server.clone();
                 async move {
                     server.accounts.observe_request(req.headers());
+                    if req.uri().path().starts_with("/admin-api/") {
+                        return admin::handle(server.clone(), req, peer.ip()).await;
+                    }
                     if req.uri().path() == "/account/keepalive" {
                         return Ok::<_, std::io::Error>(Response::builder().status(204).header("cache-control","no-store").body(Full::new(Bytes::new())).unwrap());
                     }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
+                        let client_ip = admin::client_ip(req.headers(), peer.ip());
                         let lan_host = std::env::var("KBFFA_LAN_HOST").ok();
                         let Some(lan_guest_only) = websocket_access(req.headers(), peer.ip(), lan_host.as_deref()) else {
                             return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
@@ -1013,7 +1059,7 @@ async fn main() {
                                 let server = server.clone();
                                 tokio::spawn(async move {
                                     if let Ok(ws_stream) = ws_fut.await {
-                                        handle_ws(server, ws_stream, lan_guest_only, local_admin).await;
+                                        handle_ws(server, ws_stream, lan_guest_only, local_admin, client_ip).await;
                                     }
                                 });
                                 Ok::<_, std::io::Error>(response.map(|_| Full::new(Bytes::new())))

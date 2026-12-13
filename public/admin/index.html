@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<title>KBFFA Admin Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%2322d3ee'/%3E%3Cpath d='M22 70V48l16 10V34l16 14V26l24 36v8z' fill='%2306101f'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+
+<section id="login" class="login hidden">
+  <div class="login-card">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 6v6c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+    <h1>KBFFA Admin Console</h1>
+    <p>Restricted area. Sign in with an administrator account.</p>
+    <button id="google-login" class="btn primary" type="button">
+      <svg viewBox="0 0 24 24"><path fill="#04101c" d="M21.8 12.2c0-.7-.1-1.3-.2-1.9H12v3.6h5.5a4.7 4.7 0 0 1-2 3.1v2.6h3.3c1.9-1.8 3-4.4 3-7.4z"/><path fill="#04101c" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.3-2.6c-.9.6-2 1-3.3 1-2.5 0-4.7-1.7-5.4-4H3.2v2.6A10 10 0 0 0 12 22z"/><path fill="#04101c" d="M6.6 14c-.2-.6-.3-1.3-.3-2s.1-1.4.3-2V7.4H3.2a10 10 0 0 0 0 9z"/><path fill="#04101c" d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.2 7.4L6.6 10c.7-2.3 2.9-4 5.4-4z"/></svg>
+      Continue with Google
+    </button>
+    <div id="password-box" class="hidden">
+      <div class="divider">or use the access key</div>
+      <input id="password" type="password" placeholder="Access key" autocomplete="current-password">
+      <button id="password-login" class="btn" type="button">Unlock</button>
+    </div>
+    <div id="login-msg" class="msg"></div>
+  </div>
+</section>
+
+<div id="app" class="app hidden">
+  <aside id="sidebar" class="sidebar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="M6 20V10"/><path d="M12 20V4"/><path d="M18 20v-7"/></svg></div>
+      <div><b>KBFFA Admin</b><span>Server control room</span></div>
+    </div>
+    <nav id="nav" class="nav"></nav>
+    <div class="side-foot">
+      Signed in as
+      <b id="whoami">-</b>
+      <span id="tzlabel"></span>
+      <button id="logout" class="btn small" type="button">Sign out</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <button id="menu" class="menu-btn" type="button" aria-label="Menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <div>
+        <h2 id="title">Overview</h2>
+        <div id="subtitle" class="sub"></div>
+      </div>
+      <div class="grow"></div>
+      <div id="range" class="seg">
+        <button data-days="1">24h</button>
+        <button data-days="7">7d</button>
+        <button data-days="30" class="on">30d</button>
+        <button data-days="90">90d</button>
+      </div>
+      <button id="refresh" class="btn small" type="button">Refresh</button>
+      <span id="live-dot" class="sub"><span class="pulse"></span> live</span>
+    </div>
+    <div id="view"></div>
+  </main>
+</div>
+
+<script src="vendor/chart.umd.min.js"></script>
+<script src="admin.js"></script>
+</body>
+</html>
