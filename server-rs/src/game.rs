@@ -1032,6 +1032,16 @@ impl Game {
             p.act.attack = false;
             p.act.use_pending = false;
             p.pending_target = None;
+            if attack {
+                let t = self.time;
+                self.players.get_mut(&id).unwrap().swing_tick = t;
+                if let Some(target) = self.pick_player(id) {
+                    let protected = |i: u64| self.mcf.ptags.get(&i).is_some_and(|tags| tags.contains("spawn"));
+                    if !protected(id) && !protected(target) {
+                        self.melee(id, target);
+                    }
+                }
+            }
             if used || attack {
                 let mut env = Env { players: &mut self.players, world: &mut self.world, events: &mut self.events };
                 let key = if used { "interaction" } else { "attack" };

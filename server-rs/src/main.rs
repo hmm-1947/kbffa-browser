@@ -50,7 +50,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 const NAME_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000;
-const RESUME_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+const RESUME_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -199,7 +199,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     let mut send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             let message = tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned());
-            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(5), write.send(message)).await, Ok(Ok(()))) {
+            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(30), write.send(message)).await, Ok(Ok(()))) {
                 break;
             }
         }

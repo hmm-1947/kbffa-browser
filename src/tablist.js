@@ -6,7 +6,7 @@ const MAX_ROWS = 20
 const HEAD_LINES = ['\u00a76\u00a7lKBFFA \u00a78| \u00a7e\u00a7lKnockback FFA', '\u00a77Knock your enemies into the \u00a7c\u00a7lVOID\u00a77!']
 const footLines = (count) => [`\u00a77Players online: \u00a7a${count}`, '\u00a76Good luck and have fun!']
 
-const PARKOUR_HEAD = ['\u00a7a\u00a7lParkour Paradise 3']
+const PARKOUR_HEAD = ['\u00a7a\u00a7lParkour Paradise 3', '\u00a77Map by \u00a7bHielke Maps \u00a78| \u00a77hielkemaps.com']
 
 const px = (n) => `calc(${n}px * var(--s))`
 const pingRow = (ping) => (ping < 0 ? 5 : ping < 150 ? 0 : ping < 300 ? 1 : ping < 600 ? 2 : ping < 1000 ? 3 : 4)

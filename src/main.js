@@ -32,8 +32,8 @@ import { mountTouchControls } from './touch.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
 const SNAPSHOT_STALL_MS = 2000
-const RECONNECT_TIMEOUT_MS = 15000
-const QUIET_RECONNECT_MS = 6000
+const RECONNECT_TIMEOUT_MS = 30000
+const QUIET_RECONNECT_MS = 10000
 const lerpAngle = (a, b, t) => {
   let d = b - a
   while (d > Math.PI) d -= Math.PI * 2
