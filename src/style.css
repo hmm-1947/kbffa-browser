@@ -405,7 +405,7 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
   .sl-profile .mc-btn, .sl-pic { flex-shrink: 0; }
   .sl-pname { min-width: 0; overflow: hidden; }
 }
-.sl-footer-links { position: absolute; inset: auto 6px 0; height: var(--sl-links-height); z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sl-footer-links { position: absolute; inset: auto 6px 0; height: var(--sl-links-height); z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .sl-links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; font: 11px system-ui, sans-serif; }
 .sl-links a { color: #fff; text-shadow: 1px 1px 0 #000; }
 
@@ -440,3 +440,39 @@ html.page-leaving #menu { opacity: 0; transition: opacity 180ms ease; }
 .km-row.sel { outline: calc(1px * var(--s)) solid #ffff55; outline-offset: calc(-1px * var(--s)); }
 .km-preview { min-height: 2.4em; margin-top: calc(4px * var(--s)); font: calc(7px * var(--s)) monospace; color: #404040; }
 
+.sl-w152 { width: calc(152px * var(--s)); flex: none; }
+.sl-pname-wrap { position: relative; display: flex; align-items: center; height: 100%; }
+.sl-pname { cursor: pointer; outline: none; }
+.sl-pname:hover canvas, .sl-pname:focus-visible canvas { filter: brightness(1.5) sepia(1) saturate(6) hue-rotate(-15deg); }
+.sl-pname.locked { cursor: default; }
+.sl-name-hint { position: absolute; top: calc(100% + 3px * var(--s)); right: 0; display: none; padding: calc(4px * var(--s)); background: rgba(16, 0, 16, .94); border: calc(1px * var(--s)) solid #3c0094; line-height: 0; white-space: nowrap; z-index: 5; pointer-events: none; }
+.sl-pname-wrap:hover .sl-name-hint, .sl-pname-wrap:focus-within .sl-name-hint { display: block; }
+.sl-pic { image-rendering: pixelated; cursor: pointer; outline: none; }
+.sl-pic:hover, .sl-pic:focus-visible { border-color: #ffff55; filter: brightness(1.2); }
+.sl-pname-wrap[hidden] { display: none; }
+.sl-coffee-top { position: absolute; top: calc(6px * var(--s)); left: calc(6px * var(--s)); z-index: 3; }
+.sl-left { position: absolute; left: 0; bottom: calc(3px * var(--s)); display: flex; flex-direction: column; align-items: flex-start; gap: calc(3px * var(--s)); }
+.sl-google { gap: calc(4px * var(--s)); }
+.sl-google .g-icon { width: calc(10px * var(--s)); height: calc(10px * var(--s)); flex: none; image-rendering: auto; }
+.sl-google[hidden] { display: none; }
+.sl-name-hint:empty { display: none !important; }
+.sl-perch { flex: none; align-self: flex-end; width: calc(32px * var(--s)); height: calc(56px * var(--s)); margin-left: calc(6px * var(--s)); pointer-events: none; image-rendering: pixelated; }
+@media (max-width: 560px) { .sl-perch { display: none; } }
+.sl-clouds { position: absolute; right: 0; bottom: 0; width: calc(130px * var(--s)); height: calc(72px * var(--s)); pointer-events: none; }
+.sl-clouds i { position: absolute; height: calc(7px * var(--s)); background: #ffffffc8; box-shadow: calc(8px * var(--s)) calc(-5px * var(--s)) 0 calc(-1px * var(--s)) #ffffffc8; animation: sl-drift 26s ease-in-out infinite alternate; }
+.sl-clouds i:nth-child(1) { right: calc(30px * var(--s)); bottom: calc(54px * var(--s)); width: calc(34px * var(--s)); }
+.sl-clouds i:nth-child(2) { right: calc(16px * var(--s)); bottom: calc(40px * var(--s)); width: calc(26px * var(--s)); animation-duration: 34s; }
+.sl-clouds i:nth-child(3) { right: calc(52px * var(--s)); bottom: calc(32px * var(--s)); width: calc(40px * var(--s)); animation-duration: 42s; }
+@keyframes sl-drift { to { translate: calc(14px * var(--s)) 0; } }
+@media (prefers-reduced-motion: reduce) { .sl-clouds i { animation: none; } }
+@media (max-width: 560px) { .sl-clouds { display: none; } }
+@media (min-width: 701px) and (pointer: fine) {
+  #menu { --sl-footer-height: calc(64px * var(--s)); }
+  .sl-footer { bottom: calc(4px * var(--s)); }
+}
+.sl-perch { position: relative; z-index: 1; }
+@media (min-width: 701px) and (pointer: fine) {
+  #menu { --sl-footer-height: calc(54px * var(--s)); }
+  .sl-footer { bottom: calc(2px * var(--s)); height: calc(52px * var(--s)); }
+  .sl-left { bottom: calc(6px * var(--s)); }
+}

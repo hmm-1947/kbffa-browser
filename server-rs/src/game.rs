@@ -617,6 +617,7 @@ impl Game {
         }
         let origin = if spectator { None } else { p.spectator_origin.take() };
         p.creative = creative;
+        if creative { p.fire = 0; }
         p.flying = spectator;
         p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         p.fall_distance = 0.0;
@@ -921,7 +922,9 @@ impl Game {
         }
         let immune = p.effect("fire_resistance").is_some() || p.effect("resistance").map_or(false, |a| a >= 4);
         let mut damage = 0.0;
-        if lava {
+        if p.creative {
+            p.fire = 0;
+        } else if lava {
             p.fire = 300;
             if p.hurt_time <= HURT_RESISTANT / 2 {
                 damage = 4.0;
@@ -2036,7 +2039,7 @@ impl Game {
         let victim_name = self.players.get(&id).map(|p| p.name.clone());
         let killer_name = killer.and_then(|k| self.players.get(&k).map(|p| p.name.clone()));
         if claimed_bounty > 0 {
-            let text = format!("{} claimed {claimed_bounty} bounty coins for defeating {}.",
+            let text = format!("{} \u{a7}b\u{a7}l{} \u{a7}dclaimed \u{a7}6\u{a7}l{claimed_bounty} bounty coins \u{a7}dfor taking down \u{a7}c\u{a7}l{}\u{a7}r\u{a7}e\u{a7}l!\u{a7}r", crate::moderation::rainbow("[BOUNTY CLAIMED]", true),
                 killer_name.as_deref().unwrap_or("Player"), victim_name.as_deref().unwrap_or("Player"));
             self.events.push(GameEvent {
                 kind: "chat".into(), id: killer, victim: Some(id), world: Some(false), text: Some(text),
@@ -2062,7 +2065,7 @@ impl Game {
         self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(text), ..Default::default() });
     }
 
-    fn world_chat(&mut self, parkour: bool, text: String) {
+    pub(crate) fn world_chat(&mut self, parkour: bool, text: String) {
         self.chat_event(text);
         if let Some(e) = self.events.last_mut() {
             e.world = Some(parkour);
@@ -2558,6 +2561,27 @@ mod tests {
 
         let p = game.players.get_mut(&id).unwrap();
         p.effects.clear();
+        p.creative = true;
+        p.fire = 100;
+        p.pos.y = 65.0;
+        p.on_ground = false;
+        let lava = 200;
+        game.world.flags.resize(lava as usize + 1, 0);
+        game.world.flags[lava as usize] = 4;
+        game.world.solid.resize(lava as usize + 1, true);
+        game.world.solid[lava as usize] = false;
+        game.world.set(20, 40, 0, lava);
+        for _ in 0..50 {
+            game.mv(id);
+            game.hazards(id);
+        }
+        assert!((game.players[&id].pos.y - 40.0).abs() < 0.001);
+        assert_eq!(game.players[&id].health, 20.0);
+        assert_eq!(game.players[&id].fire, 0);
+
+        game.world.set(20, 40, 0, 0);
+        let p = game.players.get_mut(&id).unwrap();
+        p.creative = false;
         p.pos.y = 65.0;
         p.on_ground = false;
         game.events.clear();

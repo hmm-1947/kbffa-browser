@@ -6,7 +6,7 @@
   <meta name="google-adsense-account" content="ca-pub-2971208828214501">
   <script async data-ad-frequency-hint="120s" src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2971208828214501" crossorigin="anonymous"></script>
   <script>window.adsbygoogle = window.adsbygoogle || []; window.adsbygoogle.push({ preloadAdBreaks: 'on' })</script>
-  <title>KBFFA</title>
+  <title>Rise N' Attack</title>
   <style>.booting { background: #000; } .booting #menu { visibility: hidden; }</style>
   <script type="importmap">
     {"imports":{"three":"/vendor/three/three.module.min.js","three/examples/jsm/renderers/CSS3DRenderer.js":"/vendor/three/CSS3DRenderer.js"}}
@@ -53,10 +53,10 @@
     <div class="sl-header">
       <div id="slTitle" class="sl-title"></div>
       <div class="sl-header-actions">
-        <div id="slProfile" class="sl-profile" hidden><button id="changeName" type="button" class="mc-btn">Change Name</button><div id="profileName" class="sl-pname"></div><img id="profilePic" class="sl-pic" alt="" referrerpolicy="no-referrer"></div>
+        <div id="slProfile" class="sl-profile"><div id="namePart" class="sl-pname-wrap" hidden><div id="profileName" class="sl-pname" role="button" tabindex="0"></div><div id="nameHint" class="sl-name-hint" aria-hidden="true"></div></div><div class="sl-pname-wrap"><canvas id="profilePic" class="sl-pic" width="8" height="8" role="button" tabindex="0" aria-label="Change skin"></canvas><div id="skinHint" class="sl-name-hint" aria-hidden="true"></div></div></div>
       </div>
     </div>
-    <button id="skinButton" type="button" class="mc-btn sl-skin sl-w74">Skin...</button>
+    <div id="serverCoffee" class="sl-coffee-top"></div>
     <div id="serverList" class="sl-list" tabindex="-1"></div>
     <div id="slScroll" class="sl-sb"><div class="sl-sb-thumb"></div></div>
     <div id="joinError" class="sl-error"></div>
@@ -68,14 +68,15 @@
         <button id="statsButton" type="button" class="mc-btn sl-w100">Statistics</button>
       </div>
       <div class="sl-row">
-        <button id="refreshServers" type="button" class="mc-btn sl-w74">Refresh</button>
-        <button id="googleAccount" type="button" class="mc-btn sl-w100x">Sign in with Google</button>
-        <button id="leaderboardButton" type="button" class="mc-btn sl-w100">Leaderboard</button>
+        <button id="refreshServers" type="button" class="mc-btn sl-w152">Refresh</button>
+        <button id="leaderboardButton" type="button" class="mc-btn sl-w152">Leaderboard</button>
       </div>
     </div>
     <div class="sl-footer-links">
-      <div id="serverCoffee"></div>
+      <div class="sl-left"><button id="googleAccount" type="button" class="mc-btn sl-google">Sign in with Google</button></div>
       <nav class="sl-links"><a data-page-transition href="/home.html">About</a><a data-page-transition href="/privacy.html">Privacy Policy</a></nav>
+      <div class="sl-clouds" aria-hidden="true"><i></i><i></i><i></i></div>
+      <canvas id="menuPerch" class="sl-perch" aria-hidden="true"></canvas>
     </div>
   </div>
 

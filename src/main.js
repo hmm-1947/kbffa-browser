@@ -13,6 +13,7 @@ import { Hud, maxGuiScale, blockIcon, itemIcon } from './hud.js'
 import { applyLoadout, commitLoadout, onLoadout, defFor } from './loadout.js'
 import { KILL_MSG_PRICE, KILL_MSG_CATEGORIES, formatKillMsg } from './killmsgs.js'
 import { createBillboard } from './billboard.js'
+import { createBountyPosters } from './bounty-posters.js'
 import { SkyLight } from './light.js'
 import { mountMenuAds } from './menuads.js'
 import { adBreakThen } from './h5ads.js'
@@ -23,6 +24,7 @@ import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS,
 import { setPixelText, makeBitmapTextCanvas, textWidth, parseStyled, glyphsWidth, makeGlyphCanvas } from './bitmapfont.js'
 import { playSound, playWaterSplash } from './sounds.js'
 import { setupAccount } from './account.js'
+import { drawMenuPerch } from './menu-perch.js'
 import { TabList, coffeeLink } from './tablist.js'
 import { chatCompletion } from './chat-completion.js'
 import { mountTouchControls } from './touch.js'
@@ -30,6 +32,7 @@ import { mountTouchControls } from './touch.js'
 const lerp = (a, b, t) => a + (b - a) * t
 const SNAPSHOT_STALL_MS = 2000
 const RECONNECT_TIMEOUT_MS = 15000
+const QUIET_RECONNECT_MS = 6000
 const lerpAngle = (a, b, t) => {
   let d = b - a
   while (d > Math.PI) d -= Math.PI * 2
@@ -90,6 +93,7 @@ async function main() {
   const btnShowFps = document.getElementById('btnShowFps')
   const tabList = new TabList(document.getElementById('hud'))
   document.getElementById('serverCoffee').appendChild(coffeeLink())
+  drawMenuPerch(document.getElementById('menuPerch'))
   document.getElementById('pauseCoffee').appendChild(coffeeLink())
   hud.setHotbarSwapHandler((a, b) => {
     const h = [...settings.hotbar]
@@ -332,6 +336,8 @@ async function main() {
     }
     model.flames.visible = true
   }
+  const bountyPosters = createBountyPosters(scene, world)
+  const skinImageOf = (p) => (p === local ? localSkinTexture || skin : models.get(p.id)?.mat.map || skin)?.image || null
   const syncPlayers = (alpha, dt, localAlpha) => {
     for (const [id, m] of models) {
       if (!game.players.has(id)) {
@@ -915,6 +921,8 @@ async function main() {
   let lastNetworkSnapshot = performance.now()
   let lastServerSnapshot = lastNetworkSnapshot
   let predictingDuringStall = false
+  let resumeToken = null
+  let linkStarted = lastNetworkSnapshot
   const snapshotIsFresh = () => receivedMapSnapshot && socket?.readyState === WebSocket.OPEN
     && performance.now() - lastServerSnapshot <= SNAPSHOT_STALL_MS
   let previousNetworkPlayers = new Map()
@@ -973,7 +981,7 @@ async function main() {
   mcSet(statsButton, 'Statistics', '#e0e0e0')
   mcSet(refreshServers, 'Refresh', '#e0e0e0')
   const skinDialog = document.getElementById('skinDialog')
-  const skinButton = document.getElementById('skinButton')
+  const skinButton = document.getElementById('profilePic')
   const skinFile = document.getElementById('skinFile')
   const chooseSkin = document.getElementById('chooseSkin')
   const resetSkin = document.getElementById('resetSkin')
@@ -1008,8 +1016,12 @@ async function main() {
     currentSkinName = filename
     showSkinFilename()
     sendSkin()
+    drawProfileHead()
   }
-  mcSet(skinButton, 'Skin...', '#e0e0e0')
+  mcSet(document.getElementById('skinHint'), 'Change skin', '#ffff55')
+  skinButton.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); skinButton.click() }
+  })
   skinButton.addEventListener('click', () => {
     showSkinFilename()
     skinDialog.showModal()
@@ -1070,7 +1082,8 @@ async function main() {
   const slProfile = document.getElementById('slProfile')
   const profilePic = document.getElementById('profilePic')
   const profileName = document.getElementById('profileName')
-  const changeName = document.getElementById('changeName')
+  const nameHint = document.getElementById('nameHint')
+  let nameLocked = true
   const signOutConfirm = document.getElementById('signOutConfirm')
   const renameScreen = document.getElementById('renameScreen')
   const renameInput = document.getElementById('renameInput')
@@ -1081,7 +1094,26 @@ async function main() {
   mcSet(document.getElementById('renameTitle'), 'Change Name')
   mcSet(document.getElementById('renameDone'), 'Done', '#e0e0e0')
   mcSet(document.getElementById('renameCancel'), 'Cancel', '#e0e0e0')
-  mcSet(changeName, 'Change Name', '#e0e0e0')
+  mcSet(nameHint, '', '#ffff55')
+  const drawProfileHead = () => {
+    const g = profilePic.getContext('2d')
+    g.imageSmoothingEnabled = false
+    g.clearRect(0, 0, 8, 8)
+    let source = skin.image
+    if (customSkin && customSkin.length === 21848) {
+      try {
+        const bytes = Uint8Array.from(atob(customSkin), ch => ch.charCodeAt(0))
+        const full = document.createElement('canvas')
+        full.width = full.height = 64
+        full.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer), 64, 64), 0, 0)
+        source = full
+      } catch {}
+    }
+    if (!source) return
+    g.drawImage(source, 8, 8, 8, 8, 0, 0, 8, 8)
+    g.drawImage(source, 40, 8, 8, 8, 0, 0, 8, 8)
+  }
+  drawProfileHead()
   let signedIn = false
   let profile = null
   let nameTimer = 0
@@ -1089,12 +1121,13 @@ async function main() {
   const updateChangeName = () => {
     clearTimeout(nameTimer)
     const wait = profile ? profile.nextChange - Date.now() : 0
-    changeName.disabled = !profile || wait > 0
+    nameLocked = !profile || wait > 0
+    profileName.classList.toggle('locked', nameLocked)
     if (wait > 0) {
       const h = Math.floor(wait / 3600000), mn = Math.ceil((wait % 3600000) / 60000)
-      changeName.title = `You can change your name again in ${h}h ${mn}m`
+      mcSet(nameHint, `Change name in ${h}h ${mn}m`, '#ff5555')
       nameTimer = setTimeout(updateChangeName, Math.min(wait + 50, 60000))
-    } else changeName.title = ''
+    } else mcSet(nameHint, nameLocked ? '' : 'Change name', '#ffff55')
   }
   const applyProfile = (p) => {
     profile = { name: p.name, nextChange: p.nextChange ? Date.now() + (p.nextChange - (p.now ?? Date.now())) : 0 }
@@ -1109,15 +1142,14 @@ async function main() {
     playerNameBox.style.display = p.name ? 'none' : ''
     renderName()
     updateChangeName()
+    drawProfileHead()
   }
   const requestProfile = () => { if (signedIn && socket?.readyState === WebSocket.OPEN) sendAccountMessage(socket, { type: 'profile' }) }
   const accountToken = setupAccount((el, text) => mcSet(el, text, '#e0e0e0'), message => { joinError.textContent = message }, user => {
     signedIn = Boolean(user)
-    slProfile.hidden = !user
+    document.getElementById('namePart').hidden = !user
+    drawProfileHead()
     if (user) {
-      profilePic.hidden = !user.photoURL
-      if (user.photoURL) profilePic.src = user.photoURL
-      else profilePic.removeAttribute('src')
       if (!profile) mcSet(profileName, user.displayName || 'Signed in with Google', '#ffffff')
       requestProfile()
     } else {
@@ -1133,13 +1165,17 @@ async function main() {
     document.getElementById('signOutNo').onclick = done(false)
   }))
   const closeRename = () => { renameScreen.classList.remove('show'); showRenameError('') }
-  changeName.addEventListener('click', () => {
-    if (changeName.disabled) return
+  const openRename = () => {
+    if (nameLocked) return
     renameInput.value = profile?.name || playerName.value
     showRenameError('')
     renameScreen.classList.add('show')
     renameInput.focus()
     renameInput.select()
+  }
+  profileName.addEventListener('click', openRename)
+  profileName.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRename() }
   })
   const submitRename = () => {
     const n = renameInput.value.trim()
@@ -1545,6 +1581,7 @@ async function main() {
       world.reset(wantParkour ? parkourMap.dims : C.WORLD)
       game.map.build(world)
       game.updateSpawnPlatform()
+      bountyPosters.setMap(game.map, wantParkour)
       new SkyLight(world)
       networkBlocks.clear()
       previousNetworkPlayers.clear()
@@ -1682,12 +1719,14 @@ async function main() {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = new WebSocket(`${protocol}//${location.host}/ws`)
     socket = ws
-    lastServerSnapshot = performance.now()
+    linkStarted = performance.now()
+    if (!resumeToken) lastServerSnapshot = linkStarted
     const openTimer = setTimeout(() => {
       if (socket === ws && ws.readyState === WebSocket.CONNECTING) reconnect()
     }, RECONNECT_TIMEOUT_MS)
     ws.addEventListener('open', () => {
       clearTimeout(openTimer)
+      if (activeServer && resumeToken) return ws.send(JSON.stringify({ type: 'resume', resume: resumeToken }))
       lastServerSnapshot = performance.now()
       if (activeServer) sendAccountMessage(ws, { type: 'join', server: activeServer, name: joinedAlias })
       else if (pendingJoin) sendAccountMessage(ws, pendingJoin)
@@ -1697,6 +1736,12 @@ async function main() {
       if (socket !== ws) return
       const message = JSON.parse(data)
       if (message.type === 'servers') { drawServers(message.servers); if (!pendingJoin) joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
+      if (message.type === 'resumed') scheduleSessionRenewal(ws, message.expiresAt)
+      if (message.type === 'resume_failed') {
+        resumeToken = null
+        receivedMapSnapshot = false
+        sendAccountMessage(ws, { type: 'join', server: activeServer, name: joinedAlias })
+      }
       if (message.type === 'session_renewed') scheduleSessionRenewal(ws, message.expiresAt)
       if (message.type === 'command_result') {
         for (const line of message.message.split('\n')) addChatLine(line)
@@ -1734,6 +1779,7 @@ async function main() {
       if (message.type === 'joined') {
         pendingJoin = null
         joinedAccount = message.accountId ?? null
+        resumeToken = message.resume ?? null
         joinedAdmin = message.admin === true
         activeMapVote = submittedMapVote = null
         updateMapVote()
@@ -1815,16 +1861,31 @@ async function main() {
     old?.close()
     clearTimeout(renewSessionTimer)
     if (activeServer) {
-      receivedMapSnapshot = false
-      connectionStatus.hidden = false
-      connectionStatus.textContent = 'Reconnecting to server...'
+      if (!resumeToken) {
+        receivedMapSnapshot = false
+        connectionStatus.hidden = false
+        connectionStatus.textContent = 'Connecting...'
+      }
     } else joinError.textContent = 'Connecting to server...'
     clearTimeout(reconnectTimer)
     reconnectTimer = setTimeout(() => {
       connect()
-    }, 1000)
+    }, resumeToken && performance.now() - lastServerSnapshot < QUIET_RECONNECT_MS ? 250 : 1000)
   }
   connect()
+  addEventListener('online', () => {
+    if (socket?.readyState === WebSocket.OPEN && performance.now() - lastServerSnapshot <= SNAPSHOT_STALL_MS) return
+    clearTimeout(reconnectTimer)
+    const old = socket
+    socket = null
+    old?.close()
+    connect()
+  })
+  addEventListener('pagehide', () => {
+    if (socket?.readyState !== WebSocket.OPEN || !resumeToken) return
+    socket.send(JSON.stringify({ type: 'leave' }))
+    resumeToken = null
+  })
   joinServer.addEventListener('click', joinSelected)
   refreshServers.addEventListener('click', () => {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'list' }))
@@ -3248,14 +3309,14 @@ async function main() {
 
   const onlineTick = (rec) => {
     const silence = performance.now() - lastServerSnapshot
-    if (socket && silence > RECONNECT_TIMEOUT_MS) reconnect()
+    if (socket && Math.min(silence, performance.now() - linkStarted) > RECONNECT_TIMEOUT_MS) reconnect()
     if (!snapshotIsFresh()) {
       local.act.attack = local.act.useClick = local.act.usePending = false
       local.act.useHeld = false
       parkourUseTarget = null
-      if (receivedMapSnapshot && silence > SNAPSHOT_STALL_MS && connectionStatus.hidden) {
+      if (receivedMapSnapshot && silence > QUIET_RECONNECT_MS && connectionStatus.hidden) {
         connectionStatus.hidden = false
-        connectionStatus.textContent = 'Connection interrupted. Movement is local.'
+        connectionStatus.textContent = 'Connecting...'
       }
       if (game.mapKey !== undefined && local.alive) {
         predictingDuringStall = true
@@ -3399,6 +3460,7 @@ async function main() {
     const networkAlpha = online ? Math.min(1, (performance.now() - lastNetworkSnapshot) / 50) : alpha
     syncProjectiles(networkAlpha)
     syncPlayers(networkAlpha, dt, alpha)
+    if (!game.map?.parkour) bountyPosters.sync(game.players.values(), skinImageOf)
     if (flameTexture) {
       const frameCount = Math.round(1 / flameTexture.repeat.y)
       const frame = Math.floor(performance.now() / 50) % frameCount

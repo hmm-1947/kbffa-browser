@@ -3,56 +3,127 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KBFFA - Free browser knockback PvP and parkour</title>
-  <meta name="description" content="KBFFA is a free multiplayer knockback free-for-all and parkour game that runs in your web browser.">
+  <title>Rise N' Attack - Free browser knockback PvP and parkour</title>
+  <meta name="description" content="Rise N' Attack is a free multiplayer knockback free-for-all and parkour game that runs in your web browser.">
   <meta name="google-adsense-account" content="ca-pub-2971208828214501">
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2971208828214501" crossorigin="anonymous"></script>
   <link rel="canonical" href="https://rnaserver.me/">
   <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/home.css">
+  <script defer src="/home.js"></script>
 </head>
-<body class="info-page">
+<body class="home">
   <header>
-    <a class="brand" href="/home.html">KBFFA</a>
+    <a class="brand" href="/home.html">Rise N' Attack</a>
     <nav>
-      <a href="https://play.rnaserver.me/">Play</a>
-      <a data-page-transition href="/home.html">About</a>
-      <a data-page-transition href="/privacy.html">Privacy Policy</a>
+      <a class="nav-play" href="https://play.rnaserver.me/">Play</a>
+      <a href="/home.html">About</a>
+      <a href="/privacy.html">Privacy Policy</a>
       <a href="/terms.html">Terms</a>
       <a href="/contact.html">Contact</a>
     </nav>
   </header>
   <main>
+    <section class="hero" data-act>
+      <div class="layer far" data-depth="0.55"><canvas data-island="3,3" data-block="stone"></canvas><canvas data-island="2,2" data-block="sandstone"></canvas></div>
+      <div class="layer clouds" data-depth="0.35"><i></i><i></i><i></i></div>
+      <div class="hero-copy" data-depth="0.2">
+        <h1>Knock them off.<br>Stay on.</h1>
+        <p>Rise N' Attack is a free multiplayer sky arena game that runs in your browser. No download, and you can join as a guest.</p>
+        <a class="play" href="https://play.rnaserver.me/">Play now</a>
+      </div>
+      <div class="layer mid" data-depth="-0.08"><div class="perch"><canvas class="player" data-player></canvas><canvas data-island="5,5" data-block="grass"></canvas></div></div>
+      <div class="layer near" data-depth="-0.45"><canvas data-island="2,2" data-block="grass"></canvas><canvas data-island="1,1" data-block="oak"></canvas></div>
+    </section>
 
-    <section class="hero">
-      <h1>Knock them off. Stay on.</h1>
-      <p>KBFFA is a free multiplayer sky arena game that runs in your browser. No download, and you can join as a guest.</p>
+    <section class="knock pin" data-act aria-labelledby="knock-title">
+      <div class="stage">
+        <div class="knock-copy">
+          <h2 id="knock-title">One hit changes everything</h2>
+          <p class="beat">Get close.</p>
+          <p class="beat">Swing the knockback stick.</p>
+          <p class="beat">They pearl straight back.</p>
+          <p class="beat">Now you fall.</p>
+        </div>
+        <div class="arena" aria-hidden="true">
+          <div class="ground"><canvas data-island="6,3" data-block="grass"></canvas></div>
+          <div class="fighter attacker"><canvas data-player></canvas><img src="/textures/items/stick.png" alt=""></div>
+          <div class="fighter victim"><canvas data-player></canvas><img src="/textures/items/stick.png" alt=""></div>
+          <img class="pearl" src="/textures/items/ender_pearl.png" alt="">
+          <div class="burst"></div>
+        </div>
+        <div class="altitude" aria-hidden="true">Y <b>64</b></div>
+        <div class="killfeed" aria-hidden="true">Your rival pearled back and knocked you into the void</div>
+      </div>
+    </section>
+
+    <section class="modes" data-act>
+      <h2>Game modes</h2>
+      <div class="cards">
+        <article class="card from-left"><canvas data-island="3,3" data-block="grass"></canvas><h3>Knockback FFA</h3><p>Everyone for themselves on floating islands. Hit other players off the edge to score, and build up your kill streak.</p></article>
+        <article class="card from-right"><div class="steps" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h3>Parkour</h3><p>Jump through a long obstacle course with checkpoints. Signed-in players can continue where they left off.</p></article>
+      </div>
+    </section>
+
+    <section class="pk pin" data-act aria-labelledby="pk-title">
+      <div class="stage">
+        <div class="pk-copy">
+          <h2 id="pk-title">Parkour Paradise</h2>
+          <p>Jump, land, reach the checkpoint. Scroll to run the course.</p>
+        </div>
+        <div class="course" aria-hidden="true"><div class="runner"><canvas data-player></canvas></div></div>
+        <div class="lava" aria-hidden="true"></div>
+        <div class="checkpoint" aria-hidden="true">Start</div>
+      </div>
+    </section>
+
+    <section class="arenas" data-act>
+      <h2>The arenas</h2>
+      <div class="gallery">
+        <figure class="shot"><img src="/shots/arena-1.jpg" alt="A glass-domed station arena floating among asteroids" width="1310" height="736" loading="lazy"><figcaption>Among the asteroids</figcaption></figure>
+        <figure class="shot"><img src="/shots/arena-2.jpg" alt="A wide arena of green and gold wing-shaped islands at night" width="1310" height="736" loading="lazy"><figcaption>Golden wings</figcaption></figure>
+        <figure class="shot"><img src="/shots/arena-3.jpg" alt="An arena shaped like a looping race track under the moon" width="1309" height="736" loading="lazy"><figcaption>The loop track</figcaption></figure>
+        <figure class="shot"><img src="/shots/arena-4.jpg" alt="Forested floating islands with tall trees and lantern light" width="1310" height="736" loading="lazy"><figcaption>Forest isles</figcaption></figure>
+      </div>
+    </section>
+
+    <section class="kit pin" data-act>
+      <div class="stage">
+        <h2>Your kit</h2>
+        <ul class="track">
+          <li><img src="/textures/items/stick.png" alt=""><strong>Knockback stick</strong><span>Send opponents flying.</span></li>
+          <li><img src="/textures/items/bow_standby.png" alt=""><strong>Bow</strong><span>Land ranged hits.</span></li>
+          <li><img src="/textures/blocks/sandstone.png" alt=""><strong>Blocks</strong><span>Bridge gaps and protect yourself.</span></li>
+          <li><img src="/textures/items/ender_pearl.png" alt=""><strong>Ender pearl</strong><span>Teleport out of trouble.</span></li>
+          <li><img src="/textures/items/feather.png" alt=""><strong>Pressure plate and feather</strong><span>Set traps and boost your speed.</span></li>
+        </ul>
+        <div class="hotbar" aria-hidden="true"><i><img src="/textures/items/stick.png" alt=""></i><i><img src="/textures/items/bow_standby.png" alt=""></i><i><img src="/textures/blocks/sandstone.png" alt=""></i><i><img src="/textures/items/ender_pearl.png" alt=""></i><i><img src="/textures/items/feather.png" alt=""></i></div>
+      </div>
+    </section>
+
+    <section class="more" data-act>
+      <div>
+        <h2>Features</h2>
+        <ul>
+          <li>Several arena maps that rotate, with player map voting.</li>
+          <li>Leaderboard, statistics and coins for unlocking blocks.</li>
+          <li>Custom player skins and an adjustable hotbar.</li>
+          <li>Keyboard and mouse controls, plus touch controls on phones.</li>
+        </ul>
+      </div>
+      <div>
+        <h2>Basic controls</h2>
+        <div class="keys" aria-hidden="true"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><kbd>Space</kbd></div>
+        <p>Move with WASD, jump with Space, attack with left click, use items with right click, and press T to chat. Keys can be changed in the game menu.</p>
+      </div>
+    </section>
+
+    <section class="finale" data-act>
+      <h2>Your island is waiting</h2>
       <a class="play" href="https://play.rnaserver.me/">Play now</a>
       <p class="support"><a class="coffee" href="https://ko-fi.com/joshuastar" target="_blank" rel="noopener noreferrer"><img src="/textures/gui/coffee-cup.png" alt="" width="20" height="20">Buy me a coffee</a><a class="yt" href="https://www.youtube.com/@HalfEntertainer" target="_blank" rel="noopener noreferrer">YouTube</a></p>
     </section>
-    <h2>Game modes</h2>
-    <div class="cards">
-      <div class="card"><h2>Knockback FFA</h2><p>Everyone for themselves on floating islands. Hit other players off the edge to score, and build up your kill streak.</p></div>
-      <div class="card"><h2>Parkour</h2><p>Jump through a long obstacle course with checkpoints. Signed-in players can continue where they left off.</p></div>
-    </div>
-    <h2>Your kit</h2>
-    <ul>
-      <li><strong>Knockback stick</strong> to send opponents flying.</li>
-      <li><strong>Bow</strong> for ranged hits.</li>
-      <li><strong>Blocks</strong> to bridge gaps and protect yourself.</li>
-      <li><strong>Ender pearl</strong> to teleport out of trouble.</li>
-      <li><strong>Pressure plate and feather</strong> for traps and speed boosts.</li>
-    </ul>
-    <h2>Features</h2>
-    <ul>
-      <li>Several arena maps that rotate, with player map voting.</li>
-      <li>Leaderboard, statistics and coins for unlocking blocks.</li>
-      <li>Custom player skins and an adjustable hotbar.</li>
-      <li>Keyboard and mouse controls, plus touch controls on phones.</li>
-    </ul>
-    <h2>Basic controls</h2>
-    <p>Move with WASD, jump with Space, attack with left click, use items with right click, and press T to chat. Keys can be changed in the game menu.</p>
   </main>
-  <footer>KBFFA is an independent fan-made game. It is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.</footer>
-  <script defer src="/site-motion.js"></script>
+  <footer>Rise N' Attack is an independent fan-made game. It is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.</footer>
 </body>
 </html>

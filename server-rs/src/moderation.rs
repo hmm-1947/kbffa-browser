@@ -40,6 +40,25 @@ impl Rank {
     }
 }
 
+pub fn rainbow(text: &str, bold: bool) -> String {
+    const COLORS: [char; 7] = ['c', '6', 'e', 'a', 'b', '9', 'd'];
+    let mut out = String::new();
+    for (i, ch) in text.chars().enumerate() {
+        if ch == ' ' {
+            out.push(ch);
+            continue;
+        }
+        out.push('\u{a7}');
+        out.push(COLORS[i % COLORS.len()]);
+        if bold {
+            out.push('\u{a7}');
+            out.push('l');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub fn coin_balance(balance: i64, amount: i64) -> Result<i64, &'static str> {
     balance.checked_add(amount).filter(|balance| *balance <= MAX_COINS)
         .ok_or("The resulting coin balance is too large.")
@@ -241,10 +260,14 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
         let bounty = coin_balance(target_player.stats.bounty, amount)
             .map_err(|_| "That player's bounty would be too large.")?;
         let name = target_player.name.clone();
+        let payer_name = game.players[&actor].name.clone();
+        let parkour = game.players[&actor].parkour;
         game.players.get_mut(&actor).unwrap().stats.coins -= amount;
         game.players.get_mut(&target).unwrap().stats.bounty = bounty;
         server.save_player_stats(&game.players[&actor]).await;
         server.save_player_stats(&game.players[&target]).await;
+        let tag = rainbow("[BOUNTY ADDED]", true);
+        game.world_chat(parkour, format!("{tag} \u{a7}e\u{a7}l{payer_name} \u{a7}d\u{a7}oplaced \u{a7}a\u{a7}l+{amount} \u{a7}6coins \u{a7}don \u{a7}c\u{a7}l{name}\u{a7}r\u{a7}d's head! \u{a7}8| \u{a7}bTotal: \u{a7}6\u{a7}l{bounty} \u{a7}6coins \u{a7}e\u{a7}l!\u{a7}r"));
         return Ok(format!("Added {amount} coins to {name}'s bounty. Total bounty: {bounty} coins."));
     }
     if !admin { return Err("Only administrators can use this command.".into()); }
@@ -441,6 +464,7 @@ mod tests {
             moderation_gate: Default::default(),
             clients: Default::default(),
             outboxes: Default::default(),
+            detached: Default::default(),
             next_conn_id: Default::default(),
         };
 
@@ -512,6 +536,7 @@ mod tests {
             moderation_gate: Default::default(),
             clients: Default::default(),
             outboxes: Default::default(),
+            detached: Default::default(),
             next_conn_id: Default::default(),
         };
 

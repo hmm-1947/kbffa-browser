@@ -11,7 +11,7 @@ function warmAudio() {
   }
   context = new AudioContext()
   context.resume().catch(() => {})
-  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt', 'door_open', 'door_close']
+  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt', 'water_entry', 'water_landing', 'door_open', 'door_close']
   for (const name of new Set(events.flatMap(event => SOUND_FILES[event]))) {
     fetch('/sounds/' + name + '.ogg')
       .then(response => response.arrayBuffer())
@@ -23,39 +23,10 @@ function warmAudio() {
 window.addEventListener('pointerdown', warmAudio, { once: true })
 window.addEventListener('keydown', warmAudio, { once: true })
 
-const splashBuffers = new Map()
-
 export function playWaterSplash(hardLanding) {
-  if (context?.state !== 'running') return
-  const duration = hardLanding ? 0.4 : 0.22
-  const master = Math.max(0, Math.min(100, settings.masterVolume ?? 100)) / 100
-  let buffer = splashBuffers.get(hardLanding)
-  if (!buffer) {
-    buffer = context.createBuffer(1, Math.ceil(context.sampleRate * duration), context.sampleRate)
-    const samples = buffer.getChannelData(0)
-    let foam = 0
-    for (let i = 0; i < samples.length; i++) {
-      const t = i / context.sampleRate
-      const noise = Math.random() * 2 - 1
-      foam = 0.82 * foam + 0.18 * noise
-      const impact = 0.35 * Math.exp(-t * 26) * Math.sin(2 * Math.PI * (155 * t - 210 * t * t))
-      const ripples = 0.7 + 0.3 * Math.sin(2 * Math.PI * (23 * t + 50 * t * t))
-      const spray = (0.48 * foam + 0.19 * noise) * ripples * Math.exp(-t * 11)
-      samples[i] = (impact + spray) * Math.min(1, t * 340) * (1 - i / samples.length)
-    }
-    splashBuffers.set(hardLanding, buffer)
-  }
-  const splash = context.createBufferSource()
-  const filter = context.createBiquadFilter()
-  const gain = context.createGain()
-  const now = context.currentTime
-  splash.buffer = buffer
-  filter.type = 'lowpass'
-  filter.frequency.setValueAtTime(hardLanding ? 3900 : 2700, now)
-  filter.frequency.exponentialRampToValueAtTime(500, now + duration)
-  gain.gain.value = master * (hardLanding ? 0.9 : 0.5)
-  splash.connect(filter).connect(gain).connect(context.destination)
-  splash.start()
+  playSound(hardLanding ? 'water_landing' : 'water_entry', {
+    volume: hardLanding ? 0.85 : 0.65
+  })
 }
 
 export function playDoorSound(open, volume) {
@@ -72,6 +43,8 @@ const SOUND_FILES = {
   wood_button: ['wood_button'],
   fall_big: ['fallbig'],
   fall_small: ['fallsmall'],
+  water_entry: ['water_entry'],
+  water_landing: ['water_landing'],
   door_open: ['door_open'],
   door_close: ['door_close'],
   countdown_tick: ['countdown_tick'],

@@ -46,6 +46,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 const NAME_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000;
+const RESUME_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -64,6 +65,8 @@ struct ClientSession {
     next_parkour_sync_ms: i64,
     player_id: u64,
     expires_at_ms: Option<i64>,
+    resume_token: String,
+    detached_until: Option<tokio::time::Instant>,
 }
 
 struct Server {
@@ -73,6 +76,7 @@ struct Server {
     moderation_gate: RwLock<()>,
     clients: Mutex<HashMap<u64, ClientSession>>,
     outboxes: Mutex<HashMap<u64, mpsc::Sender<Arc<str>>>>,
+    detached: Mutex<HashMap<String, ClientSession>>,
     stats: Arc<StatsStore>,
     next_conn_id: AtomicU64,
 }
@@ -99,6 +103,51 @@ impl Server {
         let mut game = self.game.lock().await;
         if let Some(player) = game.players.get(&id) { self.save_player_stats(player).await; }
         game.remove_player(id);
+    }
+
+    async fn detach(self: &Arc<Self>, conn_id: u64) {
+        let token = {
+            let mut clients = self.clients.lock().await;
+            let Some(mut session) = clients.remove(&conn_id) else { return; };
+            if session.expires_at_ms.is_some_and(|expires| expires <= now_ms()) {
+                drop(clients);
+                self.remove_player(session.player_id).await;
+                return;
+            }
+            if let Some(p) = self.game.lock().await.players.get_mut(&session.player_id) {
+                p.input = Default::default();
+                p.act = Default::default();
+                p.queue.clear();
+            }
+            let token = session.resume_token.clone();
+            session.detached_until = Some(tokio::time::Instant::now() + RESUME_GRACE);
+            self.detached.lock().await.insert(token.clone(), session);
+            token
+        };
+        let server = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(RESUME_GRACE).await;
+            let expired = {
+                let mut detached = server.detached.lock().await;
+                let due = detached.get(&token).and_then(|session| session.detached_until)
+                    .is_some_and(|until| until <= tokio::time::Instant::now());
+                if due { detached.remove(&token) } else { None }
+            };
+            if let Some(session) = expired {
+                server.remove_player(session.player_id).await;
+            }
+        });
+    }
+
+    async fn take_session(&self, token: &str) -> Option<ClientSession> {
+        if token.is_empty() { return None; }
+        let mut clients = self.clients.lock().await;
+        if let Some(session) = self.detached.lock().await.remove(token) {
+            return Some(session);
+        }
+        let old = clients.iter().find_map(|(&conn, session)| (session.resume_token == token).then_some(conn))?;
+        self.outboxes.lock().await.remove(&old);
+        clients.remove(&old)
     }
 
     async fn list_servers(&self) -> Value {
@@ -190,10 +239,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
         handle_message(&server, conn_id, &tx, m, lan_guest_only, local_admin).await;
     }
 
-    let session = server.clients.lock().await.remove(&conn_id);
-    if let Some(session) = session {
-        server.remove_player(session.player_id).await;
-    }
+    server.detach(conn_id).await;
     server.outboxes.lock().await.remove(&conn_id);
     send_task.abort();
 }
@@ -304,6 +350,30 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         return;
     }
 
+    if mtype == "resume" {
+        if server.clients.lock().await.contains_key(&conn_id) { return; }
+        let _moderation = server.moderation_gate.read().await;
+        if let Some(mut session) = server.take_session(m["resume"].as_str().unwrap_or("")).await {
+            let player_id = session.player_id;
+            let expired = session.expires_at_ms.is_some_and(|expires| expires <= now_ms());
+            let mut g = server.game.lock().await;
+            if expired {
+                drop(g);
+                server.remove_player(player_id).await;
+            } else if g.players.contains_key(&player_id) {
+                let resumed = json!({"type":"resumed","expiresAt":session.expires_at_ms}).to_string().into();
+                let _ = tx.try_send(resumed);
+                g.sync_parkour_player(player_id);
+                drop(g);
+                session.detached_until = None;
+                server.clients.lock().await.insert(conn_id, session);
+                return;
+            }
+        }
+        let _ = tx.send(json!({"type":"resume_failed"}).to_string().into()).await;
+        return;
+    }
+
     if mtype == "join" {
         if server.clients.lock().await.contains_key(&conn_id) {
             return send_error(tx, "This connection has already joined.").await;
@@ -390,6 +460,17 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         };
         {
             let mut g = server.game.lock().await;
+            {
+                let mut detached = server.detached.lock().await;
+                let stale: Vec<_> = detached.iter().filter(|(_, session)| g.players.get(&session.player_id).is_some_and(|p|
+                    (account.is_some() && p.account_uid == account) || (guest_stats_key.is_some() && p.guest_stats_key == guest_stats_key)))
+                    .map(|(token, session)| (token.clone(), session.player_id)).collect();
+                for (token, id) in stale {
+                    detached.remove(&token);
+                    if let Some(p) = g.players.get(&id) { server.save_player_stats(p).await; }
+                    g.remove_player(id);
+                }
+            }
             if g.players.values().any(|p| p.name.eq_ignore_ascii_case(&name) || (account.is_some() && p.account_uid == account) || (guest_stats_key.is_some() && p.guest_stats_key == guest_stats_key)) {
                 drop(g);
                 return send_error(tx, "This account or player name is already playing.").await;
@@ -441,14 +522,15 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 p.death_streak = saved.death_streak;
             }
             if server_id == "parkour" { g.command(id, "/parkour"); }
-            let joined = json!({ "type": "joined", "server": server_id, "playerId": id, "name": name,
+            let resume_token = format!("{:032x}", rand::random::<u128>());
+            let joined = json!({ "type": "joined", "resume": resume_token, "server": server_id, "playerId": id, "name": name,
                 "accountId": account, "stats": saved, "admin": admin, "expiresAt": expires_at_ms,
                 "arenaVersion": world::arena_version() }).to_string().into();
             if tx.try_send(joined).is_err() {
                 g.remove_player(id);
                 return;
             }
-            server.clients.lock().await.insert(conn_id, ClientSession { player_id: id, expires_at_ms, next_parkour_sync_ms: 0 });
+            server.clients.lock().await.insert(conn_id, ClientSession { player_id: id, expires_at_ms, next_parkour_sync_ms: 0, resume_token, detached_until: None });
         }
         return;
     }
@@ -463,6 +545,11 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         }
         session.player_id
     };
+    if mtype == "leave" {
+        server.clients.lock().await.remove(&conn_id);
+        server.remove_player(player_id).await;
+        return;
+    }
     if mtype == "parkour_sync" {
         server.game.lock().await.sync_parkour_player(player_id);
         return;
@@ -822,6 +909,7 @@ async fn main() {
         moderation_gate: RwLock::new(()),
         clients: Mutex::new(HashMap::new()),
         outboxes: Mutex::new(HashMap::new()),
+        detached: Mutex::new(HashMap::new()),
         stats,
         next_conn_id: AtomicU64::new(1),
     });
