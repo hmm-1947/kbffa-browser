@@ -16,6 +16,7 @@ import { createBillboard } from './billboard.js'
 import { createBountyPosters } from './bounty-posters.js'
 import { SkyLight } from './light.js'
 import { createSkinPreview, readSkin, savedSkin, savedSkinName, saveSkin, skinTexture } from './skins.js'
+import { mountServerListAd } from './serverad.js'
 import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
 import { overlapsSolid, playerBox } from './physics.js'
 import { settings, saveSettings, resetSettings, DEFAULT_KEYBINDS, ACTION_LABELS, keyLabel, CHAT_POSITIONS } from './settings.js'
@@ -929,6 +930,11 @@ async function main() {
   const serverRows = document.createElement('div')
   serverRows.className = 'sl-inner'
   serverList.append(serverRows)
+  const serverAd = document.createElement('div')
+  serverAd.className = 'sl-ad'
+  serverAd.hidden = true
+  serverList.append(serverAd)
+  mountServerListAd(serverAd)
   const playerName = document.getElementById('playerName')
   const playerNameBox = document.getElementById('playerNameBox')
   const playerNameView = document.getElementById('playerNameView')

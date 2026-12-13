@@ -110,7 +110,11 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .sl-sb.drag { cursor: ns-resize; }
 .sl-sb::before { content: ''; position: absolute; inset: 0; box-sizing: border-box; border-style: solid; border-width: calc(1px * var(--s)); border-image-source: url(/textures/gui/widget/scroller_background.png); border-image-slice: 1 fill; border-image-width: calc(1px * var(--s)); image-rendering: pixelated; }
 .sl-sb-thumb { position: absolute; left: 0; right: 0; top: 0; box-sizing: border-box; border-style: solid; border-width: calc(1px * var(--s)); border-image-source: url(/textures/gui/widget/scroller.png); border-image-slice: 1 fill; border-image-width: calc(1px * var(--s)); image-rendering: pixelated; }
-.sl-inner { width: calc(305px * var(--s)); max-width: 100%; margin: 0 auto; padding: calc(2px * var(--s)) 0; }
+.sl-list { display: flex; flex-direction: column; }
+.sl-inner { flex: 1 0 auto; width: calc(305px * var(--s)); max-width: 100%; margin: 0 auto; padding: calc(2px * var(--s)) 0; }
+.sl-ad { position: sticky; bottom: calc(2px * var(--s)); z-index: 1; flex: none; width: calc(305px * var(--s)); max-width: 100%; height: calc(36px * var(--s)); margin: 0 auto calc(2px * var(--s)); box-sizing: border-box; overflow: hidden; background: #000; border: calc(1px * var(--s)) solid #808080; }
+.sl-ad[hidden] { display: none; }
+.sl-ad-ph { display: flex; align-items: center; justify-content: center; color: #808080; font: calc(7px * var(--s)) monospace; }
 .sl-entry { position: relative; height: calc(36px * var(--s)); box-sizing: border-box; scroll-margin-block: calc(2px * var(--s)); }
 .sl-entry.selected { background: #000; border: calc(1px * var(--s)) solid #808080; }
 .sl-list:focus-within .sl-entry.selected { border-color: #fff; }
