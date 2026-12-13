@@ -23,7 +23,7 @@ export const CONFIG = {
   BOTS: 0,
   PLACE_BLOCK: 'sandstone',
   PROTECT_MAP_BLOCKS: true,
-  FOV: 70,
+  FOV: 85,
   MOUSE_SENS: 0.15,
   AD: { x: 0, y: 150, z: -75, w: 36, h: 30, width: 300, height: 250, zone: 10, client: '', slot: '', testImage: '/ads/test.png' },
   MENU_ADS: { client: 'ca-pub-2971208828214501', slot: '' },

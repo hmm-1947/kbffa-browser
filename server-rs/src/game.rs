@@ -348,6 +348,8 @@ pub struct GameEvent {
     #[serde(skip)]
     pub world: Option<bool>,
     #[serde(skip)]
+    pub global: bool,
+    #[serde(skip)]
     pub private: bool,
 }
 
@@ -2041,10 +2043,7 @@ impl Game {
         if claimed_bounty > 0 {
             let text = format!("{} \u{a7}b\u{a7}l{} \u{a7}dclaimed \u{a7}6\u{a7}l{claimed_bounty} bounty coins \u{a7}dfor taking down \u{a7}c\u{a7}l{}\u{a7}r\u{a7}e\u{a7}l!\u{a7}r", crate::moderation::rainbow("[BOUNTY CLAIMED]", true),
                 killer_name.as_deref().unwrap_or("Player"), victim_name.as_deref().unwrap_or("Player"));
-            self.events.push(GameEvent {
-                kind: "chat".into(), id: killer, victim: Some(id), world: Some(false), text: Some(text),
-                ..Default::default()
-            });
+            self.announce_bounty(killer, id, text);
         }
         let kill_msg = killer.and_then(|k| {
             let category = self.players.get(&k)?.kill_msg;
@@ -2063,6 +2062,18 @@ impl Game {
 
     fn chat_event(&mut self, text: String) {
         self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(text), ..Default::default() });
+    }
+
+    pub(crate) fn announce_bounty(&mut self, actor: Option<u64>, target: u64, text: String) {
+        self.events.push(GameEvent {
+            kind: "chat".into(),
+            id: actor,
+            victim: Some(target),
+            text: Some(text),
+            sound: Some("bounty_xp".into()),
+            global: true,
+            ..Default::default()
+        });
     }
 
     pub(crate) fn world_chat(&mut self, parkour: bool, text: String) {
@@ -2414,6 +2425,15 @@ mod tests {
         game.kill(target);
         assert_eq!(game.players[&target].stats.bounty, 0);
         assert_eq!(game.players[&hunter].stats.coins, 10);
+        for parkour in [false, true] {
+            let snapshot = crate::serialize::serialize_snapshot(&game, parkour);
+            let claims = snapshot["events"].as_array().unwrap().iter().filter(|event| {
+                event["type"] == "chat"
+                    && event["sound"] == "bounty_xp"
+                    && event["text"].as_str().is_some_and(|text| text.contains("\u{a7}l9 bounty coins"))
+            }).count();
+            assert_eq!(claims, 1);
+        }
     }
 
     #[test]

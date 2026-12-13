@@ -261,13 +261,13 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
             .map_err(|_| "That player's bounty would be too large.")?;
         let name = target_player.name.clone();
         let payer_name = game.players[&actor].name.clone();
-        let parkour = game.players[&actor].parkour;
         game.players.get_mut(&actor).unwrap().stats.coins -= amount;
         game.players.get_mut(&target).unwrap().stats.bounty = bounty;
         server.save_player_stats(&game.players[&actor]).await;
         server.save_player_stats(&game.players[&target]).await;
-        let tag = rainbow("[BOUNTY ADDED]", true);
-        game.world_chat(parkour, format!("{tag} \u{a7}e\u{a7}l{payer_name} \u{a7}d\u{a7}oplaced \u{a7}a\u{a7}l+{amount} \u{a7}6coins \u{a7}don \u{a7}c\u{a7}l{name}\u{a7}r\u{a7}d's head! \u{a7}8| \u{a7}bTotal: \u{a7}6\u{a7}l{bounty} \u{a7}6coins \u{a7}e\u{a7}l!\u{a7}r"));
+        game.announce_bounty(Some(actor), target, format!(
+            "\u{a7}c{payer_name}\u{a7}f added \u{a7}c{amount}\u{a7}f coins to \u{a7}a{name}\u{a7}f's bounty. Total: \u{a7}c{bounty}\u{a7}f coins."
+        ));
         return Ok(format!("Added {amount} coins to {name}'s bounty. Total bounty: {bounty} coins."));
     }
     if !admin { return Err("Only administrators can use this command.".into()); }
@@ -510,6 +510,15 @@ mod tests {
         assert_eq!(game.players[&admin].stats.coins, 10);
         assert_eq!(game.players[&admin].stats.bounty, 8);
         assert_eq!(game.players[&guest].pearls, starting_pearls + 4);
+        for parkour in [false, true] {
+            let snapshot = crate::serialize::serialize_snapshot(&game, parkour);
+            let additions = snapshot["events"].as_array().unwrap().iter().filter(|event| {
+                event["type"] == "chat"
+                    && event["sound"] == "bounty_xp"
+                    && event["text"] == "\u{a7}cGuest\u{a7}f added \u{a7}c2\u{a7}f coins to \u{a7}aAdmin\u{a7}f's bounty. Total: \u{a7}c8\u{a7}f coins."
+            }).count();
+            assert_eq!(additions, 1);
+        }
         let snapshot = crate::serialize::serialize_snapshot(&game, false);
         assert!(snapshot["players"].as_array().unwrap().iter().any(|p| {
             p["id"] == admin && p["displayName"].as_str().is_some_and(|name| name.contains("[Bounty: 8]"))

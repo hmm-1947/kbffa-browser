@@ -293,6 +293,7 @@ async function main() {
   const models = new Map()
   let perspective = 0
   const localModel = buildPlayerModel(localSkinTexture || skin)
+  let renderedEyeHeight = 1.62
   localModel.group.visible = false
   scene.add(localModel.group)
 
@@ -398,11 +399,9 @@ async function main() {
       const limb = Math.min(m.amp, 1)
       m.walk += limb * Math.min(dt, 0.1) * 20 * 0.6662
       const sw = Math.cos(m.walk) * limb
-      // Reset the pose before applying animation.  These are the vanilla
-      // HumanoidModel crouch transforms, converted from its downward-Y model
-      // space to this renderer's upward-Y coordinate system.
       const s = m.scale
       m.head.position.y = 24 * s
+      m.head.position.z = 0
       m.body.position.y = 24 * s
       m.legR.position.z = 0
       m.legL.position.z = 0
@@ -436,17 +435,19 @@ async function main() {
         m.armR.rotation.y = -0.12
         m.armL.rotation.y = -0.55
       }
-      if (p.sneaking) {
-        m.body.rotation.x = 0.5
-        m.armR.rotation.x += 0.4
-        m.armL.rotation.x += 0.4
-        m.legR.position.z = 4 * s
-        m.legL.position.z = 4 * s
-        m.head.position.y -= 4.2 * s
-        m.body.position.y -= 3.2 * s
-        m.armR.position.y -= 3.2 * s
-        m.armL.position.y -= 3.2 * s
-      }
+      const crouchTarget = p.sneaking ? 1 : 0
+      const crouch = m.crouch = lerp(m.crouch ?? crouchTarget, crouchTarget, 1 - Math.exp(-22 * dt))
+      const crouchOffset = crouch * s
+      m.body.rotation.x += 0.48 * crouch
+      m.armR.rotation.x += 0.3 * crouch
+      m.armL.rotation.x += 0.3 * crouch
+      m.legR.position.z = m.legL.position.z = -3 * crouchOffset
+      m.head.position.z = 2 * crouchOffset
+      m.head.position.y -= 4 * crouchOffset
+      m.body.position.y -= 3 * crouchOffset
+      m.armR.position.y -= 3 * crouchOffset
+      m.armL.position.y -= 3 * crouchOffset
+      if (m.nameTag) m.nameTag.position.y = 2.02 - 4 * crouchOffset
       // Port of HumanoidModel.setupAttackAnimation's normal "whack" pose.
       // Attack time is replicated by the server, so every observer sees the
       // same torso turn and right-arm swing.
@@ -1901,12 +1902,13 @@ async function main() {
   // normal lock where the browser does not support it.
   let lockPending = false
   const lockPointer = async () => {
-    if (touchDevice || lockPending || document.pointerLockElement === canvas) return
+    if (!canvas.requestPointerLock || lockPending || document.pointerLockElement === canvas) return
     lockPending = true
     try {
-      await canvas.requestPointerLock({ unadjustedMovement: true })
+      if (touchDevice) await canvas.requestPointerLock()
+      else await canvas.requestPointerLock({ unadjustedMovement: true })
     } catch (error) {
-      if (error.name === 'NotSupportedError') {
+      if (!touchDevice && error.name === 'NotSupportedError') {
         try { await canvas.requestPointerLock() } catch {}
       }
     } finally {
@@ -3083,12 +3085,12 @@ async function main() {
     for (let n = 1; n <= 9; n++) {
       if (e.code === settings.keys['hotbar' + n]) setSlot(n - 1)
     }
-    if (locked && !local.spectator && e.code === settings.keys.attack) {
+    if ((locked || touchDevice) && !local.spectator && e.code === settings.keys.attack) {
       if (local.creative) sendMapEdit('break')
       else local.act.attack = true
       local.swingTick = clientAnimationTick
     }
-    if (locked && !local.spectator && e.code === settings.keys.use) {
+    if ((locked || touchDevice) && !local.spectator && e.code === settings.keys.use) {
       if (local.creative) sendMapEdit(keys[settings.keys.sneak] ? 'replace' : 'place')
       else {
         local.act.useHeld = true
@@ -3122,17 +3124,31 @@ async function main() {
     for (const k in keys) keys[k] = false
   })
 
+  const mobileMouseLive = () => touchDevice && started && worldLoading.hidden &&
+    !paused && !tabList.visible && !isPauseLayerOpen() && !chatOpen && !invOpen
+  let mouseLookDrag = null
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!mobileMouseLive() || locked || e.pointerType !== 'mouse') return
+    if (e.button === 0) lockPointer()
+    if (e.button === 2) {
+      mouseLookDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false }
+      canvas.setPointerCapture(e.pointerId)
+    }
+  })
   canvas.addEventListener('click', () => {
-    if (!locked && worldLoading.hidden && !isPauseLayerOpen() && !chatOpen && !invOpen) lockPointer()
+    if (!touchDevice && !locked && worldLoading.hidden && !isPauseLayerOpen() && !chatOpen && !invOpen) lockPointer()
   })
   document.addEventListener('pointerlockchange', () => {
-    if (touchDevice) return
+    const wasLocked = locked
     locked = document.pointerLockElement === canvas
+    if (!locked && !wasLocked) return
     if (locked) {
       stopRelockPoll()
       canvas.classList.remove('resuming')
       started = true
-      try { navigator.keyboard?.lock?.(["Escape", "KeyW", "KeyR", "F5"])?.catch?.(() => {}) } catch {}
+      if (!touchDevice) {
+        try { navigator.keyboard?.lock?.(["Escape", "KeyW", "KeyR", "F5"])?.catch?.(() => {}) } catch {}
+      }
       hidePauseLayers()
       paused = false
       menu.style.display = 'none'
@@ -3148,13 +3164,38 @@ async function main() {
     }
     suppressPause = false
   })
+  const mouseLook = (dx, dy) => {
+    const sens = sensToDeg(settings.mouseSens)
+    local.yaw += ((dx * sens) * Math.PI) / 180
+    local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + ((dy * sens) * Math.PI) / 180))
+  }
   addEventListener('mousemove', (e) => {
     if ((!locked && !canvas.classList.contains('resuming')) || invOpen || isPauseLayerOpen() || chatOpen) return
-    const sens = sensToDeg(settings.mouseSens)
-    local.yaw += ((e.movementX * sens) * Math.PI) / 180
-    local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + ((e.movementY * sens) * Math.PI) / 180))
+    mouseLook(e.movementX, e.movementY)
   })
   const mouseInput = (e) => ({ code: 'Mouse' + e.button, key: '', repeat: false, preventDefault: () => e.preventDefault() })
+  canvas.addEventListener('pointermove', (e) => {
+    if (mouseLookDrag?.id !== e.pointerId || !mobileMouseLive() || locked || !(e.buttons & 2)) return
+    const dx = e.clientX - mouseLookDrag.x
+    const dy = e.clientY - mouseLookDrag.y
+    if (!dx && !dy) return
+    mouseLookDrag.moved = true
+    mouseLookDrag.x = e.clientX
+    mouseLookDrag.y = e.clientY
+    mouseLook(dx, dy)
+  })
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(event, (e) => {
+      if (mouseLookDrag?.id !== e.pointerId) return
+      const { moved } = mouseLookDrag
+      mouseLookDrag = null
+      if (event === 'pointerup' && !moved && mobileMouseLive() && !locked) {
+        const input = mouseInput(e)
+        onInputDown(input)
+        onInputUp(input)
+      }
+    })
+  }
   let swallowClick = false
   addEventListener('mousedown', (e) => {
     swallowClick = false
@@ -3169,7 +3210,8 @@ async function main() {
       sendMapEdit('pick')
       return
     }
-    if (locked || invOpen) onInputDown(mouseInput(e))
+    if (e.button === 2 && mouseLookDrag && !locked) return
+    if (locked || invOpen || (mobileMouseLive() && e.target === canvas && !e.sourceCapabilities?.firesTouchEvents)) onInputDown(mouseInput(e))
   }, true)
   addEventListener('mouseup', (e) => {
     if (e.button > 2) e.preventDefault()
@@ -3185,7 +3227,7 @@ async function main() {
   addEventListener(
     'wheel',
     (e) => {
-      if (!locked || !e.deltaY) return
+      if ((!locked && !(mobileMouseLive() && e.target === canvas)) || !e.deltaY) return
       // One slot per wheel notch. Trackpads/high-resolution wheels send many
       // small deltas, so accumulate them rather than stepping once per event.
       const unit = e.deltaMode === 1 ? 1 : e.deltaMode === 2 ? 1 : 100
@@ -3266,7 +3308,7 @@ async function main() {
     const k = settings.keys
     const inputLive = started && worldLoading.hidden && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
     if (touchDevice && !local.creative && !local.spectator) {
-      local.act.useHeld = inputLive && touch.held('use')
+      local.act.useHeld = inputLive && (touch.held('use') || !!keys[k.use])
       if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
         local.act.attack = true
         local.swingTick = clientAnimationTick
@@ -3441,7 +3483,10 @@ async function main() {
         const line = custom ?? (killer ? `\u00a7a${killer}\u00a7f knocked \u00a7c${victim}\u00a7f into the void` : `\u00a7c${victim}\u00a7f fell into the void`)
         addChatLine(line)
       }
-      if (ev.type === 'chat') addChatLine(ev.text)
+      if (ev.type === 'chat') {
+        addChatLine(ev.text)
+        if (ev.sound === 'bounty_xp') playSound(ev.sound, { volume: 0.65 })
+      }
     }
     game.events.length = 0
   }
@@ -3480,8 +3525,11 @@ async function main() {
     ex += camOffset.x
     ey += camOffset.y
     ez += camOffset.z
-    ey += local.sneaking ? 1.54 : 1.62
-    camera.position.set(ex, ey, ez)
+    const eyeHeight = local.sneaking ? 1.54 : 1.62
+    renderedEyeHeight = lerp(renderedEyeHeight, eyeHeight, 1 - Math.exp(-22 * dt))
+    const cameraY = ey + renderedEyeHeight
+    ey += eyeHeight
+    camera.position.set(ex, cameraY, ez)
     camera.rotation.set(-local.pitch, Math.PI - local.yaw, 0)
     if (hurtCam.time > 0) {
       const f0 = (hurtCam.time - alpha) / 10
@@ -3504,11 +3552,11 @@ async function main() {
     localModel.group.visible = started && local.alive && !local.spectator && perspective !== 0
     const d = local.look()
     if (localModel.group.visible) {
-      localModel.group.position.set(ex, ey - (local.sneaking ? 1.54 : 1.62), ez)
+      localModel.group.position.set(ex, ey - eyeHeight, ez)
       const sign = perspective === 1 ? -1 : 1
-      const hit = raycastBlocks(world, ex, ey, ez, d.x * sign, d.y * sign, d.z * sign, 4)
+      const hit = raycastBlocks(world, ex, cameraY, ez, d.x * sign, d.y * sign, d.z * sign, 4)
       const distance = sign * (hit ? Math.max(0, hit.t - 0.18) : 4)
-      camera.position.set(ex + d.x * distance, ey + d.y * distance, ez + d.z * distance)
+      camera.position.set(ex + d.x * distance, cameraY + d.y * distance, ez + d.z * distance)
       if (perspective === 2) camera.rotation.set(local.pitch, -local.yaw, 0)
     }
     let h = null

@@ -126,7 +126,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
             if [e.id, e.victim, e.killer, e.to].into_iter().flatten().any(|id| !visible(id)) {
                 return false;
             }
-            e.world.unwrap_or_else(|| {
+            e.global || e.world.unwrap_or_else(|| {
                 e.kind.starts_with("pk_")
                     || e.id.or(e.victim).or(e.to).and_then(|i| game.players.get(&i)).map(|p| p.parkour).unwrap_or(false)
             }) == parkour

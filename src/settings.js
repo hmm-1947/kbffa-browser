@@ -1,4 +1,4 @@
-import { HOTBAR_ITEMS, HOTBAR_DEFAULT, BLOCK_CHOICES } from './config.js'
+import { CONFIG, HOTBAR_ITEMS, HOTBAR_DEFAULT, BLOCK_CHOICES } from './config.js'
 
 const STORAGE_KEY = 'kbffa_settings_v1'
 
@@ -71,7 +71,7 @@ export const ACTION_LABELS = {
 export const CHAT_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
 
 const DEFAULTS = {
-  fov: 70,
+  fov: CONFIG.FOV,
   guiScale: 0,
   showFps: false,
   mouseSens: 100,
