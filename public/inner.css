@@ -14,3 +14,4 @@
   .info-page .panel { opacity: 1; translate: none; }
   .info-page .banner h1, .banner .layer { transform: none; }
 }
+.info-page .map-shot { display: block; width: 100%; height: auto; border: 3px solid #0b1020; }
