@@ -11,17 +11,21 @@
   <link rel="canonical" href="https://rnaserver.me/">
   <link rel="stylesheet" href="/pages.css">
   <link rel="stylesheet" href="/home.css">
+  <script defer src="/islands.js"></script>
   <script defer src="/home.js"></script>
+  <script defer src="/site-motion.js"></script>
 </head>
 <body class="home">
   <header>
-    <a class="brand" href="/home.html">Rise N' Attack</a>
+    <a class="brand" data-page-transition href="/home.html">Rise N' Attack</a>
     <nav>
       <a class="nav-play" href="https://play.rnaserver.me/">Play</a>
-      <a href="/home.html">About</a>
-      <a href="/guide.html">How to Play</a><a href="/maps.html">Maps</a><a href="/privacy.html">Privacy Policy</a>
-      <a href="/terms.html">Terms</a>
-      <a href="/contact.html">Contact</a>
+      <a data-page-transition aria-current="page" href="/home.html">About</a>
+      <a data-page-transition href="/guide.html">How to Play</a>
+      <a data-page-transition href="/maps.html">Maps</a>
+      <a data-page-transition href="/privacy.html">Privacy Policy</a>
+      <a data-page-transition href="/terms.html">Terms</a>
+      <a data-page-transition href="/contact.html">Contact</a>
     </nav>
   </header>
   <main>

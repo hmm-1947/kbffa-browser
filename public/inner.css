@@ -1,0 +1,16 @@
+.info-page { background: #0b1020; overflow-x: clip; }
+.info-page .banner { position: relative; height: 56svh; min-height: 340px; overflow: hidden; display: flex; align-items: center; background: linear-gradient(#2f66c9, #78b4f0 55%, #ffd9a0 82%, #0b1020); }
+.info-page .banner h1 { position: relative; z-index: 3; width: min(820px, 100% - 32px); margin: 0 auto; font: 800 clamp(40px, 8vw, 84px)/1.05 'Trebuchet MS', system-ui, sans-serif; color: #fff; text-shadow: 0 5px 0 #17336b; text-wrap: balance; transform: translate3d(0, calc(var(--y, 0) * .25px), 0); }
+.info-page .banner canvas { position: absolute; image-rendering: pixelated; }
+.banner .far canvas:first-child { left: 70%; top: 10%; }
+.banner .near canvas:first-child { width: 190px; left: -70px; bottom: -80px; }
+.banner .near canvas:last-child { width: 150px; right: 4%; bottom: -20px; }
+.info-page main { padding: 32px 0 64px; }
+.info-page .panel { margin: 0 0 22px; padding: 8px 26px 18px; background: #1b2748; border-bottom: 8px solid #3c8527; opacity: var(--p, 1); translate: calc((1 - var(--p, 1)) * var(--side, -90px)) 0; }
+.info-page .panel:nth-of-type(even) { --side: 90px; border-bottom-color: #c58cff; }
+.info-page .panel:focus-within { opacity: 1; translate: none; }
+.info-page .panel h2 { margin-top: 14px; font: 800 28px/1.15 'Trebuchet MS', system-ui, sans-serif; }
+@media (prefers-reduced-motion: reduce) {
+  .info-page .panel { opacity: 1; translate: none; }
+  .info-page .banner h1, .banner .layer { transform: none; }
+}

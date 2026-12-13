@@ -8,21 +8,32 @@
   <meta name="description" content="Contact the Rise N' Attack team.">
   <link rel="canonical" href="https://rnaserver.me/contact.html">
   <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/home.css">
+  <link rel="stylesheet" href="/inner.css">
+  <script defer src="/islands.js"></script>
+  <script defer src="/inner.js"></script>
+  <script defer src="/site-motion.js"></script>
 </head>
-<body>
+<body class="info-page">
   <header>
-    <a class="brand" href="/home.html">Rise N' Attack</a>
+    <a class="brand" data-page-transition href="/home.html">Rise N' Attack</a>
     <nav>
-      <a href="https://play.rnaserver.me/">Play</a>
-      <a href="/home.html">About</a>
-      <a href="/privacy.html">Privacy Policy</a>
-      <a href="/terms.html">Terms</a>
-      <a href="/contact.html">Contact</a>
+      <a class="nav-play" href="https://play.rnaserver.me/">Play</a>
+      <a data-page-transition href="/home.html">About</a>
+      <a data-page-transition href="/guide.html">How to Play</a>
+      <a data-page-transition href="/maps.html">Maps</a>
+      <a data-page-transition href="/privacy.html">Privacy Policy</a>
+      <a data-page-transition href="/terms.html">Terms</a>
+      <a data-page-transition aria-current="page" href="/contact.html">Contact</a>
     </nav>
   </header>
-  <main>
-
+    <div class="banner">
+    <div class="layer far" data-depth="0.55"><canvas data-island="3,3" data-block="stone" style="width:150px"></canvas></div>
+    <div class="layer clouds" data-depth="0.35"><i></i><i></i><i></i></div>
     <h1>Contact</h1>
+    <div class="layer near" data-depth="-0.45"><canvas data-island="2,2" data-block="grass"></canvas><canvas data-island="2,2" data-block="sandstone"></canvas></div>
+  </div>
+  <main>
     <p>Email <a href="mailto:dcjoshfx@gmail.com">dcjoshfx@gmail.com</a> to report a bug or a player, appeal a ban, or request deletion of your data.</p>
     <p>Include your player name and a short description of the issue.</p>
   </main>
