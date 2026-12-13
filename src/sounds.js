@@ -11,7 +11,7 @@ function warmAudio() {
   }
   context = new AudioContext()
   context.resume().catch(() => {})
-  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt']
+  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt', 'door_open', 'door_close']
   for (const name of new Set(events.flatMap(event => SOUND_FILES[event]))) {
     fetch('/sounds/' + name + '.ogg')
       .then(response => response.arrayBuffer())
@@ -59,31 +59,7 @@ export function playWaterSplash(hardLanding) {
 }
 
 export function playDoorSound(open, volume) {
-  if (context?.state !== 'running') return
-  const name = open ? 'door-open' : 'door-close'
-  let buffer = soundBuffers.get(name)
-  if (!buffer) {
-    buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.26), context.sampleRate)
-    const samples = buffer.getChannelData(0)
-    const latchTime = open ? 0.02 : 0.14
-    for (let i = 0; i < samples.length; i++) {
-      const t = i / context.sampleRate
-      const noise = Math.random() * 2 - 1
-      const latch = t - latchTime
-      const knock = latch >= 0 ? (0.28 * noise + 0.57 * Math.sin(latch * 820)) * Math.exp(-latch * 78) : 0
-      const hinge = 0.14 * Math.sin(2 * Math.PI * (305 * t + (open ? 280 : -260) * t * t))
-        * Math.sin(2 * Math.PI * 22 * t) * Math.exp(-t * 12)
-      samples[i] = knock + hinge
-    }
-    soundBuffers.set(name, buffer)
-  }
-  const source = context.createBufferSource()
-  const gain = context.createGain()
-  const master = Math.max(0, Math.min(100, settings.masterVolume ?? 100)) / 100
-  source.buffer = buffer
-  gain.gain.value = master * volume
-  source.connect(gain).connect(context.destination)
-  source.start()
+  playSound(open ? 'door_open' : 'door_close', { volume })
 }
 
 // These groups match the event entries in Minecraft's 26.2 sounds.json.
@@ -96,6 +72,8 @@ const SOUND_FILES = {
   wood_button: ['wood_button'],
   fall_big: ['fallbig'],
   fall_small: ['fallsmall'],
+  door_open: ['door_open'],
+  door_close: ['door_close'],
   countdown_tick: ['countdown_tick'],
   chicken_egg: ['chicken_egg'],
   grass_break: ['grass_break_1', 'grass_break_2', 'grass_break_3', 'grass_break_4'],

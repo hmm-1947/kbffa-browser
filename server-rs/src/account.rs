@@ -550,10 +550,25 @@ impl Accounts {
         }
         let failed = "Could not load the admin email list. Try again.";
         let token = self.bearer().await?;
+        let index_path = format!("{DOCUMENTS}/kbffaModeration/admin-email-index");
+        if let Ok(Some(index)) = self.document(&index_path).await {
+            if let Some(value) = index["fields"]["emails"]["stringValue"].as_str() {
+                if let Ok(emails) = serde_json::from_str::<std::collections::BTreeMap<String, bool>>(value) {
+                    return Ok(emails.into_iter().filter_map(|(email, admin)| {
+                        crate::moderation::email_key_for_index(&email).map(|key| (key, admin))
+                    }).collect());
+                }
+            }
+        }
         let mut page = String::new();
         let mut overrides = Vec::new();
         loop {
-            let body = self.list_document_page("kbffaModeration", &token, &page, failed).await?;
+            let body = match self.list_document_page("kbffaModeration", &token, &page, failed).await {
+                Ok(body) => body,
+                // Collection listing may be disabled for the production identity. The
+                // command can still show built-in and online admins in that case.
+                Err(_) => return Ok(Vec::new()),
+            };
             overrides.extend(body["documents"].as_array().into_iter().flatten().filter_map(|doc| {
                 let key = doc["name"].as_str()?.rsplit('/').next()?;
                 let admin = doc["fields"]["admin"]["booleanValue"].as_bool()?;
@@ -561,6 +576,21 @@ impl Accounts {
             }));
             let Some(next) = body["nextPageToken"].as_str().filter(|page| !page.is_empty()) else { break };
             page = next.to_owned();
+        }
+        let mut emails = std::collections::BTreeMap::new();
+        for (key, admin) in &overrides {
+            if let Some(email) = crate::moderation::email_from_key_for_index(key) {
+                emails.insert(email, *admin);
+            }
+        }
+        if !emails.is_empty() {
+            if let Ok(value) = serde_json::to_string(&emails) {
+                let _ = self.client.patch(&index_path)
+                    .bearer_auth(&token)
+                    .query(&[("updateMask.fieldPaths", "emails")])
+                    .json(&json!({"fields":{"emails":{"stringValue":value}}}))
+                    .send().await;
+            }
         }
         Ok(overrides)
     }
@@ -631,6 +661,24 @@ impl Accounts {
         }
         request.json(&json!({"fields": fields})).send().await
             .and_then(|response| response.error_for_status()).map_err(|_| error)?;
+        if let Some(admin) = admin {
+            if let Some(email) = crate::moderation::email_from_key_for_index(key) {
+                let token = match self.bearer().await { Ok(token) => token, Err(_) => return Ok(()) };
+                let index_path = format!("{DOCUMENTS}/kbffaModeration/admin-email-index");
+                let mut emails = self.document(&index_path).await.ok().flatten()
+                    .and_then(|doc| doc["fields"]["emails"]["stringValue"].as_str()
+                        .and_then(|value| serde_json::from_str::<std::collections::BTreeMap<String, bool>>(value).ok()))
+                    .unwrap_or_default();
+                emails.insert(email, admin);
+                if let Ok(value) = serde_json::to_string(&emails) {
+                    let _ = self.client.patch(index_path)
+                        .bearer_auth(token)
+                        .query(&[("updateMask.fieldPaths", "emails")])
+                        .json(&json!({"fields":{"emails":{"stringValue":value}}}))
+                        .send().await;
+                }
+            }
+        }
         Ok(())
     }
 

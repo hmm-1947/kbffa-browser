@@ -112,7 +112,7 @@ impl<'a> Command<'a> {
                 .map(|until| Self::Ban(name, until))
                 .ok_or("Ban duration must be a positive whole number of days within the supported range."),
             ("/tempban", _) => Err("Usage: /tempban <user> <days>"),
-            ("/admin" | "/deadmin", [email]) if email_key(email).is_some() => Ok(Self::Admin(email, command == "/admin")),
+            ("/admin" | "/deadmin", [email]) if email_key_for_index(email).is_some() => Ok(Self::Admin(email, command == "/admin")),
             ("/admin", _) => Err("Usage: /admin <email>"),
             ("/deadmin", _) => Err("Usage: /deadmin <email>"),
             ("/rank", [user, title @ .., color]) => Rank::parse(user, title, color)
@@ -134,7 +134,7 @@ pub fn ban_message(until: i64) -> String {
     format!("You are temporarily banned. Days remaining: {days}.")
 }
 
-fn email_key(email: &str) -> Option<String> {
+pub(crate) fn email_key_for_index(email: &str) -> Option<String> {
     let (name, domain) = email.split_once('@')?;
     if email.len() > 254 || name.is_empty() || !domain.contains('.') ||
         !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c)) ||
@@ -145,14 +145,14 @@ fn email_key(email: &str) -> Option<String> {
     Some(format!("email-{encoded}"))
 }
 
-fn email_from_key(key: &str) -> Option<String> {
+pub(crate) fn email_from_key_for_index(key: &str) -> Option<String> {
     let encoded = key.strip_prefix("email-")?.as_bytes();
     if encoded.len() % 2 != 0 { return None; }
     let bytes = encoded.chunks_exact(2).map(|pair| {
         u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()
     }).collect::<Option<Vec<_>>>()?;
     let email = String::from_utf8(bytes).ok()?;
-    (email_key(&email).as_deref() == Some(key)).then_some(email)
+    (email_key_for_index(&email).as_deref() == Some(key)).then_some(email)
 }
 
 fn command_help(admin: bool) -> String {
@@ -195,7 +195,7 @@ pub async fn account_admin(
     accounts: &crate::account::Accounts, uid: &str, email: Option<&str>,
     verified_admin_email: bool, legacy_admin: bool,
 ) -> Result<bool, &'static str> {
-    let Some(key) = email.and_then(email_key) else { return Ok(false); };
+    let Some(key) = email.and_then(email_key_for_index) else { return Ok(false); };
     let configured = std::env::var("KBFFA_ADMIN_UID").ok().as_deref() == Some(uid);
     Ok(accounts.moderation(&key).await?.admin.unwrap_or(verified_admin_email || configured || legacy_admin))
 }
@@ -258,7 +258,7 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
                 .filter_map(|player| player.verified_email.clone()));
         }
         for (key, admin) in overrides {
-            if let Some(email) = email_from_key(&key) {
+            if let Some(email) = email_from_key_for_index(&key) {
                 if admin { emails.insert(email); } else { emails.remove(&email); }
             }
         }
@@ -292,7 +292,7 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
     }
     if let Command::Admin(email, grant) = command {
         let email = email.to_ascii_lowercase();
-        let key = email_key(&email).ok_or("Enter a valid email address.")?;
+        let key = email_key_for_index(&email).ok_or("Enter a valid email address.")?;
         server.accounts.update_moderation(&key, Some(grant), None, None).await?;
         let affected = {
             let mut game = server.game.lock().await;
