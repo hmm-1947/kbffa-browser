@@ -551,7 +551,7 @@ impl Mcf {
             p.prev_pitch = p.pitch;
         }
         let (yaw, pitch) = (p.yaw, p.pitch);
-        env.events.push(ev("pk_tp", Some(id), json!({ "x": pos.0, "y": pos.1, "z": pos.2, "yaw": yaw, "pitch": pitch })));
+        env.events.push(ev("pk_tp", Some(id), json!({ "x": pos.0, "y": pos.1, "z": pos.2, "yaw": yaw, "pitch": pitch, "rotate": rot.is_some() })));
     }
 
     pub fn load(&mut self, env: &mut Env) {

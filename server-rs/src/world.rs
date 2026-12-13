@@ -62,6 +62,19 @@ impl World {
         self.flags.get(self.get(x, y, z) as usize).copied().unwrap_or(0)
     }
 
+    pub fn fluid_flags(&self, pos: &Vec3) -> u16 {
+        if self.flags.is_empty() { return 0; }
+        let mut flags = 0;
+        let feet = (pos.y + 0.1).floor() as i32;
+        let body = (pos.y + 0.9).floor() as i32;
+        for x in (pos.x - 0.299).floor() as i32..=(pos.x + 0.299).floor() as i32 {
+            for z in (pos.z - 0.299).floor() as i32..=(pos.z + 0.299).floor() as i32 {
+                flags |= self.flags_at(x, feet, z) | self.flags_at(x, body, z);
+            }
+        }
+        flags
+    }
+
     pub fn boxes_at(&self, x: i32, y: i32, z: i32, out: &mut Vec<[f64; 6]>) {
         let id = self.get(x, y, z);
         if id == 0 {

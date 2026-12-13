@@ -5,6 +5,10 @@ const soundBuffers = new Map()
 
 function warmAudio() {
   if (!window.AudioContext) return
+  if (context) {
+    if (context.state === 'suspended') context.resume().catch(() => {})
+    return
+  }
   context = new AudioContext()
   context.resume().catch(() => {})
   const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt']
@@ -17,30 +21,69 @@ function warmAudio() {
   }
 }
 window.addEventListener('pointerdown', warmAudio, { once: true })
+window.addEventListener('keydown', warmAudio, { once: true })
+
+const splashBuffers = new Map()
 
 export function playWaterSplash(hardLanding) {
   if (context?.state !== 'running') return
-  const duration = hardLanding ? 0.36 : 0.19
+  const duration = hardLanding ? 0.4 : 0.22
   const master = Math.max(0, Math.min(100, settings.masterVolume ?? 100)) / 100
-  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * duration), context.sampleRate)
-  const samples = buffer.getChannelData(0)
-  for (let i = 0; i < samples.length; i++) {
-    const progress = i / samples.length
-    const t = i / context.sampleRate
-    const ripples = 0.65 + 0.35 * Math.sin(t * 140 + 10 * Math.sin(t * 23))
-    samples[i] = (Math.random() * 2 - 1) * ripples * (1 - progress) ** 2
+  let buffer = splashBuffers.get(hardLanding)
+  if (!buffer) {
+    buffer = context.createBuffer(1, Math.ceil(context.sampleRate * duration), context.sampleRate)
+    const samples = buffer.getChannelData(0)
+    let foam = 0
+    for (let i = 0; i < samples.length; i++) {
+      const t = i / context.sampleRate
+      const noise = Math.random() * 2 - 1
+      foam = 0.82 * foam + 0.18 * noise
+      const impact = 0.35 * Math.exp(-t * 26) * Math.sin(2 * Math.PI * (155 * t - 210 * t * t))
+      const ripples = 0.7 + 0.3 * Math.sin(2 * Math.PI * (23 * t + 50 * t * t))
+      const spray = (0.48 * foam + 0.19 * noise) * ripples * Math.exp(-t * 11)
+      samples[i] = (impact + spray) * Math.min(1, t * 340) * (1 - i / samples.length)
+    }
+    splashBuffers.set(hardLanding, buffer)
   }
   const splash = context.createBufferSource()
   const filter = context.createBiquadFilter()
   const gain = context.createGain()
   const now = context.currentTime
   splash.buffer = buffer
-  filter.type = 'bandpass'
-  filter.frequency.setValueAtTime(hardLanding ? 1700 : 1050, now)
-  filter.frequency.exponentialRampToValueAtTime(300, now + duration)
-  gain.gain.value = master * (hardLanding ? 0.85 : 0.42)
+  filter.type = 'lowpass'
+  filter.frequency.setValueAtTime(hardLanding ? 3900 : 2700, now)
+  filter.frequency.exponentialRampToValueAtTime(500, now + duration)
+  gain.gain.value = master * (hardLanding ? 0.9 : 0.5)
   splash.connect(filter).connect(gain).connect(context.destination)
   splash.start()
+}
+
+export function playDoorSound(open, volume) {
+  if (context?.state !== 'running') return
+  const name = open ? 'door-open' : 'door-close'
+  let buffer = soundBuffers.get(name)
+  if (!buffer) {
+    buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.26), context.sampleRate)
+    const samples = buffer.getChannelData(0)
+    const latchTime = open ? 0.02 : 0.14
+    for (let i = 0; i < samples.length; i++) {
+      const t = i / context.sampleRate
+      const noise = Math.random() * 2 - 1
+      const latch = t - latchTime
+      const knock = latch >= 0 ? (0.28 * noise + 0.57 * Math.sin(latch * 820)) * Math.exp(-latch * 78) : 0
+      const hinge = 0.14 * Math.sin(2 * Math.PI * (305 * t + (open ? 280 : -260) * t * t))
+        * Math.sin(2 * Math.PI * 22 * t) * Math.exp(-t * 12)
+      samples[i] = knock + hinge
+    }
+    soundBuffers.set(name, buffer)
+  }
+  const source = context.createBufferSource()
+  const gain = context.createGain()
+  const master = Math.max(0, Math.min(100, settings.masterVolume ?? 100)) / 100
+  source.buffer = buffer
+  gain.gain.value = master * volume
+  source.connect(gain).connect(context.destination)
+  source.start()
 }
 
 // These groups match the event entries in Minecraft's 26.2 sounds.json.

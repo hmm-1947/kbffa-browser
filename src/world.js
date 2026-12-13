@@ -48,6 +48,19 @@ export class World {
     return this.flags ? this.flags[this.get(x, y, z)] : 0
   }
 
+  fluidFlags(pos) {
+    if (!this.flags) return 0
+    let flags = 0
+    const feet = Math.floor(pos.y + 0.1)
+    const body = Math.floor(pos.y + 0.9)
+    for (let x = Math.floor(pos.x - 0.299); x <= Math.floor(pos.x + 0.299); x++) {
+      for (let z = Math.floor(pos.z - 0.299); z <= Math.floor(pos.z + 0.299); z++) {
+        flags |= this.flagsAt(x, feet, z) | this.flagsAt(x, body, z)
+      }
+    }
+    return flags
+  }
+
   collectBoxes(x0, x1, y0, y1, z0, z1) {
     const out = []
     if (this.shapes) y0--

@@ -24,6 +24,7 @@ pub struct Input {
     pub strafe: f64,
     pub jump: bool,
     pub sneak: bool,
+    pub swim: bool,
 }
 
 #[derive(Clone, Default)]
@@ -43,6 +44,7 @@ pub struct InputRec {
     pub toggle_flight: bool,
     pub spectator_speed: u8,
     pub sneak: bool,
+    pub swim: bool,
     pub yaw: f64,
     pub pitch: f64,
     pub slot: usize,
@@ -522,6 +524,7 @@ impl Game {
     fn respawn(&mut self, p: &mut Player) {
         p.health = 20.0;
         p.fire = 0;
+        p.input.swim = false;
         p.regen = 0;
         if p.parkour {
             let (mut x, mut y, mut z) = self.parkour_meta.spawn;
@@ -956,6 +959,7 @@ impl Game {
             p.input.strafe = r.strafe;
             p.input.jump = r.jump;
             p.input.sneak = r.sneak;
+            p.input.swim = r.swim;
             if p.creative && r.toggle_flight {
                 p.flying = !p.flying;
                 p.vel.y = 0.0;
@@ -1188,8 +1192,11 @@ impl Game {
         let fl_feet = self.world.flags_at(bx, (p.pos.y + 0.1).floor() as i32, bz);
         let fl_body = self.world.flags_at(bx, (p.pos.y + 0.9).floor() as i32, bz);
         let fl_below = self.world.flags_at(bx, (p.pos.y - 0.5).floor() as i32, bz);
-        let in_water = (fl_feet | fl_body) & 2 != 0;
-        let in_lava = (fl_feet | fl_body) & 4 != 0;
+        let fluid = self.world.fluid_flags(&p.pos);
+        let in_water = fluid & 2 != 0;
+        let in_lava = fluid & 4 != 0;
+        let swimming = p.parkour && in_water && !in_lava && inp.swim && !p.creative;
+        if in_water { p.sneaking = false; }
         let climbing = (fl_feet | fl_body) & 1 != 0;
         let in_web = (fl_feet | fl_body) & 256 != 0;
         let levitation = p.effect("levitation");
@@ -1239,6 +1246,11 @@ impl Game {
 
         let mut strafe = inp.strafe * 0.98;
         let mut fwd = inp.fwd * 0.98;
+        if in_water && inp.sneak { p.vel.y -= 0.05; }
+        if swimming {
+            p.vel.y -= p.pitch.sin() * fwd * 0.06;
+            fwd *= p.pitch.cos();
+        }
         if p.sneaking {
             strafe *= 0.3;
             fwd *= 0.3;
@@ -1254,7 +1266,11 @@ impl Game {
         if let Some(a) = p.effect("slowness") {
             base *= (1.0 - 0.15 * (a + 1) as f64).max(0.0);
         }
-        let accel = if in_water || in_lava {
+        let accel = if swimming {
+            0.045
+        } else if in_water {
+            0.025
+        } else if in_lava {
             0.02
         } else if p.on_ground {
             (base * 0.16277136) / (f4 * f4 * f4)
@@ -1323,7 +1339,13 @@ impl Game {
             p.vel.z = 0.0;
         }
 
-        if in_water || in_lava || climbing || in_web || levitation.is_some() {
+        let landed_in_fluid = self.world.fluid_flags(&p.pos) & 6;
+        if !in_water && landed_in_fluid & 2 != 0 {
+            let sound = if vy < -0.45 { "water_splash" } else { "water_enter" };
+            self.events.push(GameEvent::simple(sound, id));
+        }
+        if in_water || in_lava || landed_in_fluid != 0 || climbing || in_web || levitation.is_some()
+            || p.effect("slow_falling").is_some() {
             p.fall_distance = 0.0;
         } else {
             p.fall_distance += (start_y - p.pos.y).max(0.0);
@@ -1334,6 +1356,27 @@ impl Game {
                     self.events.push(GameEvent::footstep(sound, id, &self.world, p.pos));
                 }
                 p.fall_distance = 0.0;
+                let protected = self.mcf.ptags.get(&id).is_some_and(|tags| tags.contains("spawn"));
+                if p.parkour && !p.creative && p.on_ground && !protected && power > 0.0 {
+                    let surface = self.world.flags_at(
+                        p.pos.x.floor() as i32, (p.pos.y - 0.01).floor() as i32, p.pos.z.floor() as i32);
+                    let cushion = if surface & (16 | 4096) != 0 { 0.2 } else { 1.0 };
+                    let resistance = p.effect("resistance").map_or(1.0, |amp| (1.0 - 0.2 * f64::from(amp + 1)).max(0.0));
+                    let damage = power * cushion * resistance;
+                    if damage > 0.0 {
+                        p.health -= damage;
+                        p.regen = 0;
+                        p.hurt_time = HURT_RESISTANT;
+                        p.hurt_anim = 10;
+                        self.events.push(GameEvent::simple("hurt", id));
+                        if p.health <= 0.0 {
+                            let name = p.name.clone();
+                            self.world_chat(true, format!("{name} hit the ground too hard"));
+                            self.fall(id);
+                            return;
+                        }
+                    }
+                }
             }
         }
         let walked = ((p.pos.x - p.prev.x).powi(2) + (p.pos.z - p.prev.z).powi(2)).sqrt();
@@ -1350,11 +1393,13 @@ impl Game {
             p.vel.z *= 0.4;
         }
         if in_water || in_lava {
-            let k = if in_lava { 0.5 } else if p.sprinting { 0.9 } else { 0.8 };
+            let k = if in_lava { 0.5 } else if swimming { 0.88 } else { 0.8 };
             p.vel.x *= k;
-            p.vel.y = p.vel.y * k - 0.02;
+            p.vel.y = p.vel.y * k - if swimming { 0.004 } else { 0.02 };
             p.vel.z *= k;
-            if p.h_collide {
+            if in_water && fluid & 2048 != 0 { p.vel.y = (p.vel.y - 0.03).max(-0.3); }
+            else if in_water && fluid & 1024 != 0 { p.vel.y = (p.vel.y + 0.06).min(0.7); }
+            if p.h_collide && (in_lava || inp.jump || swimming && inp.fwd > 0.0) {
                 let b = player_box(&Vec3 { x: p.pos.x + p.vel.x, y: p.pos.y + 0.6, z: p.pos.z + p.vel.z }, 0.0);
                 if !overlaps_solid(&self.world, &b) {
                     p.vel.y = 0.3;
@@ -2462,6 +2507,85 @@ mod tests {
         assert_eq!((p.pos.x, p.pos.y, p.pos.z, p.vel.y), (-42.2, 53.2, 860.5, 0.12));
         fresh.respawn(&mut p);
         assert_eq!((p.pos.x, p.pos.y, p.pos.z), (-52.5, 52.0, 856.5));
+    }
+
+    #[test]
+    fn parkour_falls_damage_players_and_lethal_landings_respawn_immediately() {
+        let mut game = Game::new();
+        let id = game.add_player("Faller".into());
+        game.world = World::sized(32, 160, 32, 0, 0, 0);
+        let floor = id_of("stone") as u16;
+        game.world.set(20, 39, 0, floor);
+
+        for (height, expected_health, slow_falling) in [(3.0, 20.0, false), (9.0, 14.0, false), (25.0, 20.0, true)] {
+            let p = game.players.get_mut(&id).unwrap();
+            p.parkour = true;
+            p.health = 20.0;
+            p.pos = Vec3 { x: 20.5, y: 40.0 + height, z: 0.5 };
+            p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+            p.on_ground = false;
+            p.fall_distance = 0.0;
+            p.effects = if slow_falling { vec![("slow_falling".into(), 100, 0)] } else { Vec::new() };
+            for _ in 0..50 { game.mv(id); }
+            assert!((game.players[&id].pos.y - 40.0).abs() < 0.001, "height {height}: landed at {}", game.players[&id].pos.y);
+            assert_eq!(game.players[&id].health, expected_health);
+        }
+
+        let p = game.players.get_mut(&id).unwrap();
+        p.effects.clear();
+        p.pos.y = 65.0;
+        p.on_ground = false;
+        game.events.clear();
+        for _ in 0..60 {
+            game.mv(id);
+            if game.events.iter().any(|e| e.kind == "respawn" && e.id == Some(id)) {
+                assert_eq!(game.players[&id].pos.y, 131.0);
+                assert_eq!(game.players[&id].health, 20.0);
+                return;
+            }
+        }
+        panic!("lethal fall did not immediately respawn the player");
+    }
+
+    #[test]
+    fn parkour_water_matches_swimming_input_and_sounds_once_on_entry() {
+        let mut game = Game::new();
+        let id = game.add_player("Swimmer".into());
+        game.world = World::sized(32, 160, 32, 0, 0, 0);
+        let water = 200;
+        game.world.flags.resize(water as usize + 1, 0);
+        game.world.flags[water as usize] = 2;
+        game.world.solid.resize(water as usize + 1, true);
+        game.world.solid[water as usize] = false;
+        for y in 39..=43 {
+            for z in 0..=2 { game.world.set(20, y, z, water); }
+        }
+        let p = game.players.get_mut(&id).unwrap();
+        p.parkour = true;
+        p.pos = Vec3 { x: 20.5, y: 44.2, z: 0.5 };
+        p.vel.y = -0.7;
+        p.fall_distance = 27.0;
+        game.events.clear();
+        game.mv(id);
+        game.mv(id);
+        assert_eq!(game.events.iter().filter(|e| e.kind == "water_splash").count(), 1);
+        assert_eq!(game.players[&id].fall_distance, 0.0);
+        assert_eq!(game.players[&id].health, 20.0);
+
+        let mut velocities = Vec::new();
+        for swim in [false, true, false] {
+            let p = game.players.get_mut(&id).unwrap();
+            p.pos = Vec3 { x: 20.5, y: 41.0, z: 0.5 };
+            p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+            p.input = Input { fwd: 1.0, swim, ..Default::default() };
+            p.pitch = -0.6;
+            p.yaw = 0.0;
+            game.mv(id);
+            velocities.push(game.players[&id].vel);
+        }
+        assert!(velocities[1].y > 0.02 && velocities[1].z > velocities[0].z);
+        assert_eq!(velocities[0].y, velocities[2].y);
+        assert_eq!(velocities[0].z, velocities[2].z);
     }
 
     #[test]

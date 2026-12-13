@@ -612,6 +612,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             toggle_flight: flag("toggleFlight"),
             spectator_speed: int("spectatorSpeed").map_or(p.spectator_speed, |speed| speed.clamp(0, 10) as u8),
             sneak: flag("sneak"),
+            swim: flag("swim"),
             yaw: num("yaw", p.yaw).rem_euclid(std::f64::consts::TAU),
             pitch: num("pitch", p.pitch).clamp(-half_pi, half_pi),
             slot: match int("slot") {

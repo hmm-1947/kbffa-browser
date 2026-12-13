@@ -6,7 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const maps = path.join(root, 'public', 'maps')
 const blocks = JSON.parse(fs.readFileSync(path.join(maps, 'parkour-blocks.json'), 'utf8'))
 
-const F = { CLIMB: 1, WATER: 2, LAVA: 4, SLIME: 8, HONEY: 16, ICE: 32, BLUE_ICE: 64, SOUL: 128, WEB: 256, BERRY: 512 }
+const F = { CLIMB: 1, WATER: 2, LAVA: 4, SLIME: 8, HONEY: 16, ICE: 32, BLUE_ICE: 64, SOUL: 128, WEB: 256, BERRY: 512, BUBBLE_UP: 1024, BUBBLE_DOWN: 2048, HAY: 4096 }
 const r4 = (v) => Math.round(v * 10000) / 10000
 
 const rotY = (b, deg) => {
@@ -68,6 +68,8 @@ const flagsOf = (s) => {
   let f = 0
   if (n === 'ladder' || n === 'vine' || n === 'scaffolding' || /(twisting|weeping)_vines|cave_vines/.test(n)) f |= F.CLIMB
   if (n === 'water' || n === 'bubble_column' || s.props.waterlogged === 'true' || /seagrass|kelp/.test(n)) f |= F.WATER
+  if (n === 'bubble_column') f |= s.props.drag === 'false' ? F.BUBBLE_UP : F.BUBBLE_DOWN
+  if (n === 'hay_block') f |= F.HAY
   if (n === 'lava') f |= F.LAVA
   if (n === 'slime_block') f |= F.SLIME
   if (n === 'honey_block') f |= F.HONEY

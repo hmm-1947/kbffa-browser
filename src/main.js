@@ -826,6 +826,8 @@ async function main() {
   const keys = {}
   let lastW = 0
   let sprintToggled = false
+  let swimToggled = false
+  let lastWaterContact = -Infinity
   let sprintKeyHeld = false
   let sprintCombo = false
   let wheelAcc = 0
@@ -1390,6 +1392,7 @@ async function main() {
       local.input.strafe = r.strafe
       local.input.jump = r.jump
       local.input.sneak = r.sneak
+      local.input.swim = r.swim
       local.yaw = r.yaw
       local.pitch = r.pitch
       local.spectatorSpeed = r.spectatorSpeed
@@ -1440,7 +1443,7 @@ async function main() {
   const ensureParkourMap = () => {
     if (parkourMap || parkourLoading || performance.now() < parkourRetryAt) return
     parkourLoading = loadParkour().then(async (m) => {
-      await loadBlockTextures(m.textures)
+      await loadBlockTextures([...m.textures, 'parkour_gateway', 'parkour_end_gateway'])
       parkourAtlas = buildAtlas()
       parkourAtlas.texture.anisotropy = Math.min(2, renderer.capabilities.getMaxAnisotropy())
       parkourMap = m
@@ -1512,6 +1515,8 @@ async function main() {
       local.fallDistance = 0
       game.mapKey = mapKey
       if (!wantParkour) parkour.reset()
+      swimToggled = false
+      lastWaterContact = -Infinity
       game.map = wantParkour ? parkourMap : arenas[snapshot.mapRevision % arenas.length]
       world.onSet = null
       clearChunks()
@@ -1602,9 +1607,22 @@ async function main() {
     }
     networkBlocks.clear()
     for (const [key, block] of nextBlocks) networkBlocks.set(key, block)
+    // Apply collision changes before replaying the unacknowledged movement.
+    if (wantParkour) parkour.applyTerrain(world, game.map.base, player.pos)
     if (localSync) {
-      const teleported = snapshot.events?.some(event => event.type === 'teleport' && event.id === local.id)
-      if (teleported || predictingDuringStall) pendingInputs.length = 0
+      const respawned = snapshot.events?.some(event => event.type === 'respawn' && event.id === local.id)
+      if (respawned) swimToggled = false
+      const parkourTeleport = wantParkour && snapshot.events?.findLast(event => event.type === 'pk_tp' && event.to === local.id)
+      const teleported = respawned || parkourTeleport ||
+        snapshot.events?.some(event => event.type === 'teleport' && event.id === local.id)
+      if (teleported || predictingDuringStall) {
+        pendingInputs.length = 0
+        camOffset.x = camOffset.y = camOffset.z = 0
+      }
+      if (parkourTeleport && parkourTeleport.extra.rotate !== false) {
+        local.yaw = local.prevYaw = parkourTeleport.extra.yaw
+        local.pitch = local.prevPitch = parkourTeleport.extra.pitch
+      }
       reconcileLocal(localSync.state, localSync.wasAlive && !predictingDuringStall && !teleported)
       predictingDuringStall = false
     }
@@ -2767,6 +2785,15 @@ async function main() {
     e.preventDefault()
     e.returnValue = ''
   })
+  const canSwim = () => game.map?.parkour && local.alive && !local.creative && !local.spectator
+    && (world.fluidFlags(local.pos) & 6) === 2
+  const toggleSwimming = () => {
+    if (!canSwim()) return false
+    swimToggled = !swimToggled
+    lastWaterContact = performance.now()
+    return true
+  }
+
   const onInputDown = (e) => {
     if (skinDialog.open) return
     if (stats.classList.contains('sl-dialog')) {
@@ -2859,6 +2886,10 @@ async function main() {
       return
     }
     if (e.repeat) return
+    if ((locked || touchDevice) && (e.code === 'ControlLeft' || e.code === settings.keys.sprint) && toggleSwimming()) {
+      e.preventDefault()
+      return
+    }
     if (e.code === settings.keys.jump) registerJumpTap()
     if (local.creative && e.code === 'KeyB' && !Object.values(settings.keys).includes(e.code)) {
       e.preventDefault()
@@ -3021,6 +3052,7 @@ async function main() {
       local.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, local.pitch + dy * sensitivity))
     },
     press(action) {
+      if (action === 'sprint' && toggleSwimming()) return
       if (action === 'jump') {
         touchJumpQueued = true
         registerJumpTap()
@@ -3076,11 +3108,16 @@ async function main() {
     i.jump = inputLive && (!!keys[k.jump] || touchJumpQueued || touch.held('jump'))
     touchJumpQueued = false
     i.sneak = inputLive && (!!keys[k.sneak] || touch.held('sneak'))
+    const now = performance.now()
+    const wet = canSwim()
+    if (wet) lastWaterContact = now
+    if (now - lastWaterContact > 300) swimToggled = false
+    i.swim = inputLive && wet && swimToggled
     if (!inputLive) {
       local.act.useHeld = false
       local.wantSprint = false
     }
-    if (((settings.toggleSprint && sprintToggled) || touch.held('sprint')) && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
+    if (!wet && ((settings.toggleSprint && sprintToggled) || touch.held('sprint')) && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
     const rec = {
       fwd: i.fwd,
       strafe: i.strafe,
@@ -3088,6 +3125,7 @@ async function main() {
       toggleFlight: inputLive && local.creative && flightToggleQueued,
       spectatorSpeed: local.spectatorSpeed,
       sneak: i.sneak,
+      swim: i.swim,
       yaw: local.yaw,
       pitch: local.pitch,
       slot: local.slot,
@@ -3242,7 +3280,7 @@ async function main() {
   let fovModOld = 1
   const render = (alpha, dt) => {
     if (game.map?.parkour) {
-      parkour.flush({ world, base: game.map.base, local, chat: addChatLine, atlas, material: chunkMat })
+      parkour.flush({ base: game.map.base, local, chat: addChatLine, atlas, material: chunkMat })
       animationTime += dt
       if (animationTime >= 0.15 && worldLoading.hidden) {
         animationTime = 0

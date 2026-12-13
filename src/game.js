@@ -24,7 +24,7 @@ export class Player {
     this.sprinting = false
     this.wantSprint = false
     this.sneaking = false
-    this.input = { fwd: 0, strafe: 0, jump: false, sneak: false }
+    this.input = { fwd: 0, strafe: 0, jump: false, sneak: false, swim: false }
     this.act = { attack: false, breakHeld: false, useHeld: false, sprintTap: false }
     this.slot = 0
     this.jumpTicks = 0
@@ -340,8 +340,11 @@ export class Game {
     const flFeet = w.flagsAt(bx, Math.floor(p.pos.y + 0.1), bz)
     const flBody = w.flagsAt(bx, Math.floor(p.pos.y + 0.9), bz)
     const flBelow = w.flagsAt(bx, Math.floor(p.pos.y - 0.5), bz)
-    const inWater = ((flFeet | flBody) & 2) !== 0
-    const inLava = ((flFeet | flBody) & 4) !== 0
+    const fluid = w.fluidFlags(p.pos)
+    const inWater = (fluid & 2) !== 0
+    const inLava = (fluid & 4) !== 0
+    const swimming = this.map?.parkour && inWater && !inLava && inp.swim && !p.creative
+    if (inWater) p.sneaking = false
     const climbing = ((flFeet | flBody) & 1) !== 0
     const inWeb = ((flFeet | flBody) & 256) !== 0
     const levitation = p.effect('levitation')
@@ -373,6 +376,11 @@ export class Game {
     } else p.jumpTicks = 0
     let strafe = inp.strafe * 0.98
     let fwd = inp.fwd * 0.98
+    if (inWater && inp.sneak) v.y -= 0.05
+    if (swimming) {
+      v.y -= Math.sin(p.pitch) * fwd * 0.06
+      fwd *= Math.cos(p.pitch)
+    }
     if (p.sneaking) {
       strafe *= 0.3
       fwd *= 0.3
@@ -386,7 +394,7 @@ export class Game {
     let base = 0.1 * (p.sprinting ? 1.3 : 1)
     base *= speedMultiplier
     if (p.effect('slowness') !== null) base *= Math.max(0, 1 - 0.15 * (p.effect('slowness') + 1))
-    const accel = inWater || inLava ? 0.02 : p.onGround ? (base * 0.16277136) / (f4 * f4 * f4) : p.sprinting ? 0.026 : 0.02
+    const accel = swimming ? 0.045 : inWater ? 0.025 : inLava ? 0.02 : p.onGround ? (base * 0.16277136) / (f4 * f4 * f4) : p.sprinting ? 0.026 : 0.02
     let d = strafe * strafe + fwd * fwd
     if (d >= 1e-4) {
       d = Math.sqrt(d)
@@ -414,13 +422,7 @@ export class Game {
     const startY = p.pos.y
     const vy0 = v.y
     moveEntity(this.world, p, v.x, v.y, v.z)
-    if (!inWater) {
-      const x = Math.floor(p.pos.x)
-      const z = Math.floor(p.pos.z)
-      const enteredWater = (w.flagsAt(x, Math.floor(p.pos.y + 0.1), z)
-        | w.flagsAt(x, Math.floor(p.pos.y + 0.9), z)) & 2
-      if (enteredWater) this.events.push({ type: vy0 < -0.45 ? 'water_splash' : 'water_enter', id: p.id })
-    }
+    const landedInFluid = w.fluidFlags(p.pos) & 6
     if (vy0 < 0 && v.y === 0 && !p.sneaking && w.flagsAt(bx, Math.floor(p.pos.y - 0.2), bz) & 8) {
       v.y = -vy0
       p.onGround = false
@@ -433,7 +435,7 @@ export class Game {
     const landed = !startedOnGround && p.onGround && vy0 < 0
     let landingSound = 'step'
     if (trackFalls) {
-      if (inWater || inLava || inWeb || climbing || levitation !== null || (vy0 < 0 && v.y > 0)) p.fallDistance = 0
+      if (inWater || inLava || landedInFluid || inWeb || climbing || levitation !== null || p.effect('slow_falling') !== null || (vy0 < 0 && v.y > 0)) p.fallDistance = 0
       else p.fallDistance += Math.max(0, startY - p.pos.y)
       if (p.onGround) {
         const power = Math.floor(p.fallDistance + 1e-6 - 3)
@@ -442,7 +444,7 @@ export class Game {
       }
     }
     const walked = Math.hypot(p.pos.x - p.prev.x, p.pos.z - p.prev.z)
-    if (landed && !inWater && !inLava) {
+    if (landed && !inWater && !inLava && !landedInFluid) {
       p.stepDistance = 0
       this.events.push({ type: landingSound, id: p.id, block: w.get(Math.floor(p.pos.x), Math.floor(p.pos.y - 0.01), Math.floor(p.pos.z)) })
     } else if (startedOnGround && p.onGround && walked > 0) {
@@ -457,11 +459,13 @@ export class Game {
       v.z *= 0.4
     }
     if (inWater || inLava) {
-      const k = inLava ? 0.5 : p.sprinting ? 0.9 : 0.8
+      const k = inLava ? 0.5 : swimming ? 0.88 : 0.8
       v.x *= k
-      v.y = v.y * k - 0.02
+      v.y = v.y * k - (swimming ? 0.004 : 0.02)
       v.z *= k
-      if (p.hCollide) {
+      if (inWater && (fluid & 2048)) v.y = Math.max(v.y - 0.03, -0.3)
+      else if (inWater && (fluid & 1024)) v.y = Math.min(v.y + 0.06, 0.7)
+      if (p.hCollide && (inLava || inp.jump || (swimming && inp.fwd > 0))) {
         const b = playerBox({ x: p.pos.x + v.x, y: p.pos.y + 0.6, z: p.pos.z + v.z })
         if (!overlapsSolid(this.world, b)) v.y = 0.3
       }

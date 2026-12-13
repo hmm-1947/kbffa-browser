@@ -250,6 +250,8 @@ const tintOf = (name) =>
             : 0x79c05a
 const LIQUID_EL = (top) => [{ from: [0, 0, 0], to: [16, top, 16], shade: true, faces: Object.fromEntries(Object.keys(MDIR).map((d) => [d, { cull: d === 'up' && top === 16 ? 'up' : d }])) }]
 
+const isPortalTexture = tex => tex === 'parkour_gateway' || tex === 'parkour_end_gateway'
+
 const quadCache = new WeakMap()
 
 function quadsOf(block, special, above) {
@@ -259,9 +261,17 @@ function quadsOf(block, special, above) {
   if (entry[slot]) return entry[slot]
   let models = block.models
   if (block.name === 'end_gateway' || block.name === 'end_portal') {
-    const els = LIQUID_EL(16)
-    for (const f of Object.values(els[0].faces)) { f.tex = 'obsidian'; f.tint = 0 }
-    models = [{ x: 0, y: 0, elements: els }]
+    const elements = LIQUID_EL(block.name === 'end_portal' ? 12 : 16)
+    for (const face of Object.values(elements[0].faces)) face.tex = 'parkour_end_gateway'
+    elements[0].shade = false
+    models = [{ x: 0, y: 0, elements }]
+  } else if (block.name === 'nether_portal') {
+    const alongZ = block.props?.axis === 'z'
+    const faces = alongZ ? { east: {}, west: {} } : { north: {}, south: {} }
+    for (const face of Object.values(faces)) face.tex = 'parkour_gateway'
+    const from = alongZ ? [7, 0, 0] : [0, 0, 7]
+    const to = alongZ ? [9, 16, 16] : [16, 16, 9]
+    models = [{ x: 0, y: 0, elements: [{ from, to, shade: false, faces }] }]
   }
   if (special) {
     const els = LIQUID_EL(above ? 16 : 14)
@@ -283,7 +293,7 @@ function quadsOf(block, special, above) {
           cull: fc.cull,
           cd: fc.cull ? stateRot(MDIR[fc.cull], m, ZERO).map(Math.round) : null,
           dirShade: !e.shade ? 1 : n[1] > 0 ? 1 : n[1] < 0 ? g22(0.5) : n[2] ? g22(0.8) : g22(0.6),
-          smooth: !e.rotation,
+          smooth: !isPortalTexture(fc.tex) && !e.rotation,
           tex: fc.tex,
           tint: fc.tint,
           tc: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
@@ -311,7 +321,7 @@ function pushModel(out, atlas, world, block, id, x, y, z) {
     const minimum = undersideMinimum(world, x, y, z, n[1])
     const smooth = f.smooth && world.light
     let flat = 1
-    if (!smooth) {
+    if (!smooth && !isPortalTexture(f.tex)) {
       const sky = world.light ? world.light.get(x, y, z) : 15
       flat = g22(lightBrightness(Math.max(sky, 4)))
     }

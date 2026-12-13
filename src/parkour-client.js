@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { BLOCK_DEFS } from './blocks.js'
 import { blockEntityGeometry } from './mesher.js'
 import { img } from './textures.js'
-import { playSound } from './sounds.js'
+import { playDoorSound, playSound } from './sounds.js'
 
 const COLORS = {
   0: '#000000', 1: '#0000aa', 2: '#00aa00', 3: '#00aaaa', 4: '#aa0000', 5: '#aa00aa', 6: '#ffaa00', 7: '#aaaaaa',
@@ -12,7 +12,7 @@ const SOUNDS = [
   [/wooden_button/, 'wood_button'],
   [/stone_button/, 'stone_button'],
   [/button|lever|click|dispenser/, 'ui_click'],
-  [/door|trapdoor|fence_gate|piston|chest|wood/, 'wood_step'],
+  [/piston|chest|wood/, 'wood_step'],
   [/pressure_plate/, 'pressure_plate'],
   [/teleport|portal|enderman/, 'teleport'],
   [/levelup|experience|note_block|chime|bell|amethyst|toast|firework|totem|beacon|player\.levelup/, 'chicken_egg'],
@@ -105,6 +105,7 @@ export class ParkourClient {
     this.distant = new Map()
     this.particles = []
     this.queue = []
+    this.recentDoorSounds = []
     this.overlay = document.createElement('div')
     this.overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:5'
     this.title = this.layer('top:36%')
@@ -136,6 +137,7 @@ export class ParkourClient {
   reset() {
     this.queue.length = 0
     this.fullSyncReady = false
+    this.recentDoorSounds.length = 0
     for (const e of this.ents.values()) this.drop(e)
     this.ents.clear()
     this.distant.clear()
@@ -147,19 +149,54 @@ export class ParkourClient {
 
   receive(events, localId) {
     for (const ev of events || []) {
-      if (ev.type.startsWith('pk_') && (ev.to == null || ev.to === localId)) this.queue.push(ev)
+      if (ev.type.startsWith('pk_') && ev.type !== 'pk_tp' && (ev.to == null || ev.to === localId)) this.queue.push(ev)
     }
+  }
+
+  applyTerrain(world, base, playerPos) {
+    const changes = new Map()
+    let initialSync = !this.fullSyncReady
+    for (const ev of this.queue) {
+      if (ev.type !== 'pk_sync' || ev.terrainApplied) continue
+      initialSync ||= ev.extra.full === true
+      for (const block of ev.extra.blocks) {
+        const [x, y, z] = block
+        changes.set(`${x},${y},${z}`, block)
+      }
+      ev.terrainApplied = true
+    }
+    for (const [x, y, z, id] of changes.values()) {
+      const nextId = id ? base + id : 0
+      if (!initialSync) {
+        const before = BLOCK_DEFS[world.get(x, y, z)]
+        const after = BLOCK_DEFS[nextId]
+        if (after && before?.name === after.name && /_(?:door|trapdoor|fence_gate)$/.test(after.name)
+          && (before.props?.open === 'true') !== (after.props?.open === 'true')) {
+          this.doorSoundAt(x, after.props?.half === 'upper' ? y - 1 : y, z, after.props?.open === 'true', playerPos)
+        }
+      }
+      world.set(x, y, z, nextId)
+    }
+  }
+
+  doorSoundAt(x, y, z, open, pos) {
+    const dist = Math.hypot(x + 0.5 - pos.x, y + 0.5 - pos.y, z + 0.5 - pos.z)
+    if (dist >= 24) return
+    const now = performance.now()
+    this.recentDoorSounds = this.recentDoorSounds.filter(door => now - door.at < 180)
+    if (this.recentDoorSounds.some(door => door.open === open && door.x === x && door.z === z && Math.abs(door.y - y) <= 1)) return
+    this.recentDoorSounds.push({ x, y, z, open, at: now })
+    playDoorSound(open, 0.8 * (1 - dist / 24))
   }
 
   flush(ctx) {
     for (const ev of this.queue.splice(0)) this.handle(ev.type, ev.extra, ctx)
   }
 
-  handle(type, d, { world, base, local, chat, atlas, material }) {
+  handle(type, d, { base, local, chat, atlas, material }) {
     if (type === 'pk_sync') {
       this.atlas = atlas
       this.blockMaterial = material
-      for (const [x, y, z, id] of d.blocks) world.set(x, y, z, id ? base + id : 0)
       if (d.full) {
         this.fullSyncReady = true
         for (const e of this.ents.values()) this.drop(e)
@@ -173,14 +210,13 @@ export class ParkourClient {
         this.distant.delete(id)
       }
       for (const s of d.ents) this.upsert(s, base)
-    } else if (type === 'pk_tp') {
-      Object.assign(local.pos, { x: d.x, y: d.y, z: d.z })
-      Object.assign(local.prev, local.pos)
-      Object.assign(local.vel, { x: 0, y: 0, z: 0 })
-      local.yaw = local.prevYaw = d.yaw
-      local.pitch = local.prevPitch = d.pitch
     } else if (type === 'pk_chat') chat(d.text)
     else if (type === 'pk_sound') {
+      const door = d.name.match(/(?:door|fence_gate)[_.](open|close)$/)
+      if (door) {
+        this.doorSoundAt(Math.floor(d.x), Math.floor(d.y), Math.floor(d.z), door[1] === 'open', local.pos)
+        return
+      }
       const hit = SOUNDS.find((s) => s[0].test(d.name))
       const dist = Math.hypot(d.x - local.pos.x, d.y - local.pos.y, d.z - local.pos.z)
       if (hit && dist < 32) playSound(hit[1], { volume: Math.min(1, d.vol) * 0.5, pitch: Math.max(0.5, Math.min(2, d.pitch || 1)) })

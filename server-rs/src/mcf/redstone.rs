@@ -302,7 +302,6 @@ impl Mcf {
                     p.pos.y = top;
                     p.prev = p.pos;
                     p.vel.y = p.vel.y.max(0.0);
-                    env.events.push(tp_event(p.id, (p.pos.x, top, p.pos.z), p.yaw, p.pitch));
                 }
             }
         }
