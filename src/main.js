@@ -948,49 +948,7 @@ async function main() {
       if (v) joinErrorEl.appendChild(mcText(v, '#ff5555'))
     }
   }
-  const joinScreen = document.getElementById('joinScreen')
-  const joinStatus = document.getElementById('joinStatus')
-  const joinCancel = document.getElementById('joinCancel')
-  const JOIN_STAGE_MS = 600
-  let joinToken = 0
-  let joinChain = Promise.resolve()
-  let joinHiding = false
-  const setJoinText = (text) => mcSet(joinStatus, text, '#ffffff')
-  const joinVisible = () => joinScreen.classList.contains('show')
-  const joinStep = (fn) => {
-    const token = joinToken
-    joinChain = joinChain.then(() => { if (token === joinToken) fn() }).then(() => new Promise(r => setTimeout(r, JOIN_STAGE_MS)))
-  }
-  const showJoinScreen = () => {
-    joinToken++
-    joinHiding = false
-    joinScreen.classList.add('show')
-    setJoinText('Connecting to the server...')
-    joinChain = new Promise(r => setTimeout(r, JOIN_STAGE_MS))
-  }
-  const cancelJoinScreen = () => {
-    joinToken++
-    joinHiding = false
-    joinScreen.classList.remove('show')
-  }
-  const advanceJoinScreen = () => { if (joinVisible()) joinStep(() => setJoinText('Joining game...')) }
-  const finishJoinScreen = () => {
-    if (!joinVisible() || joinHiding) return
-    joinHiding = true
-    joinStep(cancelJoinScreen)
-  }
-  mcSet(joinCancel, 'Cancel', '#e0e0e0')
-  joinCancel.addEventListener('click', () => {
-    if (online) {
-      try { socket?.close() } catch {}
-      allowUnload = true
-      location.reload()
-      return
-    }
-    pendingJoin = null
-    cancelJoinScreen()
-    reconnect()
-  })
+
   let moderationNotice = sessionStorage.getItem('kbffaModerationNotice')
   sessionStorage.removeItem('kbffaModerationNotice')
   if (moderationNotice) joinError.textContent = moderationNotice
@@ -1795,7 +1753,7 @@ async function main() {
         lastServerSnapshot = lastNetworkSnapshot
         receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
-        online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''; advanceJoinScreen()
+        online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
         if (touchDevice) billboard.start()
         if (settings.killMsg && !local.stats?.unlockedKillMsgs?.includes(settings.killMsg)) {
           settings.killMsg = 0
@@ -1810,7 +1768,7 @@ async function main() {
         lastServerSnapshot = performance.now()
         syncSnapshot(message)
         lastServerSnapshot = performance.now()
-        if (receivedMapSnapshot) { connectionStatus.hidden = true; finishJoinScreen() }
+        if (receivedMapSnapshot) { connectionStatus.hidden = true }
       }
       if (message.type === 'block_purchase') {
         if (message.error) blockShopStatus.textContent = message.error
