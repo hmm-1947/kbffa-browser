@@ -91,9 +91,23 @@ fn push_cap<T>(deque: &mut VecDeque<T>, item: T, cap: usize) {
 
 impl Inner {
     fn session_mut(&mut self, sid: u64) -> Option<&mut Session> {
-        let first = self.sessions.front()?.sid;
-        let index = sid.checked_sub(first)? as usize;
-        self.sessions.get_mut(index).filter(|s| s.sid == sid)
+        self.sessions.iter_mut().rev().find(|s| s.sid == sid)
+    }
+
+    fn close_open(&mut self) {
+        let last = self.last_t;
+        let mut closed = Vec::new();
+        let open: HashSet<u64> = self.open.values().copied().collect();
+        for s in self.sessions.iter_mut().filter(|s| s.end.is_none() && !open.contains(&s.sid)) {
+            let end = s.start.max(last);
+            s.end = Some(end);
+            closed.push((s.key.clone(), end - s.start));
+        }
+        for (key, duration) in closed {
+            if let Some(p) = self.profiles.get_mut(&key) {
+                p.playtime_ms += duration;
+            }
+        }
     }
 
     fn apply(&mut self, v: &Value) {
@@ -216,32 +230,44 @@ impl Inner {
 
 pub fn init(root: &std::path::Path) {
     let path = root.join("data").join("analytics.jsonl");
-    let mut inner = Inner::default();
-    if let Ok(text) = std::fs::read_to_string(&path) {
+    let mut inner = Inner { next_sid: crate::now_ms() as u64, ..Inner::default() };
+    if let Ok(text)
+ = std::fs::read_to_string(&path) {
         for line in text.lines() {
             if let Ok(v) = serde_json::from_str::<Value>(line) {
                 inner.apply(&v);
             }
         }
     }
-    let last = inner.last_t;
-    let mut closed = Vec::new();
-    for s in inner.sessions.iter_mut().filter(|s| s.end.is_none()) {
-        let end = s.start.max(last);
-        s.end = Some(end);
-        closed.push((s.key.clone(), end - s.start));
-    }
-    for (key, duration) in closed {
-        if let Some(p) = inner.profiles.get_mut(&key) {
-            p.playtime_ms += duration;
-        }
-    }
+    inner.close_open();
     let _ = STORE.set(Store {
         inner: Mutex::new(inner),
         started: std::time::Instant::now(),
         started_ms: crate::now_ms(),
         path,
     });
+}
+
+pub fn replay<'a>(lines: impl Iterator<Item = &'a str>) {
+    let Some(store) = STORE.get() else { return };
+    let mut events: Vec<Value> = lines.filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let mut current = store.inner.lock().unwrap();
+    let pending = std::mem::take(&mut current.pending);
+    events.extend(pending.iter().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
+    events.sort_by_key(|v| v["t"].as_i64().unwrap_or(0));
+    let mut inner = Inner::default();
+    for v in &events {
+        inner.apply(v);
+    }
+    inner.open = std::mem::take(&mut current.open);
+    inner.close_open();
+    inner.next_sid = inner.next_sid.max(current.next_sid);
+    inner.pending = pending;
+    *current = inner;
+}
+
+pub fn take_pending() -> Vec<String> {
+    STORE.get().map_or_else(Vec::new, |s| std::mem::take(&mut s.inner.lock().unwrap().pending))
 }
 
 pub fn spawn_flush() {

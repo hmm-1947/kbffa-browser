@@ -503,7 +503,9 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
     if method != Method::GET {
         return Ok(error(405, "Method not allowed."));
     }
+    crate::cloud::ready().await;
     let params = query(req.uri());
+
     let number = |name: &str, default: i64| params.get(name).and_then(|v| v.parse::<i64>().ok()).unwrap_or(default);
     let tz = number("tz", 0).clamp(-840, 840);
     let limit = number("limit", 100).clamp(1, 1000) as usize;

@@ -1,5 +1,7 @@
 mod account;
 mod admin;
+mod cloud;
+
 mod analytics;
 mod moderation;
 mod blocks;
@@ -426,8 +428,10 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             let namespace = if lan_guest_only { "lan-guest" } else { "guest" };
             (alias.to_owned(), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
         };
+        cloud::ready().await;
         let _moderation = server.moderation_gate.read().await;
-        let key = moderation::key(account.as_deref(), guest_stats_key.as_deref());
+        let key = moderation::key(account.as_deref()
+, guest_stats_key.as_deref());
         let signed_data = async {
             match account.as_deref() {
                 Some(uid) => tokio::try_join!(server.accounts.load(uid), server.accounts.parkour_save(&progress_key)),
@@ -928,7 +932,6 @@ async fn main() {
     let stats = StatsStore::load(&root).await;
     stats.spawn_save_loop();
     analytics::init(&root);
-    analytics::spawn_flush();
     let progress = progress::load(&root);
     progress::spawn_save_loop(progress.clone());
 
@@ -955,10 +958,17 @@ async fn main() {
         next_conn_id: AtomicU64::new(1),
     });
 
+    if server.accounts.uses_local_storage() {
+        analytics::spawn_flush();
+    } else {
+        cloud::start(server.accounts.clone(), server.stats.clone());
+    }
+
     {
         let server = server.clone();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(config::TICK_MS));
+            let mut interval
+ = tokio::time::interval(tokio::time::Duration::from_millis(config::TICK_MS));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;

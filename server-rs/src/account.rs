@@ -620,6 +620,34 @@ impl Accounts {
         Ok(rows)
     }
 
+    pub async fn blob_list(&self, collection: &str) -> Result<Vec<(String, String)>> {
+        let failed = "Could not load saved data. Try again.";
+        let token = self.bearer().await?;
+        let mut page = String::new();
+        let mut rows = Vec::new();
+        loop {
+            let body = self.list_document_page(collection, &token, &page, failed).await?;
+            for doc in body["documents"].as_array().into_iter().flatten() {
+                if let (Some(path), Some(data)) = (doc["name"].as_str(), doc["fields"]["data"]["stringValue"].as_str()) {
+                    rows.push((path.rsplit('/').next().unwrap_or_default().to_owned(), data.to_owned()));
+                }
+            }
+            let Some(next) = body["nextPageToken"].as_str().filter(|page| !page.is_empty()) else { break };
+            page = next.to_owned();
+        }
+        Ok(rows)
+    }
+
+    pub async fn blob_put(&self, collection: &str, id: &str, data: &str) -> Result<()> {
+        let failed = "Could not save data. Try again.";
+        self.client.patch(format!("{API}/{DOCUMENTS}/{collection}/{id}"))
+            .bearer_auth(self.bearer().await?)
+            .json(&json!({"fields":{"data":{"stringValue":data}}}))
+            .send().await.map_err(|_| failed)?
+            .error_for_status().map_err(|_| failed)?;
+        Ok(())
+    }
+
     pub fn uses_local_storage(&self) -> bool {
         self.local.is_some()
     }
