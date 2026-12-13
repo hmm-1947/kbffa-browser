@@ -424,7 +424,7 @@ impl Accounts {
             if fields[key].is_null() {
                 continue;
             }
-            if key == "unlockedBlocks" {
+            if key == "unlockedBlocks" || key == "unlockedKillMsgs" {
                 let ids: Vec<u8> = fields[key]["arrayValue"]["values"].as_array().into_iter().flatten()
                     .filter_map(|entry| entry["integerValue"].as_str()?.parse().ok()).collect();
                 *value = json!(ids);
@@ -736,6 +736,11 @@ impl Accounts {
                     .map(|id| json!({"integerValue": id.to_string()})).collect();
                 if !unlocked.is_empty() {
                     transforms.push(json!({"fieldPath":"unlockedBlocks","appendMissingElements":{"values":unlocked}}));
+                }
+                let unlocked_msgs: Vec<_> = next.unlocked_kill_msgs.iter().filter(|id| !prior.unlocked_kill_msgs.contains(id))
+                    .map(|id| json!({"integerValue": id.to_string()})).collect();
+                if !unlocked_msgs.is_empty() {
+                    transforms.push(json!({"fieldPath":"unlockedKillMsgs","appendMissingElements":{"values":unlocked_msgs}}));
                 }
                 let batch = json!({"writes":[
                     {"update":{"name":path,"fields":{"deathStreak":{"integerValue":next.death_streak.to_string()}}},

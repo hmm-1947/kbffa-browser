@@ -430,6 +430,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 p.stats.coins = saved.coins;
                 p.stats.bounty = saved.bounty;
                 p.stats.unlocked_blocks = saved.unlocked_blocks.clone();
+                p.stats.unlocked_kill_msgs = saved.unlocked_kill_msgs.clone();
                 p.stats.deaths = saved.deaths;
                 p.stats.max_kill_streak = saved.max_kill_streak;
                 p.stats.death_streak = saved.death_streak;
@@ -652,6 +653,21 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         if let Some(b) = m.get("block").and_then(|v| v.as_str()).and_then(game::choose_block) {
             if b == crate::blocks::id_of("sandstone") || p.stats.unlocked_blocks.contains(&b) {
                 p.block = b;
+            }
+        }
+        if let Some(c) = m.get("killMsg").and_then(Value::as_u64) {
+            if c == 0 || p.stats.unlocked_kill_msgs.contains(&(c as u8)) {
+                p.kill_msg = c as u8;
+            }
+        }
+    }
+    if mtype == "buy_kill_msg" {
+        if let Some(c) = m.get("category").and_then(Value::as_u64).filter(|&c| c <= 255) {
+            if p.buy_kill_msg(c as u8) {
+                server.save_player_stats(p).await;
+                let _ = tx.try_send(json!({"type":"kill_msg_purchase","category":c,"stats":p.stats}).to_string().into());
+            } else {
+                let _ = tx.try_send(json!({"type":"kill_msg_purchase","error":format!("You need {} coins.", game::KILL_MSG_PRICE)}).to_string().into());
             }
         }
     }

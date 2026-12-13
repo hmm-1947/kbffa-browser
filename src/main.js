@@ -11,6 +11,7 @@ import { buildChunk, mergeChunks, outlineBoxes, blockCubeGeometry } from './mesh
 import { extrudeSprite, buildPlayerModel, buildFirstPersonArm, vertexMaterial } from './models.js'
 import { Hud, maxGuiScale, blockIcon, itemIcon } from './hud.js'
 import { applyLoadout, commitLoadout, onLoadout, defFor } from './loadout.js'
+import { KILL_MSG_PRICE, KILL_MSG_CATEGORIES, formatKillMsg } from './killmsgs.js'
 import { createBillboard } from './billboard.js'
 import { SkyLight } from './light.js'
 import { mountMenuAds } from './menuads.js'
@@ -789,6 +790,9 @@ async function main() {
   const btnHotbarReset = document.getElementById('btnHotbarReset')
   const btnHotbarCancel = document.getElementById('btnHotbarCancel')
   const blockPicker = document.getElementById('blockPicker')
+  const btnKillMsgs = document.getElementById('btnKillMsgs')
+  const btnKillMsgDone = document.getElementById('btnKillMsgDone')
+  const killMsgPicker = document.getElementById('killMsgPicker')
   const hotbarEditor = document.getElementById('hotbarEditor')
   const btnChatSettingsDone = document.getElementById('btnChatSettingsDone')
   const btnChatTL = document.getElementById('btnChatTL')
@@ -852,6 +856,7 @@ async function main() {
   let sprintStopPending = false
   let socket = null
   let online = false
+  let allowUnload = false
   let activeServer = null
   let joinedAccount = null
   let joinedAdmin = false
@@ -897,7 +902,7 @@ async function main() {
     worldLoading.hidden = true
   }
   const sendLoadout = () => {
-    if (online && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'loadout', hotbar: settings.hotbar.join(','), block: settings.placeBlock }))
+    if (online && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'loadout', hotbar: settings.hotbar.join(','), block: settings.placeBlock, killMsg: settings.killMsg }))
   }
   let selectedServer = null
   let clientAnimationTick = 0
@@ -943,6 +948,49 @@ async function main() {
       if (v) joinErrorEl.appendChild(mcText(v, '#ff5555'))
     }
   }
+  const joinScreen = document.getElementById('joinScreen')
+  const joinStatus = document.getElementById('joinStatus')
+  const joinCancel = document.getElementById('joinCancel')
+  const JOIN_STAGE_MS = 600
+  let joinToken = 0
+  let joinChain = Promise.resolve()
+  let joinHiding = false
+  const setJoinText = (text) => mcSet(joinStatus, text, '#ffffff')
+  const joinVisible = () => joinScreen.classList.contains('show')
+  const joinStep = (fn) => {
+    const token = joinToken
+    joinChain = joinChain.then(() => { if (token === joinToken) fn() }).then(() => new Promise(r => setTimeout(r, JOIN_STAGE_MS)))
+  }
+  const showJoinScreen = () => {
+    joinToken++
+    joinHiding = false
+    joinScreen.classList.add('show')
+    setJoinText('Connecting to the server...')
+    joinChain = new Promise(r => setTimeout(r, JOIN_STAGE_MS))
+  }
+  const cancelJoinScreen = () => {
+    joinToken++
+    joinHiding = false
+    joinScreen.classList.remove('show')
+  }
+  const advanceJoinScreen = () => { if (joinVisible()) joinStep(() => setJoinText('Joining game...')) }
+  const finishJoinScreen = () => {
+    if (!joinVisible() || joinHiding) return
+    joinHiding = true
+    joinStep(cancelJoinScreen)
+  }
+  mcSet(joinCancel, 'Cancel', '#e0e0e0')
+  joinCancel.addEventListener('click', () => {
+    if (online) {
+      try { socket?.close() } catch {}
+      allowUnload = true
+      location.reload()
+      return
+    }
+    pendingJoin = null
+    cancelJoinScreen()
+    reconnect()
+  })
   let moderationNotice = sessionStorage.getItem('kbffaModerationNotice')
   sessionStorage.removeItem('kbffaModerationNotice')
   if (moderationNotice) joinError.textContent = moderationNotice
@@ -1659,6 +1707,7 @@ async function main() {
     }
     if (snapshot.stats) local.stats = snapshot.stats
     if (blockPicker.classList.contains('show')) refreshChestSel()
+    if (killMsgPicker.classList.contains('show')) refreshKillMsgs()
   }
   const renewSession = (ws) => {
     if (socket !== ws || ws.readyState !== WebSocket.OPEN || !joinedAccount) return
@@ -1709,6 +1758,7 @@ async function main() {
       }
       if (message.type === 'moderation_removed') {
         sessionStorage.setItem('kbffaModerationNotice', message.message)
+        allowUnload = true
         location.reload()
         return
       }
@@ -1745,8 +1795,12 @@ async function main() {
         lastServerSnapshot = lastNetworkSnapshot
         receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
-        online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
+        online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''; advanceJoinScreen()
         if (touchDevice) billboard.start()
+        if (settings.killMsg && !local.stats?.unlockedKillMsgs?.includes(settings.killMsg)) {
+          settings.killMsg = 0
+          saveSettings()
+        }
         if (settings.placeBlock !== 'sandstone' && !local.stats?.unlockedBlocks?.includes(ID[settings.placeBlock])) {
           commitLoadout(null, 'sandstone')
         } else sendLoadout()
@@ -1756,7 +1810,7 @@ async function main() {
         lastServerSnapshot = performance.now()
         syncSnapshot(message)
         lastServerSnapshot = performance.now()
-        if (receivedMapSnapshot) connectionStatus.hidden = true
+        if (receivedMapSnapshot) { connectionStatus.hidden = true; finishJoinScreen() }
       }
       if (message.type === 'block_purchase') {
         if (message.error) blockShopStatus.textContent = message.error
@@ -1764,6 +1818,16 @@ async function main() {
           local.stats = message.stats
           commitLoadout(null, message.block)
           refreshChestSel()
+          playSound('ui_click', { volume: 0.35 })
+        }
+      }
+      if (message.type === 'kill_msg_purchase') {
+        if (message.error) killMsgStatus.textContent = message.error
+        else {
+          local.stats = message.stats
+          settings.killMsg = message.category
+          saveSettings()
+          refreshKillMsgs()
           playSound('ui_click', { volume: 0.35 })
         }
       }
@@ -2140,7 +2204,7 @@ async function main() {
   }, { passive: false })
   addEventListener('resize', () => { chatViewKey = ''; updateChat(); renderChatInput() })
 
-  const isPauseLayerOpen = () => paused || options.classList.contains('show') || controls.classList.contains('show') || stats.classList.contains('show') || chatSettings.classList.contains('show') || blockPicker.classList.contains('show') || hotbarEditor.classList.contains('show')
+  const isPauseLayerOpen = () => paused || options.classList.contains('show') || controls.classList.contains('show') || stats.classList.contains('show') || chatSettings.classList.contains('show') || blockPicker.classList.contains('show') || killMsgPicker.classList.contains('show') || hotbarEditor.classList.contains('show')
   const showPauseLayer = (el) => {
     tabList.setVisible(false)
     if (el !== controls && rebindAction) {
@@ -2154,6 +2218,7 @@ async function main() {
     stats.classList.remove('show')
     chatSettings.classList.remove('show')
     blockPicker.classList.remove('show')
+    killMsgPicker.classList.remove('show')
     hotbarEditor.classList.remove('show')
     pauseBlur.classList.add('show')
     el.classList.add('show')
@@ -2165,6 +2230,7 @@ async function main() {
     stats.classList.remove('show')
     chatSettings.classList.remove('show')
     blockPicker.classList.remove('show')
+    killMsgPicker.classList.remove('show')
     hotbarEditor.classList.remove('show')
     pauseBlur.classList.remove('show')
   }
@@ -2356,7 +2422,7 @@ async function main() {
   btnBackToServerList.addEventListener('click', () => {
     document.exitPointerLock?.()
     try { socket?.close() } catch {}
-    adBreakThen('next', 'back-to-server-list', () => location.reload())
+    adBreakThen('next', 'back-to-server-list', () => { allowUnload = true; location.reload() })
   })
 
   const chestBox = document.getElementById('chestBox')
@@ -2481,6 +2547,75 @@ async function main() {
     if (invOpen) closeInventory()
     else showPauseLayer(pause)
   })
+
+  const killMsgBox = document.getElementById('killMsgBox')
+  const killMsgBalance = document.createElement('div')
+  killMsgBalance.className = 'chest-title'
+  const killMsgList = document.createElement('div')
+  killMsgList.className = 'km-list'
+  const killMsgPreview = document.createElement('div')
+  killMsgPreview.className = 'km-preview'
+  const killMsgStatus = document.createElement('div')
+  killMsgStatus.className = 'chest-status'
+  killMsgStatus.setAttribute('role', 'status')
+  killMsgBox.append(killMsgBalance, killMsgList, killMsgPreview, killMsgStatus)
+  const killMsgSample = (c) => c === 0
+    ? 'Steve knocked Alex into the void'
+    : KILL_MSG_CATEGORIES[c - 1].messages[0].replaceAll('{k}', 'Steve').replaceAll('{v}', 'Alex')
+  const killMsgRows = [{ name: 'Default' }, ...KILL_MSG_CATEGORIES].map((cat, c) => {
+    const row = document.createElement('button')
+    row.type = 'button'
+    row.className = 'km-row'
+    const label = document.createElement('span')
+    label.textContent = cat.name
+    const tag = document.createElement('span')
+    row.append(label, tag)
+    const showSample = () => { killMsgPreview.textContent = killMsgSample(c) }
+    row.addEventListener('pointerenter', showSample)
+    row.addEventListener('focus', showSample)
+    row.addEventListener('click', () => {
+      killMsgStatus.textContent = ''
+      const owned = c === 0 || local.stats?.unlockedKillMsgs?.includes(c)
+      if (owned) {
+        settings.killMsg = c
+        saveSettings()
+        sendLoadout()
+        refreshKillMsgs()
+        playSound('ui_click', { volume: 0.35 })
+        return
+      }
+      if (socket?.readyState !== WebSocket.OPEN) {
+        killMsgStatus.textContent = 'Connect to the server to buy kill messages.'
+        return
+      }
+      socket.send(JSON.stringify({ type: 'buy_kill_msg', category: c }))
+    })
+    killMsgList.appendChild(row)
+    return { row, tag }
+  })
+  let lastKillMsgView = ''
+  const refreshKillMsgs = () => {
+    const coins = local.stats?.coins ?? 0
+    const unlocked = local.stats?.unlockedKillMsgs ?? []
+    const view = `${coins}:${unlocked.join(',')}:${settings.killMsg}`
+    if (view === lastKillMsgView) return
+    lastKillMsgView = view
+    setPixelText(killMsgBalance, `Coins: ${coins}    Price: ${KILL_MSG_PRICE}`, 2, '#404040', false)
+    killMsgRows.forEach(({ row, tag }, c) => {
+      const owned = c === 0 || unlocked.includes(c)
+      tag.textContent = c === settings.killMsg ? 'Selected' : owned ? 'Owned' : `${KILL_MSG_PRICE} coins`
+      row.classList.toggle('locked', !owned)
+      row.classList.toggle('sel', c === settings.killMsg)
+    })
+    killMsgPreview.textContent = killMsgSample(settings.killMsg)
+  }
+  btnKillMsgs.addEventListener('click', () => {
+    killMsgStatus.textContent = ''
+    lastKillMsgView = ''
+    refreshKillMsgs()
+    showPauseLayer(killMsgPicker)
+  })
+  btnKillMsgDone.addEventListener('click', () => showPauseLayer(pause))
 
   const heBar = document.getElementById('heBar')
   const heCursor = document.getElementById('heCursor')
@@ -2795,7 +2930,7 @@ async function main() {
     if (e.code === 'F5' || ((e.ctrlKey || e.metaKey) && (e.code === 'KeyW' || e.code === 'KeyR'))) e.preventDefault()
   }, true)
   addEventListener('beforeunload', (e) => {
-    if (!started) return
+    if (!started || allowUnload) return
     e.preventDefault()
     e.returnValue = ''
   })
@@ -2851,7 +2986,7 @@ async function main() {
         closeInventory()
       } else if (hotbarEditor.classList.contains('show')) {
         cancelHotbarEditor()
-      } else if (blockPicker.classList.contains('show')) {
+      } else if (blockPicker.classList.contains('show') || killMsgPicker.classList.contains('show')) {
         showPauseLayer(pause)
       } else if (options.classList.contains('show')) {
         showPauseLayer(pause)
@@ -3282,7 +3417,8 @@ async function main() {
       if (ev.type === 'death') {
         const victim = ev.victimName ?? name(ev.victim)
         const killer = ev.killer != null ? ev.killerName ?? name(ev.killer) : null
-        const line = killer ? `\u00a7a${killer}\u00a7f knocked \u00a7c${victim}\u00a7f into the void` : `\u00a7c${victim}\u00a7f fell into the void`
+        const custom = killer && Array.isArray(ev.killMsg) ? formatKillMsg(ev.killMsg[0], ev.killMsg[1], killer, victim) : null
+        const line = custom ?? (killer ? `\u00a7a${killer}\u00a7f knocked \u00a7c${victim}\u00a7f into the void` : `\u00a7c${victim}\u00a7f fell into the void`)
         addChatLine(line)
       }
       if (ev.type === 'chat') addChatLine(ev.text)

@@ -78,6 +78,10 @@
       <nav class="sl-links"><a data-page-transition href="/home.html">About</a><a data-page-transition href="/privacy.html">Privacy Policy</a></nav>
     </div>
   </div>
+  <div id="joinScreen">
+    <div id="joinStatus"></div>
+    <button id="joinCancel" type="button" class="mc-btn"></button>
+  </div>
   <dialog id="skinDialog" class="skin-dialog" aria-label="Player skin">
     <h2 class="mc-title">Player Skin</h2>
     <div class="skin-layout">
@@ -118,6 +122,7 @@
       <button id="btnResume" class="mc-btn mc-span2">Back to Game</button>
       <button id="btnStats" class="mc-btn">Leaderboard</button>
       <button id="btnChangeBlocks" class="mc-btn">Change Blocks</button>
+      <button id="btnKillMsgs" class="mc-btn mc-span2">Kill Messages</button>
       <button id="btnControls" class="mc-btn">Controls...</button>
       <button id="btnOptions" class="mc-btn">Options...</button>
       <button id="btnBackToServerList" class="mc-btn mc-span2 mc-gap-top">Back to Server List</button>
@@ -198,6 +203,13 @@
     </div>
     <div class="mc-buttons">
       <button id="btnBlockPickerDone" class="mc-btn">Done</button>
+    </div>
+  </div>
+  <div id="killMsgPicker" class="mc-screen">
+    <div class="mc-title">Kill Messages</div>
+    <div id="killMsgBox" class="chest"></div>
+    <div class="mc-buttons">
+      <button id="btnKillMsgDone" class="mc-btn">Done</button>
     </div>
   </div>
   <div id="hotbarEditor" class="mc-screen">

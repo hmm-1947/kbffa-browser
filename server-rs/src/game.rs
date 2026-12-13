@@ -72,7 +72,10 @@ pub struct PlayerStats {
     pub kills: i64,
     pub coins: i64,
     pub bounty: i64,
+    #[serde(rename = "unlockedBlocks")]
     pub unlocked_blocks: Vec<u8>,
+    #[serde(rename = "unlockedKillMsgs")]
+    pub unlocked_kill_msgs: Vec<u8>,
     pub deaths: i64,
     #[serde(rename = "maxKillStreak")]
     pub max_kill_streak: i64,
@@ -86,7 +89,7 @@ pub struct PlayerStats {
 
 impl Default for PlayerStats {
     fn default() -> Self {
-        PlayerStats { kills: 0, coins: 0, bounty: 0, unlocked_blocks: Vec::new(), deaths: 0, max_kill_streak: 0, death_streak: 0, pearls_thrown: 0, blocks_placed: 0 }
+        PlayerStats { kills: 0, coins: 0, bounty: 0, unlocked_blocks: Vec::new(), unlocked_kill_msgs: Vec::new(), deaths: 0, max_kill_streak: 0, death_streak: 0, pearls_thrown: 0, blocks_placed: 0 }
     }
 }
 
@@ -129,6 +132,7 @@ pub struct Player {
     pub slot: usize,
     pub hotbar: [&'static str; 9],
     pub block: u8,
+    pub kill_msg: u8,
     pub jump_ticks: i32,
     pub fall_distance: f64,
     pub step_distance: f64,
@@ -206,6 +210,7 @@ impl Player {
             slot: 0,
             hotbar: DEFAULT_HOTBAR,
             block: id_of(PLACE_BLOCK),
+            kill_msg: 0,
             jump_ticks: 0,
             fall_distance: 0.0,
             step_distance: 0.0,
@@ -269,6 +274,17 @@ impl Player {
         true
     }
 
+    pub fn buy_kill_msg(&mut self, category: u8) -> bool {
+        if category < 1 || category > KILL_MSG_CATEGORIES { return false; }
+        if !self.stats.unlocked_kill_msgs.contains(&category) {
+            if self.stats.coins < KILL_MSG_PRICE { return false; }
+            self.stats.coins -= KILL_MSG_PRICE;
+            self.stats.unlocked_kill_msgs.push(category);
+        }
+        self.kill_msg = category;
+        true
+    }
+
     pub fn effect(&self, name: &str) -> Option<i32> {
         self.effects.iter().find(|e| e.0 == name).map(|e| e.2)
     }
@@ -321,6 +337,8 @@ pub struct GameEvent {
     pub victim_name: Option<String>,
     #[serde(rename = "killerName", skip_serializing_if = "Option::is_none")]
     pub killer_name: Option<String>,
+    #[serde(rename = "killMsg", skip_serializing_if = "Option::is_none")]
+    pub kill_msg: Option<[u8; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub angle: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2025,7 +2043,11 @@ impl Game {
                 ..Default::default()
             });
         }
-        self.events.push(GameEvent { kind: "death".to_string(), id: None, victim: Some(id), killer, victim_name, killer_name, ..Default::default() });
+        let kill_msg = killer.and_then(|k| {
+            let category = self.players.get(&k)?.kill_msg;
+            (category >= 1 && category <= KILL_MSG_CATEGORIES).then(|| [category, rand::thread_rng().gen_range(0..KILL_MSG_COUNT)])
+        });
+        self.events.push(GameEvent { kind: "death".to_string(), id: None, victim: Some(id), killer, victim_name, killer_name, kill_msg, ..Default::default() });
     }
 
     fn expire(&mut self) {
@@ -2125,6 +2147,9 @@ impl Game {
 pub const DEFAULT_HOTBAR: [&str; 9] = ["stick", "bow", "block", "pearl", "plate", "feather", "", "", ""];
 
 pub const BLOCK_PRICE: i64 = 100;
+pub const KILL_MSG_PRICE: i64 = 50;
+pub const KILL_MSG_CATEGORIES: u8 = 10;
+pub const KILL_MSG_COUNT: u8 = 10;
 
 pub fn parse_hotbar(s: &str) -> Option<[&'static str; 9]> {
     let mut out = [""; 9];

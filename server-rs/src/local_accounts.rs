@@ -90,6 +90,9 @@ impl LocalAccounts {
         for id in &next.unlocked_blocks {
             if !stats.unlocked_blocks.contains(id) { stats.unlocked_blocks.push(*id); }
         }
+        for id in &next.unlocked_kill_msgs {
+            if !stats.unlocked_kill_msgs.contains(id) { stats.unlocked_kill_msgs.push(*id); }
+        }
         stats.deaths += next.deaths - prior.deaths;
         stats.pearls_thrown += next.pearls_thrown - prior.pearls_thrown;
         stats.blocks_placed += next.blocks_placed - prior.blocks_placed;

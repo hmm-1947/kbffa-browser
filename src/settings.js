@@ -84,7 +84,8 @@ const DEFAULTS = {
   chatTextOpacity: 100,
   keys: { ...DEFAULT_KEYBINDS },
   hotbar: [...HOTBAR_DEFAULT],
-  placeBlock: "sandstone"
+  placeBlock: "sandstone",
+  killMsg: 0
 }
 
 function load() {
@@ -106,7 +107,8 @@ function load() {
       chatTextOpacity: typeof parsed.chatTextOpacity === 'number' ? parsed.chatTextOpacity : DEFAULTS.chatTextOpacity,
       keys: { ...DEFAULT_KEYBINDS, ...(parsed.keys || {}), chat: 'KeyT', command: 'Slash' },
       hotbar: validHotbar(parsed.hotbar),
-      placeBlock: BLOCK_CHOICES.includes(parsed.placeBlock) ? parsed.placeBlock : DEFAULTS.placeBlock
+      placeBlock: BLOCK_CHOICES.includes(parsed.placeBlock) ? parsed.placeBlock : DEFAULTS.placeBlock,
+      killMsg: Number.isInteger(parsed.killMsg) && parsed.killMsg >= 0 && parsed.killMsg <= 10 ? parsed.killMsg : DEFAULTS.killMsg
     }
   } catch {
     return structuredClone(DEFAULTS)
@@ -122,7 +124,7 @@ export function saveSettings() {
 }
 
 export function resetSettings() {
-  const keep = { hotbar: settings.hotbar, placeBlock: settings.placeBlock }
+  const keep = { hotbar: settings.hotbar, placeBlock: settings.placeBlock, killMsg: settings.killMsg }
   Object.assign(settings, structuredClone(DEFAULTS), keep)
   saveSettings()
 }
