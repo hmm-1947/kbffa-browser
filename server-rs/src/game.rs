@@ -371,6 +371,7 @@ pub struct Game {
     next_vote_id: u64,
     pub(crate) recent_guest_bans: HashMap<String, String>,
     pub spawn: Vec3,
+    spawn_platform: HashSet<(i32, i32)>,
     pub players: HashMap<u64, Player>,
     pub arrows: Vec<Projectile>,
     pub pearls: Vec<Projectile>,
@@ -388,6 +389,7 @@ impl Game {
     pub fn new() -> Self {
         let mut world = World::new();
         let (_, spawn) = build_map(&mut world, 0);
+        let spawn_platform = Self::find_spawn_platform(&world, &spawn);
         let (parkour, parkour_meta) = build_parkour();
         let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
         let mcf = Mcf::new(&json(PARKOUR_PACKS), &json(PARKOUR_JSON), &json(PARKOUR_STATE), parkour.data.clone());
@@ -403,6 +405,7 @@ impl Game {
             next_vote_id: 0,
             recent_guest_bans: HashMap::new(),
             spawn,
+            spawn_platform,
             players: HashMap::new(),
             arrows: Vec::new(),
             pearls: Vec::new(),
@@ -644,6 +647,7 @@ impl Game {
         self.map_vote = None;
         self.map_revision += 1;
         let (name, spawn) = build_map(&mut self.world, self.map_revision as usize);
+        self.spawn_platform = Self::find_spawn_platform(&self.world, &spawn);
         self.apply_arena_edits();
         self.spawn = spawn;
         self.next_rotation = std::time::Instant::now() + std::time::Duration::from_secs(600);
@@ -1388,6 +1392,24 @@ impl Game {
         best
     }
 
+    fn find_spawn_platform(world: &World, spawn: &Vec3) -> HashSet<(i32, i32)> {
+        let y = spawn.y.floor() as i32 - 1;
+        let mut columns = HashSet::new();
+        let mut pending = vec![(spawn.x.floor() as i32, spawn.z.floor() as i32)];
+        while let Some((x, z)) = pending.pop() {
+            if world.is_solid(x, y, z) && columns.insert((x, z)) {
+                pending.extend([(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]);
+            }
+        }
+        columns
+    }
+
+    fn in_spawn_build_zone(&self, x: i32, y: i32, z: i32) -> bool {
+        let y = f64::from(y);
+        self.in_spawn_combat_zone(&Vec3 { x: f64::from(x) + 0.5, y, z: f64::from(z) + 0.5 })
+            || (y >= self.spawn.y - 1.0 && y <= self.spawn.y + 4.0 && self.spawn_platform.contains(&(x, z)))
+    }
+
     fn in_spawn_combat_zone(&self, pos: &Vec3) -> bool {
         let s = &self.spawn;
         // Keep the immediate spawn area protected on every arena.
@@ -1627,8 +1649,7 @@ impl Game {
         let x = hit.x + hit.nx;
         let y = hit.y + hit.ny;
         let z = hit.z + hit.nz;
-        let pos = Vec3 { x: x as f64 + 0.5, y: y as f64, z: z as f64 + 0.5 };
-        if !self.can_place(x, y, z) || self.in_spawn_combat_zone(&pos) {
+        if !self.can_place(x, y, z) || self.in_spawn_build_zone(x, y, z) {
             return false;
         }
         let block_id = self.players.get(&id).unwrap().block;
@@ -1659,8 +1680,7 @@ impl Game {
             _ => return,
         };
         let (x, y, z) = (hit.x, hit.y + 1, hit.z);
-        let pos = Vec3 { x: x as f64 + 0.5, y: y as f64, z: z as f64 + 0.5 };
-        if in_ad_zone(x, y, z) || self.in_spawn_combat_zone(&pos)
+        if in_ad_zone(x, y, z) || self.in_spawn_build_zone(x, y, z)
             || self.world.get(x, y, z) != 0 || self.plates.iter().any(|pl| pl.x == x && pl.y == y && pl.z == z) {
             return;
         }
@@ -2377,6 +2397,11 @@ mod tests {
         game.place_plate(id);
         assert!(game.plates.is_empty());
         assert_eq!(game.world.get(4, floor + 1, 0), 0);
+
+        game.map_revision = 3;
+        game.change_map(); // Ocean Works has a seven-block spawn radius.
+        assert!(game.in_spawn_build_zone(7, 126, 0));
+        assert!(!game.in_spawn_build_zone(8, 126, 0));
     }
 
     #[test]

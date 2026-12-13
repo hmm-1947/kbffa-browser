@@ -1245,7 +1245,7 @@ async function main() {
     const x = h.x + h.nx
     const y = h.y + h.ny
     const z = h.z + h.nz
-    if (!game.canPlace(x, y, z) || game.inSpawnCombatZone({ x: x + 0.5, y, z: z + 0.5 })) return
+    if (!game.canPlace(x, y, z) || game.inSpawnBuildZone(x, y, z)) return
     for (const q of game.players.values()) {
       if (!q.alive) continue
       const b = playerBox(q.pos)
@@ -1449,6 +1449,7 @@ async function main() {
       clearChunks()
       world.reset(wantParkour ? parkourMap.dims : C.WORLD)
       game.map.build(world)
+      game.updateSpawnPlatform()
       new SkyLight(world)
       networkBlocks.clear()
       previousNetworkPlayers.clear()

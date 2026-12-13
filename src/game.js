@@ -79,6 +79,7 @@ export class Game {
     this.map = map
     this.world = new World(C.WORLD)
     map.build(this.world)
+    this.updateSpawnPlatform()
     this.players = new Map()
     this.arrows = []
     this.pearls = []
@@ -579,7 +580,7 @@ export class Game {
     const x = h.x + h.nx
     const y = h.y + h.ny
     const z = h.z + h.nz
-    if (!this.canPlace(x, y, z) || this.inSpawnCombatZone({ x: x + 0.5, y, z: z + 0.5 })) return false
+    if (!this.canPlace(x, y, z) || this.inSpawnBuildZone(x, y, z)) return false
     this.world.set(x, y, z, ID[C.PLACE_BLOCK])
     this.placed.set(`${x},${y},${z}`, this.time + C.BLOCK_LIFETIME)
     if (p.stats) p.stats.blocksPlaced++
@@ -597,7 +598,7 @@ export class Game {
     const x = h.x
     const y = h.y + 1
     const z = h.z
-    if (inAdZone(x, y, z) || this.world.get(x, y, z) !== 0 || this.plates.some((pl) => pl.x === x && pl.y === y && pl.z === z)) return
+    if (inAdZone(x, y, z) || this.inSpawnBuildZone(x, y, z) || this.world.get(x, y, z) !== 0 || this.plates.some((pl) => pl.x === x && pl.y === y && pl.z === z)) return
     const pl = { id: this.nextEntityId++, x, y, z, owner: p.id, expire: this.time + C.PLATE_LIFETIME }
     this.plates.push(pl)
     p.plate = pl
@@ -812,6 +813,27 @@ export class Game {
     p.respawnAt = this.time + C.RESPAWN_TICKS
     p.bowTicks = -1
     this.events.push({ type: 'death', victim: p.id, killer: killer ? killer.id : null, victimName: p.name, killerName: killer ? killer.name : null })
+  }
+
+  updateSpawnPlatform() {
+    this.spawnPlatform = new Set()
+    if (this.map.parkour) return
+    const spawn = this.map.spawn
+    const floor = Math.floor(spawn.y) - 1
+    const pending = [[Math.floor(spawn.x), Math.floor(spawn.z)]]
+    while (pending.length) {
+      const [x, z] = pending.pop()
+      const key = `${x},${z}`
+      if (!this.world.isSolid(x, floor, z) || this.spawnPlatform.has(key)) continue
+      this.spawnPlatform.add(key)
+      pending.push([x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1])
+    }
+  }
+
+  inSpawnBuildZone(x, y, z) {
+    const height = this.map.spawn.y
+    return this.inSpawnCombatZone({ x: x + 0.5, y, z: z + 0.5 })
+      || (y >= height - 1 && y <= height + 4 && this.spawnPlatform.has(`${x},${z}`))
   }
 
   inSpawnCombatZone(pos) {
