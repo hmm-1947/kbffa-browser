@@ -15,8 +15,6 @@ import { KILL_MSG_PRICE, KILL_MSG_CATEGORIES, formatKillMsg } from './killmsgs.j
 import { createBillboard } from './billboard.js'
 import { createBountyPosters } from './bounty-posters.js'
 import { SkyLight } from './light.js'
-import { mountMenuAds } from './menuads.js'
-import { adBreakThen } from './h5ads.js'
 import { createSkinPreview, readSkin, savedSkin, savedSkinName, saveSkin, skinTexture } from './skins.js'
 import { raycastBlocks, raycastOutline, shapeEdges } from './raycast.js'
 import { overlapsSolid, playerBox } from './physics.js'
@@ -928,7 +926,6 @@ async function main() {
   let previousNetworkPlayers = new Map()
 
   const serverList = document.getElementById('serverList')
-  mountMenuAds(menu, serverList)
   const serverRows = document.createElement('div')
   serverRows.className = 'sl-inner'
   serverList.append(serverRows)
@@ -1800,7 +1797,6 @@ async function main() {
         receivedMapSnapshot = false
         game.players.delete(local.id); local.id = message.playerId; local.name = message.name || playerName.value.trim(); local.stats = message.stats; game.players.set(local.id, local)
         online = true; started = true; menu.style.display = 'none'; joinError.textContent = ''
-        if (touchDevice) billboard.start()
         if (settings.killMsg && !local.stats?.unlockedKillMsgs?.includes(settings.killMsg)) {
           settings.killMsg = 0
           saveSettings()
@@ -2441,7 +2437,7 @@ async function main() {
   btnBackToServerList.addEventListener('click', () => {
     document.exitPointerLock?.()
     try { socket?.close() } catch {}
-    adBreakThen('next', 'back-to-server-list', () => { allowUnload = true; location.reload() })
+    allowUnload = true; location.reload()
   })
 
   const chestBox = document.getElementById('chestBox')
@@ -3131,7 +3127,6 @@ async function main() {
       canvas.classList.remove('resuming')
       started = true
       try { navigator.keyboard?.lock?.(["Escape", "KeyW", "KeyR", "F5"])?.catch?.(() => {}) } catch {}
-      billboard.start()
       hidePauseLayers()
       paused = false
       menu.style.display = 'none'
