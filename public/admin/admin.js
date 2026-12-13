@@ -584,7 +584,7 @@
       provider.setCustomParameters({ prompt: 'select_account' })
       const result = await google.auth.signInWithPopup(google.instance, provider)
       await api('login', {}, { idToken: await result.user.getIdToken() })
-      await google.auth.signOut(google.instance)
+      google.auth.signOut(google.instance).catch(() => {})
       await showApp()
     } catch (e) {
       if (e.code === 'auth/popup-closed-by-user') return

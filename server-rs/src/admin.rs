@@ -1,5 +1,8 @@
 use crate::stats::SavedStats;
 use crate::{account, analytics, moderation, now_ms, world, Server};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper::{HeaderMap, Method, Request, Response};
@@ -16,15 +19,6 @@ const COOKIE: &str = "kb_admin";
 const MAX_FAILS: u32 = 8;
 const LOCKOUT_MS: i64 = 15 * 60 * 1000;
 
-struct Sess {
-    email: String,
-    expires: i64,
-}
-
-fn sessions() -> &'static Mutex<HashMap<String, Sess>> {
-    static SESSIONS: OnceLock<Mutex<HashMap<String, Sess>>> = OnceLock::new();
-    SESSIONS.get_or_init(Default::default)
-}
 
 fn fails() -> &'static Mutex<HashMap<String, (u32, i64)>> {
     static FAILS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
@@ -116,11 +110,7 @@ fn authorize(server: &Server, headers: &HeaderMap, host: &str, peer: IpAddr) -> 
     if server.accounts.uses_local_storage() && is_local_host(host) && peer.is_loopback() && !proxied(headers) {
         return Some("local-admin".into());
     }
-    let token = cookie_value(headers)?;
-    let mut all = sessions().lock().unwrap();
-    let now = now_ms();
-    all.retain(|_, s| s.expires > now);
-    all.get(&token).map(|s| s.email.clone())
+    session_email(&cookie_value(headers)?)
 }
 
 fn query(uri: &hyper::Uri) -> HashMap<String, String> {
@@ -141,9 +131,55 @@ async fn read_json(req: Request<hyper::body::Incoming>) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+fn secret() -> &'static [u8] {
+    static SECRET: OnceLock<Vec<u8>> = OnceLock::new();
+    SECRET.get_or_init(|| {
+        if let Some(value) = std::env::var("KBFFA_ADMIN_SECRET").ok().filter(|v| v.len() >= 32).or_else(password) {
+            return value.into_bytes();
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/admin-secret");
+        if let Ok(saved) = std::fs::read(&path) {
+            if saved.len() >= 32 {
+                return saved;
+            }
+        }
+        let fresh = format!("{:032x}{:032x}", rand::random::<u128>(), rand::random::<u128>()).into_bytes();
+        let _ = path.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(&path, &fresh);
+        fresh
+    })
+}
+
+fn signer(payload: &str) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret()).expect("hmac key");
+    mac.update(payload.as_bytes());
+    mac
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+}
+
+fn session_email(token: &str) -> Option<String> {
+    let (payload, signature) = token.rsplit_once('.')?;
+    signer(payload).verify_slice(&from_hex(signature)?).ok()?;
+    let (expires, email) = payload.split_once('.')?;
+    if expires.parse::<i64>().ok()? <= now_ms() {
+        return None;
+    }
+    String::from_utf8(from_hex(email)?).ok()
+}
+
 fn new_session(email: &str, host: &str) -> (String, String) {
-    let token = format!("{:032x}{:032x}", rand::random::<u128>(), rand::random::<u128>());
-    sessions().lock().unwrap().insert(token.clone(), Sess { email: email.to_owned(), expires: now_ms() + SESSION_MS });
+    let payload = format!("{}.{}", now_ms() + SESSION_MS, to_hex(email.as_bytes()));
+    let token = format!("{payload}.{}", to_hex(&signer(&payload).finalize().into_bytes()));
     let secure = if is_local_host(host) { "" } else { "; Secure" };
     let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/{secure}; Max-Age={}", SESSION_MS / 1000);
     (token, cookie)
@@ -174,10 +210,17 @@ async fn login(server: &Server, req: Request<hyper::body::Incoming>, host: &str,
         let Some(email) = identity.verified_email.clone() else {
             return fail("", "google", "This Google account has no verified email.");
         };
-        let legacy = server.accounts.moderation(&moderation::key(Some(identity.uid.as_str()), None)).await
-            .map(|state| state.admin == Some(true)).unwrap_or(false);
-        let admin = moderation::account_admin(&server.accounts, &identity.uid, Some(email.as_str()), identity.verified_admin_email, legacy)
-            .await.unwrap_or(false);
+        let legacy_key = moderation::key(Some(identity.uid.as_str()), None);
+        let (legacy, by_email) = tokio::join!(
+            server.accounts.moderation(&legacy_key),
+            moderation::account_admin(&server.accounts, &identity.uid, Some(email.as_str()), identity.verified_admin_email, false),
+        );
+        let legacy = legacy.map(|state| state.admin == Some(true)).unwrap_or(false);
+        let mut admin = by_email.unwrap_or(false);
+        if !admin && legacy {
+            admin = moderation::account_admin(&server.accounts, &identity.uid, Some(email.as_str()), identity.verified_admin_email, true)
+                .await.unwrap_or(false);
+        }
         if !admin {
             return fail(&email, "google", "This Google account is not an administrator.");
         }
@@ -449,9 +492,6 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
         return Ok(login(&server, req, &host, &ip).await);
     }
     if path == "/admin-api/logout" && method == Method::POST {
-        if let Some(token) = cookie_value(&headers) {
-            sessions().lock().unwrap().remove(&token);
-        }
         let secure = if is_local_host(&host) { "" } else { "; Secure" };
         let cookie = format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/{secure}; Max-Age=0");
         return Ok(json_response(200, &json!({"ok": true}), Some(cookie)));
