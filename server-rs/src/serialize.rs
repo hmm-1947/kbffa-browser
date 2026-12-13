@@ -91,6 +91,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "prevPitch": p.prev_pitch,
                 "alive": p.alive,
                 "sneaking": p.sneaking,
+                "swimming": p.parkour && p.input.swim && !p.creative,
                 "sprinting": p.sprinting,
                 "slot": p.slot,
                 "heldItem": p.hotbar[p.slot],

@@ -411,6 +411,20 @@ async function main() {
       m.legL.rotation.x = -sw * 1.4
       m.armR.rotation.x = m.heldMesh ? -sw * 0.5 - Math.PI / 10 : -sw
       m.armL.rotation.x = sw
+      const swimming = p === local ? !!p.input?.swim : !!p.swimming
+      if (swimming) {
+        m.swimPhase = (m.swimPhase || 0) + Math.min(dt, 0.1) * 8
+        const paddle = Math.sin(m.swimPhase)
+        const kick = Math.cos(m.swimPhase)
+        m.body.rotation.x = -0.28
+        m.head.rotation.x += 0.12
+        m.armR.rotation.x = -1.15 + paddle * 0.72
+        m.armL.rotation.x = -1.15 - paddle * 0.72
+        m.armR.rotation.z = -0.16
+        m.armL.rotation.z = 0.16
+        m.legR.rotation.x = kick * 0.78
+        m.legL.rotation.x = -kick * 0.78
+      }
       if (p.bowTicks >= 0 && m.heldKey.startsWith('bow')) {
         m.armR.rotation.x = m.armL.rotation.x = -Math.PI / 2 + m.head.rotation.x
         m.armR.rotation.y = -0.12
