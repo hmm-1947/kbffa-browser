@@ -62,6 +62,7 @@ const PITCH_STEP: f64 = 0.42;
 const PLACE_SLOT: usize = 2;
 const PEARL_SLOT: usize = 3;
 const PLATE_SLOT: usize = 4;
+const FEATHER_SLOT: usize = 5;
 const CHAT_REACTION_TICKS: i64 = TPS as i64;
 const CHAT_TICKS_PER_WORD: i64 = 7;
 const SNEAK_DISTANCE: f64 = 2.4;
@@ -95,6 +96,7 @@ pub(super) struct BotState {
     melee_target: Option<u64>,
     react_at: i64,
     next_click_at: i64,
+    next_sprint_jump_at: i64,
     plate_approach_until: i64,
     pearl_plan: Option<(u64, i64, f64, f64)>,
     next_pearl_plan_at: i64,
@@ -266,6 +268,31 @@ fn clear_walk(world: &World, pos: &Vec3, goal: Cell) -> bool {
             )
         })
     })
+}
+
+fn clear_sprint_jump(world: &World, player: &Player, yaw: f64) -> bool {
+    let pos = player.pos;
+    let y = (pos.y + 0.05).floor() as i32;
+    let reach = if player.effect("speed").is_some() {
+        4.5
+    } else {
+        3.5
+    };
+    let (sin, cos) = yaw.sin_cos();
+    let goal = (
+        (pos.x - sin * reach).floor() as i32,
+        y,
+        (pos.z + cos * reach).floor() as i32,
+    );
+    clear_walk(world, &pos, goal)
+        && (0..=9).all(|step| {
+            let distance = step as f64 * reach / 9.0;
+            !world.is_solid(
+                (pos.x - sin * distance).floor() as i32,
+                y + 2,
+                (pos.z + cos * distance).floor() as i32,
+            )
+        })
 }
 
 fn footing(world: &World, pos: &Vec3) -> Option<Cell> {
@@ -658,8 +685,9 @@ fn follow_path(
         pos.z + rec.yaw.cos() * 0.5,
         1,
     );
-    rec.sprint = target_distance
-        .is_some_and(|distance| gap > 2.0 || (player.sprinting && gap > 0.8 && distance > 5.0));
+    rec.sprint = target_distance.map_or(gap > 3.5, |distance| {
+        gap > 2.0 || (player.sprinting && gap > 0.8 && distance > 5.0)
+    });
     rec.stop_sprint = !rec.sprint && player.on_ground;
     rec.jump =
         player.on_ground && (player.h_collide || next.y > pos.y + 0.5 || (edge && gap > 1.6));
@@ -714,6 +742,17 @@ impl Game {
 
     pub(crate) fn enable_bots(&mut self) {
         self.bot_count = BOT_NAMES.len();
+    }
+
+    pub(crate) fn disable_bots(&mut self) {
+        self.bot_count = 0;
+        self.bot_chat = BotChat::default();
+        for (id, _) in std::mem::take(&mut self.bots) {
+            if let Some(id) = id {
+                self.remove_player(id);
+                self.plates.retain(|plate| plate.owner != id);
+            }
+        }
     }
 
     pub(crate) fn run_bot(&mut self) {
@@ -1133,11 +1172,26 @@ impl Game {
                 rec.pitch = -(aim_eye.y - eye.y).atan2(flat);
                 if advance {
                     rec.fwd = 1.0;
+                    rec.sprint = !visiting && flat > 6.0;
                     rec.jump = on_ground && h_collide;
                 } else if on_ground && aim.y > pos.y - 6.0 {
                     bridge(self, &eye, &pos, &aim, &mut rec);
                 }
             }
+        }
+
+        if !visiting
+            && on_ground
+            && flat >= 6.0
+            && rec.slot == 0
+            && rec.fwd > 0.5
+            && !rec.jump
+            && !rec.use_click
+            && safe_step(&self.world, &pos, rec.yaw)
+            && me.effect("speed").is_none()
+        {
+            rec.slot = FEATHER_SLOT;
+            rec.use_click = true;
         }
 
         if visiting && flat < 4.0 {
@@ -1158,6 +1212,20 @@ impl Game {
             rec.yaw = (p.yaw + yaw_delta.clamp(-yaw_step, yaw_step)).rem_euclid(2.0 * pi);
             rec.pitch = p.pitch + pitch_delta.clamp(-pitch_step, pitch_step);
             let aligned = yaw_delta.abs() <= yaw_step && pitch_delta.abs() <= pitch_step;
+            if rec.sprint
+                && rec.slot == 0
+                && rec.fwd > 0.5
+                && !rec.jump
+                && state.melee_target.is_none()
+                && p.on_ground
+                && p.jump_ticks <= 1
+                && yaw_delta.abs() < 0.25
+                && self.time >= state.next_sprint_jump_at
+                && clear_sprint_jump(&self.world, p, rec.yaw)
+            {
+                rec.jump = true;
+                state.next_sprint_jump_at = self.time + rand::thread_rng().gen_range(13..=19);
+            }
             if p.on_ground {
                 let remaining_turn = (yaw_delta.abs() - yaw_step).max(0.0);
                 let pace = (remaining_turn.cos() * 1.4).clamp(0.0, 1.0);
@@ -1245,6 +1313,47 @@ mod tests {
             .iter()
             .any(|id| game.players[id].last_attacker.is_some()));
         assert_eq!(std::array::from_fn(|slot| game.bots[slot].0.unwrap()), ids);
+    }
+
+    #[test]
+    fn jason_uses_the_feather_then_sprint_jumps_on_a_clear_chase() {
+        let mut game = Game::new();
+        game.world = World::new();
+        for x in 19..=21 {
+            for z in -1..=10 {
+                game.world.set(x, 20, z, id_of("stone").into());
+            }
+        }
+        let target = game.add_player("Target".into());
+        game.players.get_mut(&target).unwrap().pos = centre((20, 21, 8));
+        game.bot_count = 1;
+        game.run_bot();
+        let bot = game.bots[0].0.unwrap();
+        let player = game.players.get_mut(&bot).unwrap();
+        player.pos = centre((20, 21, 0));
+        player.yaw = 0.0;
+        player.on_ground = true;
+
+        game.time += 1;
+        game.run_bot();
+        let input = game
+            .players
+            .get_mut(&bot)
+            .unwrap()
+            .queue
+            .pop_front()
+            .unwrap();
+        assert_eq!(input.slot, FEATHER_SLOT);
+        assert!(input.use_click);
+        game.apply_input(bot, input);
+        game.actions(bot);
+        assert_eq!(game.players[&bot].effect("speed"), Some(1));
+
+        game.time += 1;
+        game.run_bot();
+        let input = &game.players[&bot].queue[0];
+        assert_eq!(input.slot, 0);
+        assert!(input.sprint && input.jump);
     }
 
     #[test]

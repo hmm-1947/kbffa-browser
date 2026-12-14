@@ -108,6 +108,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "heldBlock": crate::blocks::BLOCK_DEFS[p.block as usize].name,
                 "bowTicks": p.bow_ticks,
                 "skinRevision": p.skin_revision,
+                "isBot": p.is_bot,
                 "pearls": p.pearls,
                 "arrows": p.arrows,
                 "kills": p.kills,

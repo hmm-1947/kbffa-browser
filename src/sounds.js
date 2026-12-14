@@ -87,7 +87,7 @@ const SOUND_FILES = {
   ui_click: ['ui_click']
 }
 
-export function playSound(event, { volume = 1, pitch = 1 } = {}) {
+export function playSound(event, { volume = 1, pitch = 1, pan = 0 } = {}) {
   const files = SOUND_FILES[event]
   if (!files) return
   const name = files[Math.floor(Math.random() * files.length)]
@@ -100,8 +100,14 @@ export function playSound(event, { volume = 1, pitch = 1 } = {}) {
     source.playbackRate.value = pitch
     gain.gain.value = volume * master
     source.connect(gain)
-    gain.connect(context.destination)
-    if (recordDest) gain.connect(recordDest)
+    let output = gain
+    if (pan && context.createStereoPanner) {
+      output = context.createStereoPanner()
+      output.pan.value = pan
+      gain.connect(output)
+    }
+    output.connect(context.destination)
+    if (recordDest) output.connect(recordDest)
     source.start()
     return
   }

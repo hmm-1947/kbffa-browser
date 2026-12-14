@@ -72,6 +72,7 @@ pub enum Command<'a> {
     Admins,
     GameMode(GameMode),
     Invis,
+    Bots(bool),
     Give(&'a str, i64),
     GivePearls(&'a str, i32),
     Bounty(&'a str, i64),
@@ -104,6 +105,9 @@ impl<'a> Command<'a> {
             ("/pardon", _) => Err("Usage: /pardon <user>"),
             ("/invis", []) => Ok(Self::Invis),
             ("/invis", _) => Err("Usage: /invis"),
+            ("/bot", [mode]) if mode.eq_ignore_ascii_case("on") => Ok(Self::Bots(true)),
+            ("/bot", [mode]) if mode.eq_ignore_ascii_case("off") => Ok(Self::Bots(false)),
+            ("/bot", _) => Err("Usage: /bot <on|off>"),
             ("/give", [coin, name, amount]) if coin.eq_ignore_ascii_case("coin") => {
                 amount.parse().ok().filter(|amount| (1..=MAX_COINS).contains(amount))
                     .map(|amount| Self::Give(name, amount))
@@ -185,6 +189,7 @@ fn command_help(admin: bool) -> String {
     if admin {
         lines.extend([
             "/changemap (Creative) - Rotate the arena map immediately.",
+            "/bot <on|off> - Enable or disable arena bots.",
             "/gamemode <survival|creative|spectator> - Change your game mode.",
             "/tp <player> - Teleport yourself to a player in Creative.",
             "/tp <player> <destination> - Move a player to another player in Creative.",
@@ -271,6 +276,15 @@ pub async fn execute(server: &Server, actor: u64, command: Command<'_>) -> Resul
         return Ok(format!("Added {amount} coins to {name}'s bounty. Total bounty: {bounty} coins."));
     }
     if !admin { return Err("Only administrators can use this command.".into()); }
+    if let Command::Bots(enabled) = command {
+        let mut game = server.game.lock().await;
+        if enabled {
+            game.enable_bots();
+        } else {
+            game.disable_bots();
+        }
+        return Ok(if enabled { "Arena bots enabled." } else { "Arena bots disabled." }.into());
+    }
     if let Command::Admins = command {
         let mut emails: std::collections::BTreeSet<_> =
             crate::account::ADMIN_EMAILS.iter().map(|email| (*email).to_owned()).collect();
@@ -470,6 +484,14 @@ mod tests {
 
         assert!(execute(&server, guest, Command::GameMode(GameMode::Creative)).await.is_err());
         assert!(execute(&server, guest, Command::Invis).await.is_err());
+        assert!(execute(&server, guest, Command::Bots(true)).await.is_err());
+        execute(&server, admin, Command::Bots(true)).await.unwrap();
+        server.game.lock().await.run_bot();
+        assert_eq!(server.game.lock().await.players.values().filter(|p| p.is_bot).count(), 6);
+        assert!(execute(&server, guest, Command::Bots(false)).await.is_err());
+        execute(&server, admin, Command::Bots(false)).await.unwrap();
+        server.game.lock().await.run_bot();
+        assert!(!server.game.lock().await.players.values().any(|p| p.is_bot));
         assert!(execute(&server, admin, Command::Give("Admin", 5)).await.is_ok());
         assert_eq!(execute(&server, admin, Command::Invis).await.unwrap(), "Invisibility: ON");
         {

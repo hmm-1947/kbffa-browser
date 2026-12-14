@@ -454,7 +454,9 @@ async function main() {
       if (self && perspective === 0 && !recorder.active) continue
       let m = self ? localModel : models.get(p.id)
       if (!m) {
-        m = buildPlayerModel(skin)
+        const botSkin = p.isBot ? `bot_${p.name.toLowerCase()}` : null
+        const texture = botSkin && img('entity', botSkin) ? makeTexture('entity', botSkin) : skin
+        m = buildPlayerModel(texture)
         scene.add(m.group)
         models.set(p.id, m)
         m.lx = p.pos.x
@@ -3663,9 +3665,7 @@ async function main() {
   const handleEvents = () => {
     for (const ev of game.events) {
       if (director && recorder.active) director.notify(ev, window.__studio?.view()?.id ?? local.id)
-      // KBFFA has no spatial sound engine yet, so play only sounds caused by
-      // the local player. This keeps bot sounds from stacking on top of one
-      // another while retaining every player action's Minecraft event mapping.
+      // The local player's action sounds play without distance attenuation.
       if (ev.id === local.id) {
         if (ev.type === 'water_enter' || ev.type === 'water_splash') playWaterSplash(ev.type === 'water_splash')
         if (ev.type === 'fall_small' || ev.type === 'fall_big') {
@@ -3706,7 +3706,17 @@ async function main() {
         arrowSplashes.push({ particles, start: performance.now(), mapKey: game.mapKey })
       }
       if (ev.type === 'hurt' && ev.id !== local.id) {
-        playSound('player_hurt', { volume: 0.7 })
+        const victim = game.players.get(ev.id)
+        if (victim) {
+          const dx = victim.pos.x - local.pos.x
+          const dy = victim.pos.y - local.pos.y
+          const dz = victim.pos.z - local.pos.z
+          const distance = Math.hypot(dx, dy, dz)
+          if (distance < 16) {
+            const pan = -(dx * Math.cos(local.yaw) + dz * Math.sin(local.yaw)) / Math.max(1, distance)
+            playSound('player_hurt', { volume: 0.35 * (1 - distance / 16) ** 2, pan })
+          }
+        }
         const hm = models.get(ev.id)
         if (hm) hm.amp = 1.5
       }
