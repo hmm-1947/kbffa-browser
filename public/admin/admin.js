@@ -363,7 +363,7 @@
           <div id="tab"></div>
         </div>`
       const tabs = {
-        sessions: () => table(['Joined', 'Left', 'Length', 'Server', 'Name', 'Gmail', 'K / D', 'IP'], h.sessions.map(s => [date(s.start), s.online ? badge('online', 'green') : date(s.end), dur((s.end || Date.now()) - s.start), srvBadge(s.srv), esc(s.name), esc(s.email || '-'), `${s.kills} / ${s.deaths}`, `<span class="mono">${esc(s.ip)}</span>`]), 'No sessions recorded'),
+        sessions: () => table(['Joined', 'Left', 'Length', 'Server', 'Name', 'Gmail', 'K / D', 'IP'], h.sessions.map(s => [date(s.start), s.online ? badge('online', 'green') : date(s.end), dur(s.durationMs ?? ((s.end || Date.now()) - s.start)), srvBadge(s.srv), esc(s.name), esc(s.email || '-'), `${s.kills} / ${s.deaths}`, `<span class="mono">${esc(s.ip)}</span>`]), 'No sessions recorded'),
         chats: () => chatList(h.chats),
         commands: () => commandTable(h.commands),
         fights: () => fightTable(h.fights),

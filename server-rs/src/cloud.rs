@@ -103,6 +103,7 @@ async fn flush_events(accounts: Arc<Accounts>) {
     let mut dirty = false;
     let mut registered = false;
     let mut waiting: Vec<String> = Vec::new();
+    let mut uncommitted = 0;
     loop {
         tokio::time::sleep(FLUSH).await;
         waiting.extend(analytics::take_pending());
@@ -123,12 +124,22 @@ async fn flush_events(accounts: Arc<Accounts>) {
             taken += 1;
         }
         waiting.drain(..taken);
+        uncommitted += taken;
         dirty |= taken > 0;
-        if dirty && accounts.blob_put(EVENTS, &id, &chunk).await.is_ok() {
+        if !dirty {
+            continue;
+        }
+        // Keep refresh from replaying a snapshot taken before this upload is acknowledged.
+        let _state = state().lock().await;
+        if accounts.blob_put(EVENTS, &id, &chunk).await.is_ok() {
             if !registered {
                 registered = register(&accounts, &id).await;
             }
             dirty = !registered;
+            if registered {
+                analytics::uploaded(uncommitted);
+                uncommitted = 0;
+            }
         }
     }
 }

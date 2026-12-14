@@ -13,6 +13,7 @@ const MAX_LOGINS: usize = 2_000;
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 const HEARTBEAT_MS: i64 = 300_000;
+const CHECKPOINT_MS: i64 = 30_000;
 
 static STORE: OnceLock<Store> = OnceLock::new();
 
@@ -33,6 +34,7 @@ pub struct Session {
     pub guest: bool,
     pub start: i64,
     pub end: Option<i64>,
+    last_confirmed: i64,
     pub ip: String,
     pub admin: bool,
     pub new: bool,
@@ -63,10 +65,16 @@ pub struct Profile {
 }
 
 #[derive(Default)]
+struct OpenSession {
+    sid: u64,
+    disconnected_at: Option<i64>,
+}
+
+#[derive(Default)]
 struct Inner {
     sessions: VecDeque<Session>,
     next_sid: u64,
-    open: HashMap<u64, u64>,
+    open: HashMap<u64, OpenSession>,
     profiles: HashMap<String, Profile>,
     chats: VecDeque<Value>,
     cmds: VecDeque<Value>,
@@ -78,8 +86,9 @@ struct Inner {
     total_cmds: u64,
     total_deaths: u64,
     peak: (u32, i64),
-    last_t: i64,
+    last_checkpoint: i64,
     pending: Vec<String>,
+    uploading: VecDeque<String>,
 }
 
 fn push_cap<T>(deque: &mut VecDeque<T>, item: T, cap: usize) {
@@ -90,16 +99,34 @@ fn push_cap<T>(deque: &mut VecDeque<T>, item: T, cap: usize) {
 }
 
 impl Inner {
+    fn live_ends(&self, now: i64) -> HashMap<u64, i64> {
+        self.open.values().map(|s| (s.sid, s.disconnected_at.unwrap_or(now))).collect()
+    }
+
+    fn live_playtime(&self, now: i64) -> HashMap<&str, i64> {
+        let mut ends = self.live_ends(now);
+        let mut totals = HashMap::new();
+        for s in self.sessions.iter().rev() {
+            if ends.is_empty() {
+                break;
+            }
+            if let Some(end) = ends.remove(&s.sid) {
+                *totals.entry(s.key.as_str()).or_default() += (end - s.start).max(0);
+            }
+        }
+        totals
+    }
+
     fn session_mut(&mut self, sid: u64) -> Option<&mut Session> {
         self.sessions.iter_mut().rev().find(|s| s.sid == sid)
     }
 
     fn close_open(&mut self) {
-        let last = self.last_t;
         let mut closed = Vec::new();
-        let open: HashSet<u64> = self.open.values().copied().collect();
+        let open: HashSet<u64> = self.open.values().map(|s| s.sid).collect();
         for s in self.sessions.iter_mut().filter(|s| s.end.is_none() && !open.contains(&s.sid)) {
-            let end = s.start.max(last);
+            // A legacy join without a leave or checkpoint only establishes the start time.
+            let end = s.last_confirmed;
             s.end = Some(end);
             closed.push((s.key.clone(), end - s.start));
         }
@@ -112,9 +139,6 @@ impl Inner {
 
     fn apply(&mut self, v: &Value) {
         let t = v["t"].as_i64().unwrap_or(0);
-        if t > self.last_t {
-            self.last_t = t;
-        }
         match v["k"].as_str().unwrap_or("") {
             "join" => {
                 let key = v["key"].as_str().unwrap_or("").to_owned();
@@ -159,9 +183,18 @@ impl Inner {
                 }
                 push_cap(&mut self.sessions, Session {
                     sid, key, name, email, srv, guest, start: t, end: None, ip, admin, new: is_new,
-                    kills: 0, deaths: 0,
+                    last_confirmed: t, kills: 0, deaths: 0,
                 }, MAX_SESSIONS);
                 self.total_joins += 1;
+            }
+            "checkpoint" => {
+                if let Some(sids) = v["sids"].as_array() {
+                    for sid in sids.iter().filter_map(Value::as_u64) {
+                        if let Some(s) = self.session_mut(sid) {
+                            s.last_confirmed = s.last_confirmed.max(t);
+                        }
+                    }
+                }
             }
             "leave" => {
                 let Some(sid) = v["sid"].as_u64() else { return };
@@ -170,7 +203,7 @@ impl Inner {
                 let mut closed = None;
                 if let Some(s) = self.session_mut(sid) {
                     if s.end.is_none() {
-                        let end = t.max(s.start);
+                        let end = v["end"].as_i64().unwrap_or(t).max(s.start);
                         s.end = Some(end);
                         s.kills = kills;
                         s.deaths = deaths;
@@ -253,21 +286,34 @@ pub fn replay<'a>(lines: impl Iterator<Item = &'a str>) {
     let mut events: Vec<Value> = lines.filter_map(|line| serde_json::from_str(line).ok()).collect();
     let mut current = store.inner.lock().unwrap();
     let pending = std::mem::take(&mut current.pending);
-    events.extend(pending.iter().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
+    events.extend(current.uploading.iter().chain(&pending)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok()));
     events.sort_by_key(|v| v["t"].as_i64().unwrap_or(0));
     let mut inner = Inner::default();
     for v in &events {
         inner.apply(v);
     }
     inner.open = std::mem::take(&mut current.open);
+    inner.last_checkpoint = current.last_checkpoint;
     inner.close_open();
     inner.next_sid = inner.next_sid.max(current.next_sid);
     inner.pending = pending;
+    inner.uploading = std::mem::take(&mut current.uploading);
     *current = inner;
 }
 
 pub fn take_pending() -> Vec<String> {
-    STORE.get().map_or_else(Vec::new, |s| std::mem::take(&mut s.inner.lock().unwrap().pending))
+    let Some(store) = STORE.get() else { return Vec::new() };
+    let mut inner = store.inner.lock().unwrap();
+    let pending = std::mem::take(&mut inner.pending);
+    inner.uploading.extend(pending.iter().cloned());
+    pending
+}
+
+pub fn uploaded(count: usize) {
+    if let Some(store) = STORE.get() {
+        store.inner.lock().unwrap().uploading.drain(..count);
+    }
 }
 
 pub fn spawn_flush() {
@@ -337,14 +383,34 @@ pub fn joined(pid: u64, p: &Player, ip: &str) {
     });
     inner.apply(&v);
     inner.pending.push(v.to_string());
-    inner.open.insert(pid, sid);
+    inner.open.insert(pid, OpenSession { sid, disconnected_at: None });
+}
+
+pub fn detached(pid: u64) {
+    let Some(store) = STORE.get() else { return };
+    let mut inner = store.inner.lock().unwrap();
+    let Some(session) = inner.open.get_mut(&pid) else { return };
+    let now = crate::now_ms();
+    session.disconnected_at = Some(now);
+    let v = json!({"k": "checkpoint", "t": now, "sids": [session.sid]});
+    inner.apply(&v);
+    inner.pending.push(v.to_string());
+}
+
+pub fn resumed(pid: u64) {
+    let Some(store) = STORE.get() else { return };
+    if let Some(session) = store.inner.lock().unwrap().open.get_mut(&pid) {
+        session.disconnected_at = None;
+    }
 }
 
 pub fn left(pid: u64, p: &Player) {
     let Some(store) = STORE.get() else { return };
     let mut inner = store.inner.lock().unwrap();
-    let Some(sid) = inner.open.remove(&pid) else { return };
-    let v = json!({"k": "leave", "t": crate::now_ms(), "sid": sid, "kills": p.kills, "deaths": p.deaths});
+    let Some(session) = inner.open.remove(&pid) else { return };
+    let now = crate::now_ms();
+    let v = json!({"k": "leave", "t": now, "end": session.disconnected_at.unwrap_or(now),
+        "sid": session.sid, "kills": p.kills, "deaths": p.deaths});
     inner.apply(&v);
     inner.pending.push(v.to_string());
 }
@@ -384,6 +450,18 @@ pub fn tick(g: &Game) {
     let arena = g.players.values().filter(|p| !p.parkour).count() as u32;
     let parkour = g.players.values().filter(|p| p.parkour).count() as u32;
     let now = crate::now_ms();
+    {
+        let mut inner = store.inner.lock().unwrap();
+        if now - inner.last_checkpoint >= CHECKPOINT_MS {
+            inner.last_checkpoint = now;
+            let sids: Vec<_> = inner.open.values().filter(|s| s.disconnected_at.is_none()).map(|s| s.sid).collect();
+            if !sids.is_empty() {
+                let v = json!({"k": "checkpoint", "t": now, "sids": sids});
+                inner.apply(&v);
+                inner.pending.push(v.to_string());
+            }
+        }
+    }
     let needed = match store.inner.lock().unwrap().samples.back() {
         Some(&(t, a, p)) => a != arena || p != parkour || now - t >= HEARTBEAT_MS,
         None => true,
@@ -396,7 +474,7 @@ pub fn tick(g: &Game) {
 pub fn open_info() -> HashMap<u64, (i64, String)> {
     let Some(store) = STORE.get() else { return HashMap::new() };
     let mut inner = store.inner.lock().unwrap();
-    let open: Vec<(u64, u64)> = inner.open.iter().map(|(a, b)| (*a, *b)).collect();
+    let open: Vec<(u64, u64)> = inner.open.iter().map(|(pid, session)| (*pid, session.sid)).collect();
     open.into_iter().filter_map(|(pid, sid)| {
         inner.session_mut(sid).map(|s| (pid, (s.start, s.ip.clone())))
     }).collect()
@@ -416,7 +494,13 @@ pub fn profile_json(p: &Profile) -> Value {
 }
 
 pub fn profiles() -> Vec<Profile> {
-    STORE.get().map_or_else(Vec::new, |s| s.inner.lock().unwrap().profiles.values().cloned().collect())
+    let Some(store) = STORE.get() else { return Vec::new() };
+    let inner = store.inner.lock().unwrap();
+    let live = inner.live_playtime(crate::now_ms());
+    inner.profiles.values().cloned().map(|mut p| {
+        p.playtime_ms += live.get(p.key.as_str()).copied().unwrap_or(0);
+        p
+    }).collect()
 }
 
 pub fn profile(key: &str) -> Option<Profile> {
@@ -578,9 +662,12 @@ pub fn overview(tz: i64, days: i64) -> Value {
         "unique": daily_unique[i].len(), "new": daily_new[i],
     })).collect();
 
-    let mut by_playtime: Vec<&Profile> = inner.profiles.values().collect();
-    by_playtime.sort_by(|a, b| b.playtime_ms.cmp(&a.playtime_ms));
-    let playtime: Vec<Value> = by_playtime.iter().take(8).map(|p| json!({"key": p.key, "name": p.name, "ms": p.playtime_ms})).collect();
+    let live = inner.live_playtime(now);
+    let mut by_playtime: Vec<_> = inner.profiles.values().map(|p| {
+        (p, p.playtime_ms + live.get(p.key.as_str()).copied().unwrap_or(0))
+    }).collect();
+    by_playtime.sort_by_key(|&(_, ms)| std::cmp::Reverse(ms));
+    let playtime: Vec<Value> = by_playtime.iter().take(8).map(|(p, ms)| json!({"key": p.key, "name": p.name, "ms": ms})).collect();
     let mut by_chats: Vec<&Profile> = inner.profiles.values().filter(|p| p.chats > 0).collect();
     by_chats.sort_by(|a, b| b.chats.cmp(&a.chats));
     let chatters: Vec<Value> = by_chats.iter().take(8).map(|p| json!({"key": p.key, "name": p.name, "count": p.chats})).collect();
@@ -709,14 +796,21 @@ pub fn kills_query(key: &str, limit: usize) -> Value {
 pub fn player_history(key: &str, tz: i64) -> Option<Value> {
     let store = STORE.get()?;
     let inner = store.inner.lock().unwrap();
-    let profile = inner.profiles.get(key)?;
+    let mut profile = inner.profiles.get(key)?.clone();
     let now = crate::now_ms();
+    let live_ends = inner.live_ends(now);
     let mine: Vec<&Session> = inner.sessions.iter().filter(|s| s.key == key).collect();
     let mut hours = [0u64; 24];
     let mut activity: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut session_lengths = Vec::with_capacity(mine.len());
     for s in &mine {
         hours[local(s.start, tz).hour] += 1;
-        let end = s.end.unwrap_or(now);
+        let end = s.end.unwrap_or_else(|| live_ends.get(&s.sid).copied().unwrap_or(s.last_confirmed));
+        let duration = (end - s.start).max(0);
+        session_lengths.push(duration);
+        if s.end.is_none() {
+            profile.playtime_ms += duration;
+        }
         let mut t = s.start;
         while t < end {
             let l = local(t, tz);
@@ -728,9 +822,9 @@ pub fn player_history(key: &str, tz: i64) -> Option<Value> {
     }
     let today = local(now, tz).day;
     let activity: Vec<Value> = (today - 29..=today).map(|d| json!({"day": day_label(d), "ms": activity.get(&d).copied().unwrap_or(0)})).collect();
-    let sessions: Vec<Value> = mine.iter().rev().take(200).map(|s| json!({
+    let sessions: Vec<Value> = mine.iter().zip(session_lengths).rev().take(200).map(|(s, duration)| json!({
         "start": s.start, "end": s.end, "srv": s.srv, "ip": s.ip, "name": s.name, "email": s.email,
-        "kills": s.kills, "deaths": s.deaths, "online": s.end.is_none(),
+        "kills": s.kills, "deaths": s.deaths, "online": s.end.is_none(), "durationMs": duration,
     })).collect();
     let chats: Vec<Value> = inner.chats.iter().rev().filter(|c| c["key"].as_str() == Some(key)).take(200).cloned().collect();
     let cmds: Vec<Value> = inner.cmds.iter().rev().filter(|c| c["key"].as_str() == Some(key)).take(200).cloned().collect();
@@ -757,9 +851,48 @@ pub fn player_history(key: &str, tz: i64) -> Option<Value> {
         if fights.len() < 200 { fights.push(d.clone()); }
     }
     Some(json!({
-        "profile": profile_json(profile),
+        "profile": profile_json(&profile),
         "sessions": sessions, "chats": chats, "commands": cmds, "fights": fights,
         "joinsByHour": hours, "activity": activity,
         "combat": {"kills": kills, "deaths": deaths, "topVictims": top_counts(prey, 5), "topKillers": top_counts(rivals, 5)},
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfinished_sessions_use_only_their_own_checkpoints() {
+        let mut inner = Inner::default();
+        for event in [
+            json!({"k": "join", "t": 1_000, "sid": 1, "key": "legacy"}),
+            json!({"k": "join", "t": 2_000, "sid": 2, "key": "interrupted"}),
+            json!({"k": "checkpoint", "t": 122_000, "sids": [2]}),
+            json!({"k": "sample", "t": 16 * HOUR_MS, "a": 1}),
+            json!({"k": "join", "t": 16 * HOUR_MS, "sid": 3, "key": "live"}),
+        ] {
+            inner.apply(&event);
+        }
+        inner.open.insert(1, OpenSession { sid: 3, disconnected_at: None });
+        inner.close_open();
+        assert_eq!(inner.profiles["legacy"].playtime_ms, 0);
+        assert_eq!(inner.profiles["interrupted"].playtime_ms, 120_000);
+        assert_eq!(inner.live_playtime(16 * HOUR_MS + 120_000)["live"], 120_000);
+    }
+
+    #[test]
+    fn leave_uses_the_disconnect_time_and_supports_legacy_events() {
+        let mut inner = Inner::default();
+        for event in [
+            json!({"k": "join", "t": 1_000, "sid": 1, "key": "player"}),
+            json!({"k": "leave", "t": 241_000, "end": 121_000, "sid": 1}),
+            json!({"k": "join", "t": 300_000, "sid": 2, "key": "player"}),
+            json!({"k": "leave", "t": 360_000, "sid": 2}),
+        ] {
+            inner.apply(&event);
+        }
+        inner.close_open();
+        assert_eq!(inner.profiles["player"].playtime_ms, 180_000);
+    }
 }

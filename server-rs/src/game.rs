@@ -169,6 +169,7 @@ pub struct Player {
     pub pending_target: Option<BlockTarget>,
     pub queue: VecDeque<InputRec>,
     pub input_ack: i64,
+    pub movement_epoch: u32,
     pub starved: u32,
     pub place_seq: i64,
     pub place_ack: i64,
@@ -250,6 +251,7 @@ impl Player {
             pending_target: None,
             queue: VecDeque::new(),
             input_ack: 0,
+            movement_epoch: 0,
             starved: 0,
             place_seq: 0,
             place_ack: 0,
@@ -554,6 +556,7 @@ impl Game {
     }
 
     fn respawn(&mut self, p: &mut Player) {
+        p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.health = 20.0;
         p.fire = 0;
         p.input.swim = false;
@@ -623,6 +626,7 @@ impl Game {
         let creative = matches!(mode, GameMode::Creative);
         let spectator = matches!(mode, GameMode::Spectator);
         if (p.creative, p.spectator) == (creative, spectator) { return; }
+        p.movement_epoch = p.movement_epoch.wrapping_add(1);
         if spectator {
             p.spectator_origin = Some((p.parkour, p.pos));
             p.spectator_speed = 4;
@@ -666,6 +670,7 @@ impl Game {
             self.command(source, if parkour { "/parkour" } else { "/kbffa" });
         }
         let p = self.players.get_mut(&source).unwrap();
+        p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.pos = pos;
         p.prev = pos;
         p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
@@ -946,6 +951,75 @@ impl Game {
         let void = self.players.get(&id).map(|p| p.pos.y < if p.parkour { -16.0 } else { VOID_Y }).unwrap_or(false);
         if void {
             self.fall(id);
+        }
+    }
+
+    pub(crate) fn recover_movement(&mut self, id: u64, epoch: u32, first_seq: i64, bytes: &[u8]) {
+        let mut steps = bytes.chunks_exact(7);
+        if !steps.remainder().is_empty() || steps.len() as u64 > crate::RESUME_GRACE.as_secs() * TPS
+            || !(1..=9_007_199_254_740_991 - steps.len() as i64).contains(&first_seq) {
+            return;
+        }
+        let p = self.players.get_mut(&id).unwrap();
+        if !p.alive || p.movement_epoch != epoch || first_seq > p.input_ack + 1 {
+            return;
+        }
+        let already_applied = (p.input_ack + 1 - first_seq).min(steps.len() as i64) as usize;
+        let budget = p.starved as usize;
+        if budget == 0 || already_applied == steps.len() {
+            return;
+        }
+        p.queue.clear();
+        p.act = Actions::default();
+        p.pending_target = None;
+        p.bow_ticks = -1;
+        p.starved = 0;
+        p.lag_credit = 0;
+        let parkour = p.parkour;
+        if parkour {
+            std::mem::swap(&mut self.world, &mut self.parkour);
+        }
+        // Replay controls against the current world. Combat and world actions
+        // depend on live state and cannot be carried over from the outage.
+        for (index, step) in steps.by_ref().enumerate().skip(already_applied).take(budget) {
+            let flags = step[5];
+            let axis = |b: u8| ((f64::from(b) - 127.0) / 127.0).clamp(-1.0, 1.0);
+            let place_seq = self.players[&id].place_seq;
+            self.apply_input(id, InputRec {
+                seq: first_seq + index as i64,
+                fwd: axis(step[0]),
+                strafe: axis(step[1]),
+                yaw: f64::from(u16::from_le_bytes([step[2], step[3]])) * std::f64::consts::TAU / 65536.0,
+                pitch: axis(step[4]) * std::f64::consts::FRAC_PI_2,
+                jump: flags & 1 != 0,
+                sneak: flags & 2 != 0,
+                swim: flags & 4 != 0,
+                sprint: flags & 8 != 0,
+                stop_sprint: flags & 16 != 0,
+                toggle_flight: flags & 32 != 0,
+                slot: usize::from(step[6] % 9),
+                spectator_speed: (step[6] / 9).min(10),
+                place_seq,
+                ..Default::default()
+            });
+            self.mv(id);
+            let p = &self.players[&id];
+            if p.pos.y < if p.parkour { -16.0 } else { VOID_Y } {
+                self.fall(id);
+                break;
+            }
+            self.hazards(id);
+            let p = &self.players[&id];
+            if !p.alive || p.movement_epoch != epoch {
+                break;
+            }
+        }
+        let p = self.players.get_mut(&id).unwrap();
+        p.prev = p.pos;
+        p.prev_yaw = p.yaw;
+        p.prev_pitch = p.pitch;
+        if parkour {
+            std::mem::swap(&mut self.world, &mut self.parkour);
         }
     }
 
@@ -2041,6 +2115,7 @@ impl Game {
             }
         }
         let p = self.players.get_mut(&id).unwrap();
+        p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.pos.x = x;
         p.pos.y = y;
         p.pos.z = z;
@@ -2263,6 +2338,57 @@ mod tests {
         game.tick_player(id);
         assert_eq!(game.players[&id].input_ack, 1);
         assert_eq!(game.players[&id].queue.len(), 9);
+    }
+
+    #[test]
+    fn reconnect_replays_only_missed_movement_and_respects_collision() {
+        let mut game = Game::new();
+        let id = game.add_player("Reconnecting".into());
+        let p = game.players.get_mut(&id).unwrap();
+        p.pos = Vec3 { x: 0.5, y: 150.0, z: 0.5 };
+        p.input_ack = 5;
+        p.creative = true;
+        p.flying = true;
+        p.starved = 12;
+        let epoch = p.movement_epoch;
+        for y in 149..154 {
+            game.world.set(0, y, 2, u16::from(crate::blocks::id_of("stone")));
+        }
+        // Forward, no strafe, facing +Z, level pitch, no extra controls, slot 0.
+        let bytes = [254, 127, 0, 0, 127, 0, 36].repeat(20);
+        game.recover_movement(id, epoch.wrapping_add(1), 4, &bytes);
+        assert_eq!(game.players[&id].input_ack, 5);
+        game.recover_movement(id, epoch, 4, &bytes);
+        let p = &game.players[&id];
+        assert_eq!(p.input_ack, 17);
+        assert!(p.pos.z > 1.0 && p.pos.z < 2.0);
+        let z = p.pos.z;
+        game.recover_movement(id, epoch, 4, &bytes);
+        assert_eq!(game.players[&id].pos.z, z);
+    }
+
+    #[test]
+    fn reconnect_uses_parkour_terrain_for_parkour_players() {
+        let mut game = Game::new();
+        let id = game.add_player("ParkourReconnect".into());
+        let p = game.players.get_mut(&id).unwrap();
+        p.pos = Vec3 { x: 20.5, y: 75.0, z: 800.5 };
+        p.parkour = true;
+        p.creative = true;
+        p.flying = true;
+        p.starved = 12;
+        let epoch = p.movement_epoch;
+        let stone = game.parkour_meta.palette.iter().position(|state| state == "minecraft:stone").unwrap() as u16;
+        for y in 74..79 {
+            game.parkour.set(20, y, 800, 0);
+            game.parkour.set(20, y, 801, 0);
+            game.parkour.set(20, y, 802, stone);
+        }
+        game.recover_movement(id, epoch, 1, &[254, 127, 0, 0, 127, 0, 36].repeat(12));
+        let p = &game.players[&id];
+        assert_eq!(p.input_ack, 12);
+        assert!(p.pos.z > 801.0 && p.pos.z < 802.0, "{}", p.pos.z);
+        assert_eq!(game.parkour.get(20, 75, 802), stone);
     }
 
     #[test]

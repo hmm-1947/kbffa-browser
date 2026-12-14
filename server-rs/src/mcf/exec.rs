@@ -535,6 +535,7 @@ impl Mcf {
 
     pub fn tp_player(&mut self, env: &mut Env, id: u64, pos: (f64, f64, f64), rot: Option<(f64, f64)>) {
         let Some(p) = env.players.get_mut(&id) else { return };
+        p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.pos.x = pos.0;
         p.pos.y = pos.1;
         p.pos.z = pos.2;

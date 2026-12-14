@@ -111,6 +111,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "level": game.mcf.score("level", &p.name),
                 "health": p.health,
                 "inputAck": p.input_ack,
+                "movementEpoch": p.movement_epoch,
                 "placeAck": p.place_ack,
                 "sim": sim
             })

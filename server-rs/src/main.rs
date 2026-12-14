@@ -125,6 +125,7 @@ impl Server {
                 return;
             }
             if let Some(p) = self.game.lock().await.players.get_mut(&session.player_id) {
+                analytics::detached(session.player_id);
                 p.input = Default::default();
                 p.act = Default::default();
                 p.queue.clear();
@@ -407,9 +408,24 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 drop(g);
                 server.remove_player(player_id).await;
             } else if g.players.contains_key(&player_id) {
-                let resumed = json!({"type":"resumed","expiresAt":session.expires_at_ms}).to_string().into();
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let parkour = g.players[&player_id].parkour;
+                if m["parkour"].as_bool() == Some(parkour) &&
+                    (parkour || m["mapRevision"].as_u64() == Some(g.map_revision)) {
+                    if let (Some(epoch), Some(first), Some(encoded)) = (
+                        m["movementEpoch"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                        m["firstSeq"].as_i64(),
+                        m["movement"].as_str(),
+                    ) {
+                        if let Ok(bytes) = STANDARD.decode(encoded) {
+                            g.recover_movement(player_id, epoch, first, &bytes);
+                        }
+                    }
+                }
+                let resumed = json!({"type":"resumed","expiresAt":session.expires_at_ms,"snapshotAfter":g.time}).to_string().into();
                 let _ = tx.try_send(resumed);
                 g.sync_parkour_player(player_id);
+                analytics::resumed(player_id);
                 drop(g);
                 session.detached_until = None;
                 server.clients.lock().await.insert(conn_id, session);

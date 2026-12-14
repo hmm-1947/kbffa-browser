@@ -33,8 +33,21 @@ import { mountTouchControls } from './touch.js'
 const lerp = (a, b, t) => a + (b - a) * t
 const SNAPSHOT_STALL_MS = 2000
 const RECONNECT_TIMEOUT_MS = 15000
-const MAX_PREDICT_TICKS = 40
-const RESEND_INPUTS = 40
+const RESUME_TICKS = 2400 // Two minutes at 20 client ticks per second.
+const NORMAL_INPUT_HISTORY = 60
+const encodeResumeMovement = (inputs) => {
+  // Seven bytes per tick keeps the full reconnect window below the WebSocket limit.
+  let bytes = ''
+  for (const r of inputs) {
+    const yaw = Math.round(r.yaw / (2 * Math.PI) * 65536) & 65535
+    const flags = Number(r.jump) | Number(r.sneak) << 1 | Number(r.swim) << 2 |
+      Number(r.sprint) << 3 | Number(r.stopSprint) << 4 | Number(r.toggleFlight) << 5
+    bytes += String.fromCharCode(Math.round(r.fwd * 127) + 127, Math.round(r.strafe * 127) + 127,
+      yaw & 255, yaw >> 8, Math.round(r.pitch / Math.PI * 254) + 127,
+      flags, r.slot + r.spectatorSpeed * 9)
+  }
+  return btoa(bytes)
+}
 const QUIET_RECONNECT_MS = 10000
 const lerpAngle = (a, b, t) => {
   let d = b - a
@@ -998,14 +1011,20 @@ async function main() {
   let visualBowTicks = -1
   const networkBlocks = new Map()
   const blockPredictions = []
+  const offlineEditorBlocks = new Map()
   const pendingInputs = []
+  let lastInputAckAt = performance.now()
   let inputSeq = 0
   let placeSeq = 0
   let lastNetworkSnapshot = performance.now()
   let lastServerSnapshot = lastNetworkSnapshot
   let resumeToken = null
+  let sessionSocket = null
+  let resumeSnapshotAfter = null
+  let clearPredictedBlocks = false
   let linkStarted = lastNetworkSnapshot
-  const snapshotIsFresh = () => receivedMapSnapshot && socket?.readyState === WebSocket.OPEN
+  const snapshotIsFresh = () => receivedMapSnapshot && resumeSnapshotAfter === null &&
+    socket && socket === sessionSocket && socket.readyState === WebSocket.OPEN
     && performance.now() - lastServerSnapshot <= SNAPSHOT_STALL_MS
   let previousNetworkPlayers = new Map()
 
@@ -1482,7 +1501,10 @@ async function main() {
       Object.assign(local.vel, s.vel)
       return
     }
-    while (pendingInputs.length && pendingInputs[0].seq <= s.inputAck) pendingInputs.shift()
+    if (pendingInputs.length && pendingInputs[0].seq <= s.inputAck) {
+      lastInputAckAt = performance.now()
+      while (pendingInputs.length && pendingInputs[0].seq <= s.inputAck) pendingInputs.shift()
+    }
     const sim = s.sim || {}
     const wasFlying = local.flying
     const spectatorSpeed = local.spectatorSpeed
@@ -1652,6 +1674,13 @@ async function main() {
     const previousSeconds = game.mapSeconds
     game.mapSeconds = snapshot.mapSeconds
     game.mapRevision = snapshot.mapRevision
+    if (!changedMap) {
+      for (const [key, block] of offlineEditorBlocks) {
+        const [x, y, z] = key.split(',').map(Number)
+        world.set(x, y, z, block)
+      }
+    }
+    offlineEditorBlocks.clear()
     if (changedMap) {
       parkourAim = parkourUseTarget = null
       local.fallDistance = 0
@@ -1711,7 +1740,8 @@ async function main() {
         Object.assign(p.vel, state.vel)
       }
       if (p === local) {
-        const wasAlive = p.alive && !changedMap
+        const movedByServer = prior?.movementEpoch != null && prior.movementEpoch !== state.movementEpoch
+        const wasAlive = p.alive && !changedMap && !movedByServer
         if (modeChanged) {
           p.spectatorSpeed = 4
           lastCreativeJump = -Infinity
@@ -1733,7 +1763,8 @@ async function main() {
     if (localSync) {
       const ack = localSync.state.placeAck
       const legacy = !Number.isInteger(ack)
-      while (blockPredictions.length && (legacy ? receivedAt - blockPredictions[0].at > 400 : blockPredictions[0].seq <= ack)) resolved.push(blockPredictions.shift().key)
+      while (blockPredictions.length && (clearPredictedBlocks || (legacy ? receivedAt - blockPredictions[0].at > 400 : blockPredictions[0].seq <= ack))) resolved.push(blockPredictions.shift().key)
+      clearPredictedBlocks = false
     }
     const pending = new Set(blockPredictions.map((b) => b.key))
     for (const [key, block] of networkBlocks) {
@@ -1803,6 +1834,7 @@ async function main() {
   const connect = () => {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = new WebSocket(`${protocol}//${location.host}/ws`)
+    let resumeThrough = 0
     socket = ws
     linkStarted = performance.now()
     if (!resumeToken) lastServerSnapshot = linkStarted
@@ -1811,7 +1843,16 @@ async function main() {
     }, RECONNECT_TIMEOUT_MS)
     ws.addEventListener('open', () => {
       clearTimeout(openTimer)
-      if (activeServer && resumeToken) return ws.send(JSON.stringify({ type: 'resume', resume: resumeToken }))
+      if (socket !== ws) return
+      if (activeServer && resumeToken) {
+        resumeThrough = inputSeq
+        const state = previousNetworkPlayers.get(local.id)
+        const inputs = pendingInputs.slice(-RESUME_TICKS)
+        ws.send(JSON.stringify({ type: 'resume', resume: resumeToken, mapRevision: game.mapRevision, parkour: !!game.map?.parkour,
+          movementEpoch: state?.movementEpoch, firstSeq: inputs[0]?.seq,
+          movement: encodeResumeMovement(inputs) }))
+        return
+      }
       lastServerSnapshot = performance.now()
       if (activeServer) sendAccountMessage(ws, { type: 'join', server: activeServer, name: joinedAlias })
       else if (pendingJoin) sendAccountMessage(ws, pendingJoin)
@@ -1823,8 +1864,12 @@ async function main() {
       if (message.type === 'keepalive') return ws.send(JSON.stringify({ type: 'keepalive', id: message.id }))
       if (message.type === 'servers') { drawServers(message.servers); if (!pendingJoin) joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
       if (message.type === 'resumed') {
+        sessionSocket = ws
+        resumeSnapshotAfter = message.snapshotAfter ?? -1
+        lastServerSnapshot = performance.now()
+        clearPredictedBlocks = true
         scheduleSessionRenewal(ws, message.expiresAt)
-        for (const r of pendingInputs.slice(-RESEND_INPUTS)) ws.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...r }))
+        while (pendingInputs.length && pendingInputs[0].seq <= resumeThrough) pendingInputs.shift()
       }
 
       if (message.type === 'resume_failed') {
@@ -1868,6 +1913,8 @@ async function main() {
       }
 
       if (message.type === 'joined') {
+        sessionSocket = ws
+        resumeSnapshotAfter = null
         pendingJoin = null
         joinedAccount = message.accountId ?? null
         resumeToken = message.resume ?? null
@@ -1901,8 +1948,15 @@ async function main() {
         sendSkin()
       }
       if (online && message.type === 'snapshot') {
+        const recovering = resumeSnapshotAfter !== null
+        if (recovering && message.time <= resumeSnapshotAfter) return
         lastServerSnapshot = performance.now()
         syncSnapshot(message)
+        if (recovering && receivedMapSnapshot) {
+          resumeSnapshotAfter = null
+          lastInputAckAt = performance.now()
+          for (const r of pendingInputs) ws.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision, ...r }))
+        }
         lastServerSnapshot = performance.now()
         if (receivedMapSnapshot) { connectionStatus.hidden = true }
       }
@@ -1948,6 +2002,7 @@ async function main() {
   const reconnect = () => {
     const old = socket
     socket = null
+    sessionSocket = null
     old?.close()
     clearTimeout(renewSessionTimer)
     if (activeServer) {
@@ -1968,6 +2023,7 @@ async function main() {
     clearTimeout(reconnectTimer)
     const old = socket
     socket = null
+    sessionSocket = null
     old?.close()
     connect()
   })
@@ -2544,7 +2600,31 @@ async function main() {
   let editorPaletteIds = []
   let editorVisibleCount = 72
   const sendMapEdit = (action, block) => {
-    if (!local.creative || !snapshotIsFresh()) return
+    if (!local.creative) return
+    if (!snapshotIsFresh()) {
+      if (!receivedMapSnapshot || !local.alive || !['break', 'place', 'replace'].includes(action)) return
+      const eye = local.eye()
+      const look = local.look()
+      const hit = raycastBlocks(world, eye.x, eye.y, eye.z, look.x, look.y, look.z, C.REACH_BLOCK, true)
+      if (!hit) return
+      const place = action === 'place'
+      const x = hit.x + (place ? hit.nx : 0)
+      const y = hit.y + (place ? hit.ny : 0)
+      const z = hit.z + (place ? hit.nz : 0)
+      const selected = local.creativeSlots?.[local.slot]
+      if (!world.inBounds(x, y, z) || (action !== 'break' && !selected) ||
+          (place && world.get(x, y, z) !== 0)) return
+      if (action !== 'break' && [...game.players.values()].some(p => {
+        if (!p.alive) return false
+        const box = playerBox(p.pos)
+        return box.minX < x + 1 && box.maxX > x && box.minY < y + 1 && box.maxY > y && box.minZ < z + 1 && box.maxZ > z
+      })) return
+      const key = `${x},${y},${z}`
+      if (!offlineEditorBlocks.has(key)) offlineEditorBlocks.set(key, world.get(x, y, z))
+      world.set(x, y, z, action === 'break' ? 0 : (game.map?.base ?? 0) + selected)
+      local.swingTick = clientAnimationTick
+      return
+    }
     socket.send(JSON.stringify({
       type: 'map_editor', action, block, parkour: !!game.map?.parkour,
       mapRevision: game.mapRevision ?? 0, yaw: local.yaw, pitch: local.pitch, slot: local.slot
@@ -3457,38 +3537,24 @@ async function main() {
   }
 
   const onlineTick = (rec) => {
-    const silence = performance.now() - lastServerSnapshot
-    if (socket && Math.min(silence, performance.now() - linkStarted) > RECONNECT_TIMEOUT_MS) reconnect()
-    if (!snapshotIsFresh()) {
-      local.act.attack = local.act.useClick = local.act.usePending = false
-      local.act.useHeld = false
-      parkourUseTarget = null
+    const now = performance.now()
+    const silence = now - lastServerSnapshot
+    const inputStalled = resumeSnapshotAfter === null && pendingInputs.length && now - lastInputAckAt > SNAPSHOT_STALL_MS
+    if (socket && (socket === sessionSocket ? silence > SNAPSHOT_STALL_MS || inputStalled :
+      now - linkStarted > RECONNECT_TIMEOUT_MS)) reconnect()
+    const fresh = snapshotIsFresh()
+    if (!fresh) {
       if (receivedMapSnapshot && silence > QUIET_RECONNECT_MS && connectionStatus.hidden) {
         connectionStatus.hidden = false
         connectionStatus.textContent = 'Connecting...'
       }
-      if (receivedMapSnapshot && game.mapKey !== undefined && local.alive && pendingInputs.length < MAX_PREDICT_TICKS) {
-        rec.attack = rec.useHeld = rec.useClick = false
-        rec.target = null
-        rec.placeSeq = placeSeq
-        rec.seq = ++inputSeq
-        pendingInputs.push({ ...rec, drawingBow: false })
-        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
-        applyFlightToggle(rec.toggleFlight)
-        game.move(local, false, false)
-        const serverPose = previousNetworkPlayers.get(local.id)
-        if (local.pos.y < C.VOID_Y && serverPose) {
-          Object.assign(local.pos, serverPose.pos)
-          Object.assign(local.prev, serverPose.pos)
-          Object.assign(local.vel, { x: 0, y: 0, z: 0 })
-        }
-      }
-      return
+      if (!receivedMapSnapshot) return
     }
     const act = local.act
     const useClick = !local.spectator && act.useClick
     act.useClick = false
     if (useClick) act.usePending = true
+    if (!fresh && useClick && game.map?.parkour) local.swingTick = clientAnimationTick
     const slotType = game.map?.parkour || local.creative || local.spectator ? undefined : C.HOTBAR[local.slot]?.type
     if (slotType !== 'block') act.usePending = false
     let target = null
@@ -3519,12 +3585,24 @@ async function main() {
     rec.placeSeq = placeSeq
     rec.seq = ++inputSeq
     const drawingBow = slotType === 'bow' && rec.useHeld && (local.bowTicks >= 0 || local.arrows > 0)
-    pendingInputs.push({ ...rec, drawingBow })
-    if (pendingInputs.length > 60) pendingInputs.shift()
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
-    if (local.alive && local.pos.y >= C.VOID_Y) {
+    if (fresh && !pendingInputs.length) lastInputAckAt = now
+    pendingInputs.push(fresh ? { ...rec, drawingBow } : {
+      ...rec, attack: false, useHeld: false, useClick: false, target: null, drawingBow: false
+    })
+    if (pendingInputs.length > (fresh ? NORMAL_INPUT_HISTORY : RESUME_TICKS)) pendingInputs.shift()
+    if (fresh) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
+    const voidY = game.map?.parkour ? -16 : C.VOID_Y
+    if (local.alive && local.pos.y >= voidY) {
       applyFlightToggle(rec.toggleFlight)
-      game.move(local, true, drawingBow)
+      game.move(local, fresh, drawingBow)
+      if (!fresh && local.pos.y < voidY) {
+        const state = previousNetworkPlayers.get(local.id)
+        if (state) {
+          Object.assign(local.pos, state.pos)
+          Object.assign(local.prev, state.pos)
+          Object.assign(local.vel, { x: 0, y: 0, z: 0 })
+        }
+      }
     }
   }
 
