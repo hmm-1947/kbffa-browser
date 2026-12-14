@@ -51,7 +51,7 @@
   let signedIn = false
   let firebaseConfig = null
 
-  async function api(path, params = {}, body) {
+  async function api(path, params = {}, body, attempt = 0) {
     const query = new URLSearchParams(params).toString()
     const res = await fetch(`/admin-api/${path}${query ? '?' + query : ''}`, {
       method: body ? 'POST' : 'GET',
@@ -61,8 +61,12 @@
       body: body ? JSON.stringify(body) : undefined,
     })
     const data = await res.json().catch(() => ({}))
+    if (res.status >= 500 && attempt < 2 && path !== 'logout') {
+      await new Promise(done => setTimeout(done, 800 * (attempt + 1)))
+      return api(path, params, body, attempt + 1)
+    }
     if (res.status === 401 && path !== 'login' && signedIn) showLogin()
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`)
+    if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status })
     return data
   }
 
@@ -576,10 +580,21 @@
     google = { auth, instance: auth.getAuth(app.initializeApp(firebaseConfig)) }
   }
 
-  $('#google-login').onclick = async () => {
+  const googleButton = $('#google-login')
+  googleButton.disabled = true
+
+  function prepareGoogle() {
+    loadGoogle().then(() => { googleButton.disabled = false }).catch(() => {
+      $('#login-msg').textContent = 'Could not load Google sign-in. Retrying...'
+      setTimeout(prepareGoogle, 3000)
+    })
+  }
+
+  googleButton.onclick = async () => {
+    if (!google) return
     $('#login-msg').textContent = ''
+    googleButton.disabled = true
     try {
-      if (!google) await loadGoogle()
       const provider = new google.auth.GoogleAuthProvider()
       provider.setCustomParameters({ prompt: 'select_account' })
       const result = await google.auth.signInWithPopup(google.instance, provider)
@@ -589,6 +604,8 @@
     } catch (e) {
       if (e.code === 'auth/popup-closed-by-user') return
       $('#login-msg').textContent = e.code === 'auth/unauthorized-domain' ? 'Add this domain in Firebase Authentication > Settings > Authorized domains.' : e.message
+    } finally {
+      googleButton.disabled = false
     }
   }
   const passwordLogin = async () => {
@@ -633,8 +650,8 @@
       const config = await api('config')
       firebaseConfig = config.firebase
       $('#password-box').classList.toggle('hidden', !config.passwordLogin)
-      await showApp().catch(() => showLogin())
-      if (!signedIn) loadGoogle().catch(() => {})
+      prepareGoogle()
+      await showApp().catch(e => showLogin(e.status === 401 ? '' : e.message))
     } catch (e) {
       showLogin(e.message)
     }

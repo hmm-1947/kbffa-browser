@@ -106,11 +106,12 @@ fn password() -> Option<String> {
     std::env::var("KBFFA_ADMIN_PASSWORD").ok().filter(|p| p.len() >= 10)
 }
 
-fn authorize(server: &Server, headers: &HeaderMap, host: &str, peer: IpAddr) -> Option<String> {
+async fn authorize(server: &Server, headers: &HeaderMap, host: &str, peer: IpAddr) -> Result<Option<String>, ()> {
     if server.accounts.uses_local_storage() && is_local_host(host) && peer.is_loopback() && !proxied(headers) {
-        return Some("local-admin".into());
+        return Ok(Some("local-admin".into()));
     }
-    session_email(&cookie_value(headers)?)
+    let Some(token) = cookie_value(headers) else { return Ok(None) };
+    Ok(session_email(secret(server).await?, &token))
 }
 
 fn query(uri: &hyper::Uri) -> HashMap<String, String> {
@@ -131,27 +132,43 @@ async fn read_json(req: Request<hyper::body::Incoming>) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn secret() -> &'static [u8] {
-    static SECRET: OnceLock<Vec<u8>> = OnceLock::new();
-    SECRET.get_or_init(|| {
+fn new_secret() -> String {
+    format!("{:032x}{:032x}", rand::random::<u128>(), rand::random::<u128>())
+}
+
+async fn shared_secret(server: &Server) -> Result<Vec<u8>, ()> {
+    let read = || async { server.accounts.blob_get("kbffaAdmin", "session-secret").await.map_err(|_| ()) };
+    if let Some(saved) = read().await?.filter(|s| s.len() >= 32) {
+        return Ok(saved.into_bytes());
+    }
+    server.accounts.blob_put("kbffaAdmin", "session-secret", &new_secret()).await.map_err(|_| ())?;
+    read().await?.filter(|s| s.len() >= 32).map(String::into_bytes).ok_or(())
+}
+
+async fn secret(server: &Server) -> Result<&'static [u8], ()> {
+    static SECRET: tokio::sync::OnceCell<Vec<u8>> = tokio::sync::OnceCell::const_new();
+    SECRET.get_or_try_init(|| async {
         if let Some(value) = std::env::var("KBFFA_ADMIN_SECRET").ok().filter(|v| v.len() >= 32).or_else(password) {
-            return value.into_bytes();
+            return Ok(value.into_bytes());
+        }
+        if !server.accounts.uses_local_storage() {
+            return shared_secret(server).await;
         }
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/admin-secret");
         if let Ok(saved) = std::fs::read(&path) {
             if saved.len() >= 32 {
-                return saved;
+                return Ok(saved);
             }
         }
-        let fresh = format!("{:032x}{:032x}", rand::random::<u128>(), rand::random::<u128>()).into_bytes();
+        let fresh = new_secret().into_bytes();
         let _ = path.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(&path, &fresh);
-        fresh
-    })
+        Ok(fresh)
+    }).await.map(Vec::as_slice)
 }
 
-fn signer(payload: &str) -> Hmac<Sha256> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret()).expect("hmac key");
+fn signer(key: &[u8], payload: &str) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("hmac key");
     mac.update(payload.as_bytes());
     mac
 }
@@ -167,9 +184,9 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
-fn session_email(token: &str) -> Option<String> {
+fn session_email(key: &[u8], token: &str) -> Option<String> {
     let (payload, signature) = token.rsplit_once('.')?;
-    signer(payload).verify_slice(&from_hex(signature)?).ok()?;
+    signer(key, payload).verify_slice(&from_hex(signature)?).ok()?;
     let (expires, email) = payload.split_once('.')?;
     if expires.parse::<i64>().ok()? <= now_ms() {
         return None;
@@ -177,12 +194,12 @@ fn session_email(token: &str) -> Option<String> {
     String::from_utf8(from_hex(email)?).ok()
 }
 
-fn new_session(email: &str, host: &str) -> (String, String) {
+fn new_session(key: &[u8], email: &str, host: &str) -> String {
     let payload = format!("{}.{}", now_ms() + SESSION_MS, to_hex(email.as_bytes()));
-    let token = format!("{payload}.{}", to_hex(&signer(&payload).finalize().into_bytes()));
+    let token = format!("{payload}.{}", to_hex(&signer(key, &payload).finalize().into_bytes()));
     let secure = if is_local_host(host) { "" } else { "; Secure" };
     let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/{secure}; Max-Age={}", SESSION_MS / 1000);
-    (token, cookie)
+    cookie
 }
 
 async fn login(server: &Server, req: Request<hyper::body::Incoming>, host: &str, ip: &str) -> Resp {
@@ -201,6 +218,8 @@ async fn login(server: &Server, req: Request<hyper::body::Incoming>, host: &str,
         analytics::panel_login(email, false, ip, method);
         error(403, message)
     };
+    let unavailable = "Sign-in storage is busy. Please try again.";
+    let Ok(key) = secret(server).await else { return error(503, unavailable) };
     if let Some(token) = body["idToken"].as_str() {
         let identity = match server.accounts.identity(&json!(token)).await {
             Ok(Some(identity)) => identity,
@@ -215,16 +234,20 @@ async fn login(server: &Server, req: Request<hyper::body::Incoming>, host: &str,
             server.accounts.moderation(&legacy_key),
             moderation::account_admin(&server.accounts, &identity.uid, Some(email.as_str()), identity.verified_admin_email, false),
         );
-        let legacy = legacy.map(|state| state.admin == Some(true)).unwrap_or(false);
-        let mut admin = by_email.unwrap_or(false);
-        if !admin && legacy {
-            admin = moderation::account_admin(&server.accounts, &identity.uid, Some(email.as_str()), identity.verified_admin_email, true)
-                .await.unwrap_or(false);
+        let Ok(mut admin) = by_email else { return error(503, unavailable) };
+        if !admin {
+            let Ok(legacy) = legacy else { return error(503, unavailable) };
+            if legacy.admin == Some(true) {
+                let Ok(granted) = moderation::account_admin(&server.accounts, &identity.uid, Some(email.as_str()), identity.verified_admin_email, true).await else {
+                    return error(503, unavailable);
+                };
+                admin = granted;
+            }
         }
         if !admin {
             return fail(&email, "google", "This Google account is not an administrator.");
         }
-        let (_, cookie) = new_session(&email, host);
+        let cookie = new_session(key, &email, host);
         fails().lock().unwrap().remove(ip);
         analytics::panel_login(&email, true, ip, "google");
         return json_response(200, &json!({"ok": true, "email": email}), Some(cookie));
@@ -233,7 +256,7 @@ async fn login(server: &Server, req: Request<hyper::body::Incoming>, host: &str,
         if !constant_eq(given.as_bytes(), expected.as_bytes()) {
             return fail("password", "password", "Wrong password.");
         }
-        let (_, cookie) = new_session("password-login", host);
+        let cookie = new_session(key, "password-login", host);
         fails().lock().unwrap().remove(ip);
         analytics::panel_login("password-login", true, ip, "password");
         return json_response(200, &json!({"ok": true, "email": "password-login"}), Some(cookie));
@@ -485,7 +508,7 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
 
     if path == "/admin-api/config" && method == Method::GET {
         let firebase: Value = serde_json::from_str(include_str!("../../src/firebase-config.json")).unwrap_or_default();
-        let local = authorize(&server, &headers, &host, peer).is_some_and(|u| u == "local-admin");
+        let local = authorize(&server, &headers, &host, peer).await.ok().flatten().is_some_and(|u| u == "local-admin");
         return Ok(json_response(200, &json!({"firebase": firebase, "passwordLogin": password().is_some(), "local": local}), None));
     }
     if path == "/admin-api/login" && method == Method::POST {
@@ -497,13 +520,17 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
         return Ok(json_response(200, &json!({"ok": true}), Some(cookie)));
     }
 
-    let Some(user) = authorize(&server, &headers, &host, peer) else {
-        return Ok(error(401, "Not signed in."));
+    let user = match authorize(&server, &headers, &host, peer).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return Ok(error(401, "Not signed in.")),
+        Err(()) => return Ok(error(503, "Sign-in storage is busy. Please try again.")),
     };
     if method != Method::GET {
         return Ok(error(405, "Method not allowed."));
     }
-    crate::cloud::ready().await;
+    if path != "/admin-api/me" {
+        crate::cloud::ready().await;
+    }
     let params = query(req.uri());
 
     let number = |name: &str, default: i64| params.get(name).and_then(|v| v.parse::<i64>().ok()).unwrap_or(default);
