@@ -198,7 +198,7 @@ mod tests {
 impl Accounts {
     pub fn new() -> Self {
         let config: Value =
-            serde_json::from_str(include_str!("../../src/firebase-config.json")).unwrap();
+            serde_json::from_str(include_str!("../../../src/common/firebase-config.json")).unwrap();
         Self {
             local: None,
             client: Client::builder()

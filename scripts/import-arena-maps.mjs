@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { chunkSections, readLevelDat, readRegion } from './anvil.mjs'
-import { CONFIG } from '../src/config.js'
-import { BLOCK_DEFS, ID } from '../src/blocks.js'
+import { CONFIG } from '../src/common/config.js'
+import { BLOCK_DEFS, ID } from '../src/common/blocks.js'
 
 const [space, mushroom, oceanFile, speedwayFile, halloween] = process.argv.slice(2)
 if (!halloween) throw new Error('Pass the Space world, Mushroom world, Ocean Works schematic, Speedway schematic, and Halloween world paths')

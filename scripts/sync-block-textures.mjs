@@ -1,9 +1,9 @@
-// Copies every block texture referenced by src/blocks.js that is not yet in
+// Copies every block texture referenced by src/common/blocks.js that is not yet in
 // public/textures/blocks from the vanilla resource pack in ../16text.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { blockTextureNames } from '../src/blocks.js'
+import { blockTextureNames } from '../src/common/blocks.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const dest = path.resolve(here, '..', 'public', 'textures', 'blocks')

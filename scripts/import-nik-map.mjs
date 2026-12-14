@@ -5,7 +5,7 @@ import { readRegion, chunkSections } from './anvil.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const dir = path.resolve(here, '..', 'Natural KBFFA Nikstudios')
-const out = path.resolve(here, '..', 'src', 'maps', 'nik-data.js')
+const out = path.resolve(here, '..', 'src', 'kbffa', 'nik-data.js')
 
 const MAP = {
   dirt: 'dirt',

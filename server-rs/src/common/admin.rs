@@ -1,5 +1,5 @@
 use crate::stats::SavedStats;
-use crate::{account, analytics, moderation, now_ms, world, Server};
+use crate::{account, analytics, moderation, now_ms, Server};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -363,7 +363,7 @@ async fn server_info(server: &Server) -> Value {
         "uptimeSec": uptime, "startedAt": started, "online": arena + parkour, "kbffa": arena, "parkour": parkour,
         "connections": connections, "detached": detached, "mapRevision": game.map_revision,
         "nextRotationSec": game.next_rotation.saturating_duration_since(std::time::Instant::now()).as_secs(),
-        "arenaVersion": world::arena_version(), "tick": game.time, "tps": crate::config::TPS,
+        "arenaVersion": crate::kbffa::maps::arena_version(), "tick": game.time, "tps": crate::config::TPS,
         "arrows": game.arrows.len(), "pearls": game.pearls.len(), "plates": game.plates.len(),
         "placedBlocks": game.placed.len(),
         "storage": if server.accounts.uses_local_storage() { "Local files" } else { "Firestore" },
@@ -507,7 +507,7 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
     let method = req.method().clone();
 
     if path == "/admin-api/config" && method == Method::GET {
-        let firebase: Value = serde_json::from_str(include_str!("../../src/firebase-config.json")).unwrap_or_default();
+        let firebase: Value = serde_json::from_str(include_str!("../../../src/common/firebase-config.json")).unwrap_or_default();
         let local = authorize(&server, &headers, &host, peer).await.ok().flatten().is_some_and(|u| u == "local-admin");
         return Ok(json_response(200, &json!({"firebase": firebase, "passwordLogin": password().is_some(), "local": local}), None));
     }

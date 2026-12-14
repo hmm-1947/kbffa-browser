@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ID } from '../src/blocks.js'
+import { ID } from '../src/common/blocks.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SX = 192, SY = 160, SZ = 192, OX = 96, OZ = 96

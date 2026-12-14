@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CONFIG } from '../src/config.js'
-import { World } from '../src/world.js'
-import { BLOCK_DEFS } from '../src/blocks.js'
-import nik from '../src/maps/nik.js'
+import { CONFIG } from '../src/common/config.js'
+import { World } from '../src/common/world.js'
+import { BLOCK_DEFS } from '../src/common/blocks.js'
+import nik from '../src/kbffa/nik.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'server-rs')
 
@@ -54,5 +54,5 @@ pub fn sound_of(id: u8) -> &'static str {
     BLOCK_DEFS.get(id as usize).map(|d| d.sound).unwrap_or("stone")
 }
 `
-fs.writeFileSync(path.join(root, 'src', 'blocks.rs'), src)
+fs.writeFileSync(path.join(root, 'src', 'common', 'blocks.rs'), src)
 console.log(`map.bin ${buf.length} bytes (${runs.length} runs), blocks.rs ${BLOCK_DEFS.length} entries`)

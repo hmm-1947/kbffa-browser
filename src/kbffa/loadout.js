@@ -1,5 +1,5 @@
-import { CONFIG as C } from './config.js'
-import { settings, saveSettings } from './settings.js'
+import { CONFIG as C } from '../common/config.js'
+import { settings, saveSettings } from '../common/settings.js'
 
 const DEFS = {
   stick: { type: 'stick', item: 'stick', label: 'Stick' },

@@ -1,8 +1,8 @@
 import * as THREE from 'three'
-import { BLOCK_DEFS } from './blocks.js'
-import { blockEntityGeometry } from './mesher.js'
-import { img } from './textures.js'
-import { playDoorSound, playSound } from './sounds.js'
+import { BLOCK_DEFS } from '../common/blocks.js'
+import { blockEntityGeometry } from '../common/mesher.js'
+import { img } from '../common/textures.js'
+import { playDoorSound, playSound } from '../common/sounds.js'
 
 const COLORS = {
   0: '#000000', 1: '#0000aa', 2: '#00aa00', 3: '#00aaaa', 4: '#aa0000', 5: '#aa00aa', 6: '#ffaa00', 7: '#aaaaaa',

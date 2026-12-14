@@ -1,4 +1,4 @@
-import { ID } from '../blocks.js'
+import { ID } from '../common/blocks.js'
 import data from './nik-data.js'
 
 const decode = (b64) => {

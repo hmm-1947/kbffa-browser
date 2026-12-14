@@ -1,5 +1,5 @@
 use rand::Rng;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::blocks::{id_of, sound_of};
@@ -7,25 +7,16 @@ use crate::config::*;
 use crate::physics::{move_entity, overlaps_solid, player_box, Vec3};
 use crate::raycast::{ray_box, raycast_blocks};
 use crate::mcf::{Env, Mcf};
-use crate::world::{build_map, build_parkour, ParkourMeta, World, PARKOUR_JSON, SCAFFOLDING};
+use crate::kbffa::maps::build_map;
+use crate::parkour::maps::{build_parkour, ParkourMeta};
+use crate::world::{World, SCAFFOLDING};
 
+#[path = "../kbffa/arena_event.rs"]
 mod arena_event;
 use arena_event::ArenaEvent;
-
-const PARKOUR_PACKS: &str = include_str!("../../public/maps/parkour-datapacks.json");
-const PARKOUR_STATE: &str = include_str!("../../public/maps/parkour-state.json");
+use arena::MapVote;
 
 pub const LAG_CREDIT_MAX: u32 = 40;
-
-const ROTATION_SECS: f64 = 600.0;
-
-fn clock_secs() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
-}
-
-fn rotation_remaining(clock: f64) -> Duration {
-    Duration::from_secs_f64(ROTATION_SECS - clock % ROTATION_SECS)
-}
 
 fn gauss() -> f64 {
     let mut r = rand::thread_rng();
@@ -83,246 +74,17 @@ pub struct BlockTarget {
     pub nz: i32,
 }
 
-#[derive(Clone, serde::Serialize)]
-pub struct PlayerStats {
-    pub kills: i64,
-    pub coins: i64,
-    pub bounty: i64,
-    #[serde(rename = "unlockedBlocks")]
-    pub unlocked_blocks: Vec<u8>,
-    #[serde(rename = "unlockedKillMsgs")]
-    pub unlocked_kill_msgs: Vec<u8>,
-    pub deaths: i64,
-    #[serde(rename = "maxKillStreak")]
-    pub max_kill_streak: i64,
-    #[serde(rename = "deathStreak")]
-    pub death_streak: i64,
-    #[serde(rename = "pearlsThrown")]
-    pub pearls_thrown: i64,
-    #[serde(rename = "blocksPlaced")]
-    pub blocks_placed: i64,
-}
+mod player;
+pub use player::{Player, PlayerStats};
 
-impl Default for PlayerStats {
-    fn default() -> Self {
-        PlayerStats { kills: 0, coins: 0, bounty: 0, unlocked_blocks: Vec::new(), unlocked_kill_msgs: Vec::new(), deaths: 0, max_kill_streak: 0, death_streak: 0, pearls_thrown: 0, blocks_placed: 0 }
-    }
-}
-
-pub struct Player {
-    pub account_uid: Option<String>,
-    pub local_admin: bool,
-    pub creative: bool,
-    pub spectator: bool,
-    pub spectator_speed: u8,
-    pub spectator_origin: Option<(bool, Vec3)>,
-    pub admin: bool,
-    pub verified_email: Option<String>,
-    pub flying: bool,
-    pub invisible: bool,
-    pub creative_slots: [u16; 9],
-    pub guest_stats_key: Option<String>,
-    pub skin: Option<String>,
-    pub skin_revision: u32,
-    pub progress_key: String,
-    pub progress_writer: Option<tokio::sync::watch::Sender<Option<crate::progress::Saved>>>,
-    pub account_stats: Option<tokio::sync::watch::Sender<crate::stats::SavedStats>>,
-    pub id: u64,
-    pub name: String,
-    pub rank: Option<crate::moderation::Rank>,
-    pub is_bot: bool,
-    pub pos: Vec3,
-    pub prev: Vec3,
-    pub vel: Vec3,
-    pub yaw: f64,
-    pub pitch: f64,
-    pub prev_yaw: f64,
-    pub prev_pitch: f64,
-    pub on_ground: bool,
-    pub h_collide: bool,
-    pub sprinting: bool,
-    pub want_sprint: bool,
-    pub sneaking: bool,
-    pub chat_typing: bool,
-    pub sneak_truce: bool,
-    pub input: Input,
-    pub act: Actions,
-    pub slot: usize,
-    pub hotbar: [&'static str; 9],
-    pub block: u8,
-    pub kill_msg: u8,
-    pub jump_ticks: i32,
-    pub fall_distance: f64,
-    pub step_distance: f64,
-    pub hurt_time: i64,
-    pub hurt_anim: i32,
-    pub kills: i64,
-    pub deaths: i64,
-    pub kill_streak: i64,
-    pub death_streak: i64,
-    pub stats: PlayerStats,
-    pub pearls: i32,
-    pub arrows: i32,
-    pub plate: Option<u64>,
-    pub bow_ticks: i32,
-    pub use_delay: i32,
-    pub swing_tick: i64,
-    pub last_attacker: Option<u64>,
-    pub last_attack_time: i64,
-    airborne_cause: Option<(AirborneCause, i64, u32)>,
-    pub alive: bool,
-    pub respawn_at: i64,
-    pub action_target: Option<BlockTarget>,
-    pub pending_target: Option<BlockTarget>,
-    pub queue: VecDeque<InputRec>,
-    pub input_ack: i64,
-    pub movement_epoch: u32,
-    pub starved: u32,
-    pub place_seq: i64,
-    pub place_ack: i64,
-    pub lag_credit: u32,
-    pub ping: f64,
-    pub parkour: bool,
-    pub minecart: Option<u64>,
-    pub health: f64,
-    pub fire: i32,
-    pub regen: i32,
-    pub effects: Vec<(String, i32, i32)>,
-}
-
-impl Player {
-    pub fn new(id: u64, name: String, is_bot: bool) -> Self {
-        Player {
-            id,
-            progress_key: name.to_lowercase(),
-            name,
-            rank: None,
-            account_uid: None,
-            local_admin: false,
-            creative: false,
-            spectator: false,
-            spectator_speed: 4,
-            spectator_origin: None,
-            admin: false,
-            verified_email: None,
-            flying: false,
-            invisible: false,
-            creative_slots: [0; 9],
-            guest_stats_key: None,
-            skin: None,
-            skin_revision: 0,
-            progress_writer: None,
-            account_stats: None,
-            is_bot,
-            pos: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
-            prev: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
-            vel: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
-            yaw: 0.0,
-            pitch: 0.0,
-            prev_yaw: 0.0,
-            prev_pitch: 0.0,
-            on_ground: false,
-            h_collide: false,
-            sprinting: false,
-            want_sprint: false,
-            sneaking: false,
-            chat_typing: false,
-            sneak_truce: false,
-            input: Input::default(),
-            act: Actions::default(),
-            slot: 0,
-            hotbar: DEFAULT_HOTBAR,
-            block: id_of(PLACE_BLOCK),
-            kill_msg: 0,
-            jump_ticks: 0,
-            fall_distance: 0.0,
-            step_distance: 0.0,
-            hurt_time: 0,
-            hurt_anim: 0,
-            health: 20.0,
-            fire: 0,
-            regen: 0,
-            kills: 0,
-            deaths: 0,
-            kill_streak: 0,
-            death_streak: 0,
-            stats: PlayerStats::default(),
-            pearls: START_PEARLS,
-            arrows: START_ARROWS,
-            plate: None,
-            bow_ticks: -1,
-            use_delay: 0,
-            swing_tick: -100,
-            last_attacker: None,
-            last_attack_time: -1000,
-            airborne_cause: None,
-            alive: true,
-            respawn_at: 0,
-            action_target: None,
-            pending_target: None,
-            queue: VecDeque::new(),
-            input_ack: 0,
-            movement_epoch: 0,
-            starved: 0,
-            place_seq: 0,
-            place_ack: 0,
-            lag_credit: 0,
-            ping: 0.0,
-            parkour: false,
-            minecart: None,
-            effects: Vec::new(),
-        }
-    }
-
-    pub(crate) fn visible_to(&self, viewer: Option<&Self>) -> bool {
-        viewer.is_some_and(|p| p.id == self.id)
-            || if self.spectator { viewer.is_some_and(|p| p.spectator && p.admin) } else { !self.invisible }
-    }
-
-    pub(crate) fn hidden(&self) -> bool { self.invisible || self.spectator }
-
-    pub fn display_name(&self) -> String {
-        self.rank.as_ref().map_or_else(|| self.name.clone(), |rank| rank.display(&self.name))
-    }
-
-    pub fn eye(&self) -> Vec3 {
-        let height = if self.minecart.is_some() { 1.2 } else if self.sneaking { 1.54 } else { 1.62 };
-        Vec3 { x: self.pos.x, y: self.pos.y + height, z: self.pos.z }
-    }
-
-    pub fn buy_block(&mut self, id: u8) -> bool {
-        let owned = id == id_of("sandstone") || self.stats.unlocked_blocks.contains(&id);
-        if !owned {
-            if self.stats.coins < BLOCK_PRICE { return false; }
-            self.stats.coins -= BLOCK_PRICE;
-            self.stats.unlocked_blocks.push(id);
-        }
-        self.block = id;
-        true
-    }
-
-    pub fn buy_kill_msg(&mut self, category: u8) -> bool {
-        if category < 1 || category > KILL_MSG_CATEGORIES { return false; }
-        if !self.stats.unlocked_kill_msgs.contains(&category) {
-            if self.stats.coins < KILL_MSG_PRICE { return false; }
-            self.stats.coins -= KILL_MSG_PRICE;
-            self.stats.unlocked_kill_msgs.push(category);
-        }
-        self.kill_msg = category;
-        true
-    }
-
-    pub fn effect(&self, name: &str) -> Option<i32> {
-        self.effects.iter().find(|e| e.0 == name).map(|e| e.2)
-    }
-
-    pub fn look(&self) -> Vec3 {
-        let cp = self.pitch.cos();
-        Vec3 { x: -self.yaw.sin() * cp, y: -self.pitch.sin(), z: self.yaw.cos() * cp }
-    }
-}
-
+#[path = "../kbffa/bot.rs"]
 mod bot;
+#[path = "../kbffa/arena.rs"]
+mod arena;
+#[path = "../kbffa/items.rs"]
+mod arena_items;
+#[path = "../parkour/session.rs"]
+mod parkour_session;
 
 #[derive(Clone, Copy)]
 enum AirborneCause {
@@ -399,17 +161,6 @@ impl GameEvent {
     }
 }
 
-struct MapVote {
-    id: u64,
-    eligible: HashSet<u64>,
-    ballots: HashMap<u64, bool>,
-    deadline: Instant,
-}
-
-fn required_map_votes(players: usize) -> usize {
-    (players * 3).div_ceil(5)
-}
-
 #[derive(serde::Deserialize, serde::Serialize)]
 struct ArenaBlockEdit { x: i32, y: i32, z: i32, id: u16 }
 
@@ -453,8 +204,7 @@ impl Game {
         let (_, spawn) = build_map(&mut world, 0);
         let spawn_platform = Self::find_spawn_platform(&world, &spawn);
         let (parkour, parkour_meta) = build_parkour();
-        let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
-        let mcf = Mcf::new(&json(PARKOUR_PACKS), &json(PARKOUR_JSON), &json(PARKOUR_STATE), parkour.data.clone());
+        let mcf = parkour_session::new_runtime(&parkour);
         let now = Instant::now();
         Game {
             world,
@@ -496,72 +246,6 @@ impl Game {
         self.players.insert(id, p);
         self.events.push(GameEvent { kind: "chat".to_string(), id: None, victim: None, killer: None, sound: None, power: None, text: Some(format!("\u{a7}e{} joined the game", name)), world: Some(false), ..Default::default() });
         id
-    }
-
-    fn save_progress(&mut self, id: u64) {
-        let Some(p) = self.players.get(&id).filter(|p| p.parkour && !p.spectator) else {
-            return;
-        };
-        let key = p.progress_key.clone();
-        let mut store = self.progress.lock().unwrap();
-        let old = store.data.get(&key);
-        let pos = if p.alive && p.pos.y >= 0.0 {
-            Some((p.pos.x, p.pos.y, p.pos.z, p.yaw, p.pitch))
-        } else {
-            old.and_then(|s| s.pos)
-        };
-        let mut tags: Vec<String> = self.mcf.ptags.get(&id).map(|t| t.iter().cloned().collect()).unwrap_or_default();
-        tags.sort();
-        let mut next = crate::progress::Saved {
-            revision: old.map_or(0, |s| s.revision),
-            velocity: if p.alive && p.pos.y >= 0.0 { Some((p.vel.x, p.vel.y, p.vel.z)) } else { None },
-            pos,
-            spawn: self.mcf.spawn_of(id),
-            tags,
-            mode: self.mcf.pmode.get(&id).cloned(),
-            elytra: self.mcf.pelytra.contains(&id),
-            scores: self.mcf.scores.iter().filter_map(|(o, m)| m.get(&p.name).map(|v| (o.clone(), *v))).collect(),
-        };
-        if old != Some(&next) {
-            next.revision = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() as u64).max(next.revision + 1);
-            if let Some(writer) = &p.progress_writer { writer.send_replace(Some(next.clone())); }
-            store.data.insert(key, next);
-            store.dirty = true;
-        }
-    }
-
-    fn restore_progress(&mut self, id: u64) {
-        let Some(name) = self.players.get(&id).map(|p| p.name.clone()) else {
-            return;
-        };
-        let Some(saved) = self.progress.lock().unwrap().data.get(&self.players[&id].progress_key).cloned() else {
-            return;
-        };
-        self.mcf.ptags.insert(id, saved.tags.into_iter().collect());
-        if let Some(mode) = saved.mode {
-            self.mcf.pmode.insert(id, mode);
-        }
-        if let Some(spawn) = saved.spawn {
-            self.mcf.pspawn.insert(id, spawn);
-        }
-        if saved.elytra {
-            self.mcf.pelytra.insert(id);
-        }
-        for (objective, value) in saved.scores {
-            self.mcf.set_score(&objective, &name, value);
-        }
-        let resume = saved.pos.or_else(|| saved.spawn.map(|(x,y,z,yaw,pitch)| (x,y,z,yaw.to_radians(),pitch.to_radians())));
-        if let (Some((x, y, z, yaw, pitch)), Some(p)) = (resume, self.players.get_mut(&id)) {
-            p.pos = Vec3 { x, y, z };
-            p.fall_distance = 0.0;
-            p.prev = p.pos;
-            if let Some((vx, vy, vz)) = saved.velocity { p.vel = Vec3 { x: vx, y: vy, z: vz }; }
-            p.yaw = yaw;
-            p.pitch = pitch;
-            p.prev_yaw = yaw;
-            p.prev_pitch = pitch;
-            self.events.push(crate::mcf::tp_event(id, (x, y, z), yaw, pitch));
-        }
     }
 
     pub fn remove_player(&mut self, id: u64) {
@@ -719,140 +403,8 @@ impl Game {
         Ok(())
     }
 
-    pub fn align_to_clock(&mut self) {
-        let clock = clock_secs();
-        self.map_revision = ((clock / ROTATION_SECS) as u64).saturating_sub(1);
-        self.change_map();
-        self.next_rotation = Instant::now() + rotation_remaining(clock);
-        self.arena_event_start = self.next_rotation - arena_event::START_DELAY;
-    }
-
-    pub(crate) fn change_map(&mut self) {
-        self.map_vote = None;
-        self.arena_event = None;
-        self.clear_bot_banter();
-        self.map_revision += 1;
-        let (name, spawn) = build_map(&mut self.world, self.map_revision as usize);
-        self.spawn_platform = Self::find_spawn_platform(&self.world, &spawn);
-        self.apply_arena_edits();
-        self.spawn = spawn;
-        let now = Instant::now();
-        self.next_rotation = now + Duration::from_secs(600);
-        self.arena_event_start = now + arena_event::START_DELAY;
-        self.placed.clear();
-        self.arrows.clear();
-        self.pearls.clear();
-        self.plates.clear();
-        let mut players = std::mem::take(&mut self.players);
-        for player in players.values_mut() {
-            if let Some((false, _)) = player.spectator_origin {
-                player.spectator_origin = Some((false, self.spawn));
-            }
-            if player.parkour {
-                continue;
-            }
-            self.respawn(player);
-            player.pos.x = self.spawn.x;
-            player.pos.z = self.spawn.z;
-            player.prev = player.pos;
-            player.plate = None;
-            player.queue.clear();
-            player.act = Actions::default();
-            player.input = Input::default();
-            player.pending_target = None;
-            player.action_target = None;
-        }
-        self.players = players;
-        self.world_chat(false, format!("Map changed to {name}"));
-    }
-
-    fn arena_voter(player: &Player) -> bool {
-        !player.parkour && !player.is_bot && !player.hidden()
-    }
-
-    fn check_map_vote(&mut self) {
-        let Some(vote) = &self.map_vote else { return; };
-        let reason = if Instant::now() >= vote.deadline {
-            "Map vote expired."
-        } else if self.players.values().filter(|p| Self::arena_voter(p)).count() != vote.eligible.len()
-            || vote.eligible.iter().any(|id| !self.players.get(id).is_some_and(Self::arena_voter))
-        {
-            "Map vote canceled because the arena roster changed. Use /changemap to start a new one."
-        } else {
-            return;
-        };
-        self.map_vote = None;
-        self.world_chat(false, reason.into());
-    }
-
-    pub(crate) fn map_vote_command(&mut self, id: u64, text: &str) -> Option<Option<&'static str>> {
-        let mut words = text.split_whitespace();
-        if !words.next()?.eq_ignore_ascii_case("/changemap") { return None; }
-        if words.next().is_some() { return Some(Some("Usage: /changemap")); }
-        let Some(player) = self.players.get(&id) else { return Some(None); };
-        if player.admin && player.creative {
-            self.change_map();
-            return Some(None);
-        }
-        if !Self::arena_voter(player) {
-            return Some(Some("Map votes are available to visible players in the KBFFA arena."));
-        }
-        self.check_map_vote();
-        if self.map_vote.is_some() {
-            return Some(Some("A map vote is already open."));
-        }
-        let eligible: HashSet<_> = self.players.values().filter(|p| Self::arena_voter(p)).map(|p| p.id).collect();
-        if eligible.len() == 1 {
-            self.change_map();
-            return Some(None);
-        }
-        let required = required_map_votes(eligible.len());
-        let name = &self.players[&id].name;
-        self.world_chat(false, format!("Map vote started by {name}. {required} yes votes required in 30 seconds."));
-        self.next_vote_id += 1;
-        self.map_vote = Some(MapVote {
-            id: self.next_vote_id,
-            eligible,
-            ballots: HashMap::new(),
-            deadline: Instant::now() + Duration::from_secs(30),
-        });
-        Some(None)
-    }
-
-    pub(crate) fn open_map_vote(&self) -> Option<u64> {
-        self.map_vote.as_ref().map(|vote| vote.id)
-    }
-
-    pub(crate) fn cast_map_vote(&mut self, id: u64, vote_id: u64, yes: bool) -> Option<&'static str> {
-        self.check_map_vote();
-        let Some(vote) = self.map_vote.as_mut().filter(|vote| vote.id == vote_id) else {
-            return Some("That map vote has ended.");
-        };
-        if !vote.eligible.contains(&id) { return Some("You cannot vote in this map vote."); }
-        if vote.ballots.contains_key(&id) { return Some("You already voted."); }
-        vote.ballots.insert(id, yes);
-        let count = vote.ballots.values().filter(|&&yes| yes).count();
-        let required = required_map_votes(vote.eligible.len());
-        let remaining = vote.eligible.len() - vote.ballots.len();
-        if count + remaining < required {
-            self.map_vote = None;
-            self.world_chat(false, "Map vote failed. At least 60% of the arena must vote yes.".into());
-            return None;
-        }
-        self.world_chat(false, format!("\u{a7}eMap vote: {count}/{required} yes required."));
-        if count >= required { self.change_map(); }
-        None
-    }
-
     pub fn update(&mut self) {
-        if std::time::Instant::now() >= self.next_rotation {
-            self.change_map();
-            let mut remaining = rotation_remaining(clock_secs());
-            if remaining < Duration::from_secs(30) {
-                remaining += Duration::from_secs(ROTATION_SECS as u64);
-            }
-            self.next_rotation = Instant::now() + remaining;
-        }
+        self.tick_arena_rotation();
         self.check_map_vote();
         ArenaEvent::update(&mut self.arena_event, Instant::now(), self.arena_event_start);
         self.time += 1;
@@ -873,43 +425,6 @@ impl Game {
         self.update_pearls();
         self.expire();
         self.tick_parkour();
-    }
-
-    fn parkour_env<R>(&mut self, f: impl FnOnce(&mut Mcf, &mut Env) -> R) -> R {
-        let mut env = Env { players: &mut self.players, world: &mut self.parkour, events: &mut self.events };
-        f(&mut self.mcf, &mut env)
-    }
-
-    pub(crate) fn sync_parkour_player(&mut self, id: u64) {
-        if self.players.get(&id).is_some_and(|p| p.parkour) {
-            self.parkour_env(|mcf, env| mcf.full_sync(env, id));
-        }
-    }
-
-    fn tick_parkour(&mut self) {
-        if !self.players.values().any(|p| p.parkour) {
-            return;
-        }
-        // Level 1 starts directly above the boundary with level 20. Reject the
-        // shortcut before the datapack can assign the level 20 checkpoint.
-        let bypasses: Vec<_> = self.players.values().filter(|p| {
-            p.parkour && p.alive && !p.spectator && !p.creative
-                && !self.mcf.ptags.get(&p.id).is_some_and(|tags| tags.contains("training_mode"))
-                && self.mcf.score("level", &p.name).unwrap_or(0) < 19
-                && p.pos.y >= 0.0 && p.pos.x + 0.3 > -138.0 && p.pos.x - 0.3 < -118.0
-                && p.pos.z + 0.3 > 868.0 && p.pos.z - 0.3 < 888.0
-        }).map(|p| p.id).collect();
-        for id in bypasses { self.fall(id); }
-        self.parkour_env(|mcf, env| {
-            mcf.run_tick(env);
-            mcf.delta_sync(env);
-        });
-        if self.time % 5 == 0 {
-            let ids: Vec<u64> = self.players.values().filter(|p| p.parkour).map(|p| p.id).collect();
-            for id in ids {
-                self.save_progress(id);
-            }
-        }
     }
 
     fn tick_player(&mut self, id: u64) {
@@ -1804,50 +1319,11 @@ impl Game {
         true
     }
 
-    pub(crate) fn load_arena_edits(&mut self, json: &str) -> serde_json::Result<()> {
-        let saves: Vec<SavedArenaEdits> = serde_json::from_str(json)?;
-        for save in saves {
-            let edits = self.arena_edits.entry(save.arena).or_default();
-            for block in save.blocks {
-                if (block.id == 0 || crate::world::arena_palette().contains(&block.id))
-                    && (-self.world.ox..self.world.sx - self.world.ox).contains(&block.x)
-                    && (0..self.world.sy).contains(&block.y)
-                    && (-self.world.oz..self.world.sz - self.world.oz).contains(&block.z)
-                {
-                    edits.insert((block.x, block.y, block.z), block.id);
-                }
-            }
-        }
-        self.apply_arena_edits();
-        Ok(())
-    }
-
-    fn apply_arena_edits(&mut self) {
-        if let Some(edits) = self.arena_edits.get(&crate::world::arena_index(self.map_revision)) {
-            for (&(x, y, z), &block) in edits { self.world.set(x, y, z, block); }
-        }
-    }
-
-    pub(crate) fn arena_edits_json(&self) -> serde_json::Result<String> {
-        let mut saves: Vec<_> = self.arena_edits.iter().map(|(&arena, edits)| {
-            let mut blocks: Vec<_> = edits.iter().map(|(&(x, y, z), &id)| ArenaBlockEdit { x, y, z, id }).collect();
-            blocks.sort_unstable_by_key(|block| (block.x, block.y, block.z));
-            SavedArenaEdits { arena, blocks }
-        }).collect();
-        saves.sort_unstable_by_key(|save| save.arena);
-        serde_json::to_string_pretty(&saves)
-    }
-
-    pub fn arena_edit_positions(&self) -> impl Iterator<Item = &(i32, i32, i32)> {
-        self.arena_edits.get(&crate::world::arena_index(self.map_revision))
-            .into_iter().flat_map(|edits| edits.keys())
-    }
-
     pub fn editor_palette(&self, parkour: bool) -> Vec<u16> {
         if parkour {
             (1..self.parkour_meta.palette.len() as u16).collect()
         } else {
-            crate::world::arena_palette().collect()
+            crate::kbffa::maps::arena_palette().collect()
         }
     }
 
@@ -1856,7 +1332,7 @@ impl Game {
         let valid = if p.parkour {
             block > 0 && usize::from(block) < self.parkour_meta.palette.len()
         } else {
-            crate::world::arena_palette().contains(&block)
+            crate::kbffa::maps::arena_palette().contains(&block)
         };
         if !valid { return None; }
         let slot = p.creative_slots.iter().position(|&id| id == block)
@@ -1903,335 +1379,11 @@ impl Game {
         } else {
             self.world.set(x, y, z, block);
             self.placed.remove(&(x, y, z));
-            let old = self.arena_edits.entry(crate::world::arena_index(self.map_revision))
+            let old = self.arena_edits.entry(crate::kbffa::maps::arena_index(self.map_revision))
                 .or_default().insert((x, y, z), block);
             self.arena_edits_dirty |= old != Some(block);
         }
         None
-    }
-
-    fn place_block(&mut self, id: u64) -> bool {
-        let hit = match self.target(id) {
-            Some(h) => h,
-            None => return false,
-        };
-        let x = hit.x + hit.nx;
-        let y = hit.y + hit.ny;
-        let z = hit.z + hit.nz;
-        if !self.can_place(x, y, z) || self.in_spawn_build_zone(x, y, z) {
-            return false;
-        }
-        let block_id = self.players.get(&id).unwrap().block;
-        self.world.set(x, y, z, block_id as u16);
-        self.placed.insert((x, y, z), self.time + BLOCK_LIFETIME);
-        let p = self.players.get_mut(&id).unwrap();
-        p.stats.blocks_placed += 1;
-        self.events.push(GameEvent {
-            kind: "block_place".to_string(),
-            id: Some(id),
-            victim: None,
-            killer: None,
-            sound: Some(sound_of(block_id).to_string()),
-            power: None,
-            text: None,
-            ..Default::default()
-        });
-        true
-    }
-
-    fn place_plate(&mut self, id: u64) {
-        if self.players.get(&id).unwrap().plate.is_some() {
-            self.events.push(GameEvent::simple("plate_cd", id));
-            return;
-        }
-        let hit = match self.target(id) {
-            Some(h) if h.ny == 1 => h,
-            _ => return,
-        };
-        let (x, y, z) = (hit.x, hit.y + 1, hit.z);
-        if in_ad_zone(x, y, z) || self.in_spawn_build_zone(x, y, z)
-            || self.world.get(x, y, z) != 0 || self.plates.iter().any(|pl| pl.x == x && pl.y == y && pl.z == z) {
-            return;
-        }
-        let plate_id = self.next_entity_id;
-        self.next_entity_id += 1;
-        self.plates.push(Plate { id: plate_id, x, y, z, owner: id, expire: self.time + PLATE_LIFETIME });
-        let p = self.players.get_mut(&id).unwrap();
-        p.plate = Some(plate_id);
-        p.swing_tick = self.time;
-        self.events.push(GameEvent::simple("plate_place", id));
-    }
-
-    fn update_plates(&mut self) {
-        let launch_speed = if self.arena_event == Some(ArenaEvent::SuperLaunchPlates) { PLATE_LAUNCH_VY * 1.35 } else { PLATE_LAUNCH_VY };
-        let mut i = self.plates.len();
-        while i > 0 {
-            i -= 1;
-            let (px, py, pz, expire, owner, plate_id) = {
-                let pl = &self.plates[i];
-                (pl.x, pl.y, pl.z, pl.expire, pl.owner, pl.id)
-            };
-            if self.time >= expire || !self.world.is_solid(px, py - 1, pz) {
-                self.plates.remove(i);
-                if let Some(o) = self.players.get_mut(&owner) {
-                    if o.plate == Some(plate_id) {
-                        o.plate = None;
-                    }
-                }
-                continue;
-            }
-            let mut launched = Vec::new();
-            for (qid, q) in &self.players {
-                if !q.alive || q.hidden() || q.parkour {
-                    continue;
-                }
-                let b = player_box(&q.pos, 0.0);
-                if b.min_x < px as f64 + 0.875
-                    && b.max_x > px as f64 + 0.125
-                    && b.min_z < pz as f64 + 0.875
-                    && b.max_z > pz as f64 + 0.125
-                    && b.min_y < py as f64 + 0.25
-                    && b.max_y > py as f64
-                {
-                    launched.push(*qid);
-                }
-            }
-            for qid in launched {
-                let q = self.players.get_mut(&qid).unwrap();
-                q.vel.y = launch_speed;
-                q.on_ground = false;
-                q.airborne_cause = (owner != qid).then_some((AirborneCause::Plate(owner), self.time, q.movement_epoch));
-                self.events.push(GameEvent::simple("launch", qid));
-            }
-        }
-    }
-
-    fn shoot(&mut self, id: u64) {
-        let (bow_ticks, arrows, yaw, eye, look) = {
-            let p = self.players.get(&id).unwrap();
-            (p.bow_ticks, p.arrows, p.yaw, p.eye(), p.look())
-        };
-        let mut f = bow_ticks as f64 / 20.0;
-        f = (f * f + f * 2.0) / 3.0;
-        if f < 0.1 {
-            return;
-        }
-        if f > 1.0 {
-            f = 1.0;
-        }
-        if !INFINITE_ARROWS {
-            if arrows <= 0 {
-                return;
-            }
-            self.players.get_mut(&id).unwrap().arrows -= 1;
-        }
-        let sp = f * 3.0;
-        let pos = Vec3 { x: eye.x - yaw.cos() * 0.16, y: eye.y - 0.1, z: eye.z - yaw.sin() * 0.16 };
-        let vel = Vec3 {
-            x: (look.x + gauss() * 0.0075) * sp,
-            y: (look.y + gauss() * 0.0075) * sp,
-            z: (look.z + gauss() * 0.0075) * sp,
-        };
-        let eid = self.next_entity_id;
-        self.next_entity_id += 1;
-        self.arrows.push(Projectile { id: eid, pos, prev: pos, vel, owner: id, age: 0, stuck: false, stuck_ticks: 0 });
-        self.events.push(GameEvent { kind: "bow_shoot".to_string(), id: Some(id), victim: None, killer: None, sound: None, power: Some(f), text: None, ..Default::default() });
-        self.players.get_mut(&id).unwrap().swing_tick = self.time;
-    }
-
-    fn pearl_origin(eye: Vec3, yaw: f64) -> Vec3 {
-        Vec3 { x: eye.x - yaw.cos() * 0.16, y: eye.y - 0.1, z: eye.z - yaw.sin() * 0.16 }
-    }
-
-    fn throw_pearl(&mut self, id: u64) {
-        let (pearls, yaw, eye, look) = {
-            let p = self.players.get(&id).unwrap();
-            (p.pearls, p.yaw, p.eye(), p.look())
-        };
-        if pearls <= 0 {
-            return;
-        }
-        self.players.get_mut(&id).unwrap().pearls -= 1;
-        let pos = Self::pearl_origin(eye, yaw);
-        let vel = Vec3 {
-            x: (look.x + gauss() * 0.0075) * PEARL_SPEED,
-            y: (look.y + gauss() * 0.0075) * PEARL_SPEED,
-            z: (look.z + gauss() * 0.0075) * PEARL_SPEED,
-        };
-        let eid = self.next_entity_id;
-        self.next_entity_id += 1;
-        self.pearls.push(Projectile { id: eid, pos, prev: pos, vel, owner: id, age: 0, stuck: false, stuck_ticks: 0 });
-        let p = self.players.get_mut(&id).unwrap();
-        p.stats.pearls_thrown += 1;
-        p.swing_tick = self.time;
-        self.events.push(GameEvent::simple("pearl_throw", id));
-    }
-
-    fn sweep(&self, pr: &Projectile, sp: f64, dx: f64, dy: f64, dz: f64) -> (Option<crate::raycast::RayHit>, f64, Option<u64>) {
-        let bh = raycast_blocks(&self.world, pr.pos.x, pr.pos.y, pr.pos.z, dx, dy, dz, sp);
-        let mut bt = bh.as_ref().map(|h| h.t).unwrap_or(sp);
-        let mut who = None;
-        for (qid, q) in &self.players {
-            if !q.alive || q.hidden() || q.parkour || (*qid == pr.owner && pr.age < 5) {
-                continue;
-            }
-            if let Some(t) = ray_box(pr.pos.x, pr.pos.y, pr.pos.z, dx, dy, dz, &player_box(&q.pos, 0.3), bt) {
-                if t <= bt {
-                    who = Some(*qid);
-                    bt = t;
-                }
-            }
-        }
-        (bh, bt, who)
-    }
-
-    fn update_arrows(&mut self) {
-        let mut i = self.arrows.len();
-        while i > 0 {
-            i -= 1;
-            self.arrows[i].prev = self.arrows[i].pos;
-            if self.arrows[i].stuck {
-                self.arrows[i].stuck_ticks += 1;
-                if self.arrows[i].stuck_ticks > ARROW_STAY_TICKS {
-                    self.arrows.remove(i);
-                }
-                continue;
-            }
-            self.arrows[i].age += 1;
-            let v = self.arrows[i].vel;
-            let sp = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
-            if sp < 1e-6 {
-                let a = &mut self.arrows[i];
-                a.stuck = true;
-                a.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-                continue;
-            }
-            let (dx, dy, dz) = (v.x / sp, v.y / sp, v.z / sp);
-            let (bh, bt, who) = self.sweep(&self.arrows[i], sp, dx, dy, dz);
-            if who.is_some() || bh.is_some() {
-                let a = &self.arrows[i];
-                let owner = a.owner;
-                let impact = Vec3 { x: a.pos.x + dx * bt, y: a.pos.y + dy * bt, z: a.pos.z + dz * bt };
-                let splash = self.arena_event == Some(ArenaEvent::SplashArrows);
-                if let Some(victim) = who {
-                    if self.hit_from(victim, owner, splash.then_some(impact)) && owner != victim {
-                        self.events.push(GameEvent::simple("arrow_hit_player", owner));
-                    }
-                    self.arrows.remove(i);
-                } else {
-                    let a = &mut self.arrows[i];
-                    a.pos = impact;
-                    a.stuck = true;
-                    a.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
-                    self.events.push(GameEvent::simple("arrow_hit", owner));
-                }
-                if splash {
-                    self.arrow_splash(impact, owner, who);
-                }
-                continue;
-            }
-            let a = &mut self.arrows[i];
-            a.pos.x += a.vel.x;
-            a.pos.y += a.vel.y;
-            a.pos.z += a.vel.z;
-            a.vel.x *= 0.99;
-            a.vel.y = a.vel.y * 0.99 - 0.05;
-            a.vel.z *= 0.99;
-            if a.pos.y < VOID_Y - 30.0 {
-                self.arrows.remove(i);
-            }
-        }
-    }
-
-    fn arrow_splash(&mut self, impact: Vec3, owner: u64, direct_hit: Option<u64>) {
-        self.events.push(GameEvent {
-            kind: "arrow_splash".into(),
-            world: Some(false),
-            extra: Some(serde_json::json!([impact.x, impact.y, impact.z])),
-            ..Default::default()
-        });
-        let targets: Vec<u64> = self.players.values().filter(|p| {
-            p.id != owner && Some(p.id) != direct_hit && p.alive && !p.hidden() && !p.parkour && !p.creative
-                && (p.pos.x - impact.x).abs() <= 2.0
-                && (p.pos.z - impact.z).abs() <= 2.0
-                && (p.pos.y + PH / 2.0 - impact.y).abs() <= 2.0
-        }).map(|p| p.id).collect();
-        for target in targets {
-            self.hit_from(target, owner, Some(impact));
-        }
-    }
-
-    fn update_pearls(&mut self) {
-        let mut i = self.pearls.len();
-        while i > 0 {
-            i -= 1;
-            self.pearls[i].prev = self.pearls[i].pos;
-            self.pearls[i].age += 1;
-            let v = self.pearls[i].vel;
-            let sp = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
-            if sp < 1e-6 {
-                self.pearls.remove(i);
-                continue;
-            }
-            let (dx, dy, dz) = (v.x / sp, v.y / sp, v.z / sp);
-            let (bh, bt, who) = self.sweep(&self.pearls[i], sp, dx, dy, dz);
-            if who.is_some() || bh.is_some() {
-                let owner = self.pearls[i].owner;
-                let pos = self.pearls[i].pos;
-                let pt = Vec3 { x: pos.x + dx * bt, y: pos.y + dy * bt, z: pos.z + dz * bt };
-                if let Some(w) = who {
-                    if w != owner {
-                        self.hit(w, owner);
-                    }
-                }
-                let alive = self.players.get(&owner).map(|o| o.alive).unwrap_or(false);
-                if alive {
-                    let normal = if who.is_none() { bh.map(|h| (h.nx, h.ny, h.nz)) } else { None };
-                    self.teleport(owner, pt, normal);
-                }
-                self.pearls.remove(i);
-                continue;
-            }
-            let pr = &mut self.pearls[i];
-            pr.pos.x += pr.vel.x;
-            pr.pos.y += pr.vel.y;
-            pr.pos.z += pr.vel.z;
-            pr.vel.x *= PEARL_DRAG;
-            pr.vel.y = pr.vel.y * PEARL_DRAG - PEARL_GRAVITY;
-            pr.vel.z *= PEARL_DRAG;
-            if pr.pos.y < VOID_Y - 40.0 || pr.age > 300 {
-                self.pearls.remove(i);
-            }
-        }
-    }
-
-    fn teleport(&mut self, id: u64, pt: Vec3, n: Option<(i32, i32, i32)>) {
-        let mut x = pt.x;
-        let mut y = pt.y;
-        let mut z = pt.z;
-        if let Some((nx, ny, nz)) = n {
-            if (ny as f64).abs() < 0.5 {
-                x += nx as f64 * 0.31;
-                z += nz as f64 * 0.31;
-            } else if ny < 0 {
-                y -= 1.8;
-            }
-        }
-        let p = self.players.get_mut(&id).unwrap();
-        p.movement_epoch = p.movement_epoch.wrapping_add(1);
-        p.airborne_cause = Some((AirborneCause::Pearl, self.time, p.movement_epoch));
-        p.pos.x = x;
-        p.pos.y = y;
-        p.pos.z = z;
-        for _ in 0..80 {
-            if !overlaps_solid(&self.world, &player_box(&p.pos, 0.0)) {
-                break;
-            }
-            p.pos.y += 0.1;
-        }
-        p.fall_distance = 0.0;
-        p.prev = p.pos;
-        self.events.push(GameEvent::simple("teleport", id));
     }
 
     fn kill(&mut self, id: u64) {
@@ -2526,7 +1678,7 @@ mod tests {
         let mut game = Game::new();
         let id = game.add_player("Editor".into());
         game.players.get_mut(&id).unwrap().pos = Vec3 { x: 0.5, y: 150.0, z: 0.5 };
-        let block = crate::world::arena_palette().next().unwrap();
+        let block = crate::kbffa::maps::arena_palette().next().unwrap();
         game.world.set(0, 151, 3, block);
         game.world.set(0, 151, 4, block);
         game.edit_map(id, "break", 0.0, 0.0, 0);
@@ -2543,12 +1695,12 @@ mod tests {
         ));
         game.edit_map(id, "place", 0.0, 0.0, 0);
         assert_eq!(game.world.get(0, 151, 3), block);
-        let replacement = crate::world::arena_palette().nth(1).unwrap();
+        let replacement = crate::kbffa::maps::arena_palette().nth(1).unwrap();
         assert_eq!(game.select_editor_block(id, replacement, 0), Some((1, replacement)));
         assert_eq!(game.players[&id].creative_slots[..2], [block, replacement]);
         game.edit_map(id, "replace", 0.0, 0.0, 1);
         assert_eq!(game.world.get(0, 151, 3), replacement);
-        while crate::world::arena_index(game.map_revision + 1) != 0 { game.change_map(); }
+        while crate::kbffa::maps::arena_index(game.map_revision + 1) != 0 { game.change_map(); }
         game.change_map();
         assert_eq!(game.world.get(0, 151, 3), replacement);
     }
@@ -2785,7 +1937,7 @@ mod tests {
     #[test]
     fn saved_arena_edits_survive_restart_and_rotation() {
         let mut game = Game::new();
-        game.load_arena_edits(include_str!("../../data/arena-edits.json")).unwrap();
+        game.load_arena_edits(include_str!("../../../data/arena-edits.json")).unwrap();
         let json = game.arena_edits_json().unwrap();
         let mut restarted = Game::new();
         restarted.load_arena_edits(&json).unwrap();

@@ -27,7 +27,7 @@ export function setupAccount(label, error, onUser, confirmSignOut) {
     }
     const [app, auth, config] = await Promise.all([
       import(sdk + 'firebase-app.js'), import(sdk + 'firebase-auth.js'),
-      fetch('/src/firebase-config.json').then(r => r.json())
+      fetch('/src/common/firebase-config.json').then(r => r.json())
     ])
     authApi = auth
     account = auth.getAuth(app.initializeApp(config))

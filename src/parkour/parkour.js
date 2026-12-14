@@ -1,5 +1,5 @@
-import { BLOCK_DEFS } from '../blocks.js'
-import { OPACITY } from '../light.js'
+import { BLOCK_DEFS } from '../common/blocks.js'
+import { OPACITY } from '../common/light.js'
 
 let cached = null
 

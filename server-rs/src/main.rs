@@ -1,21 +1,9 @@
-mod account;
-mod admin;
-mod cloud;
+mod common;
+mod kbffa;
+mod parkour;
 
-mod analytics;
-mod moderation;
-mod notify;
-mod blocks;
-mod config;
-mod game;
-mod mcf;
-mod physics;
-mod progress;
-mod raycast;
-mod serialize;
-mod stats;
-mod local_accounts;
-mod world;
+use common::{account, admin, analytics, blocks, cloud, config, game, local_accounts, moderation, notify, physics, raycast, serialize, stats, world};
+use parkour::{mcf, progress};
 
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::Full;
@@ -594,7 +582,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             let resume_token = format!("{:032x}", rand::random::<u128>());
             let joined = json!({ "type": "joined", "resume": resume_token, "server": server_id, "playerId": id, "name": name,
                 "accountId": account, "stats": saved, "admin": admin, "expiresAt": expires_at_ms,
-                "arenaVersion": world::arena_version() }).to_string().into();
+                "arenaVersion": crate::kbffa::maps::arena_version() }).to_string().into();
             if tx.try_send(joined).is_err() {
                 g.remove_player(id);
                 return;

@@ -1,9 +1,10 @@
 use super::*;
 use rand::seq::IteratorRandom;
 
+#[path = "bot/voice.rs"]
 mod voice;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 use voice::{chat_topic, specialist, Topic, VOICES};
 
 const NAME: &str = "Jason";
@@ -1769,10 +1770,10 @@ mod tests {
             assert!(
                 moved,
                 "Jason did not patrol arena {}",
-                crate::world::arena_index(game.map_revision)
+                crate::kbffa::maps::arena_index(game.map_revision)
             );
             game.change_map();
-            if crate::world::arena_index(game.map_revision) == 0 {
+            if crate::kbffa::maps::arena_index(game.map_revision) == 0 {
                 break;
             }
         }
@@ -2246,7 +2247,7 @@ mod tests {
                 failed.push(map);
             }
             game.change_map();
-            if crate::world::arena_index(game.map_revision) == 0 {
+            if crate::kbffa::maps::arena_index(game.map_revision) == 0 {
                 break;
             }
         }

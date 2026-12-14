@@ -1,6 +1,6 @@
 import * as THREE from 'three'
-import { makeBitmapTextCanvas, textWidth } from './bitmapfont.js'
-import { inAdZone } from './config.js'
+import { makeBitmapTextCanvas, textWidth } from '../common/bitmapfont.js'
+import { inAdZone } from '../common/config.js'
 
 const MIN_BOUNTY = 101
 const copiesFor = (bounty) => bounty >= 2000 ? 20 : bounty >= 1000 ? 15 : bounty >= 500 ? 10 : 5

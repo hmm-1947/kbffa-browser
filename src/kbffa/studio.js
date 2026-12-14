@@ -1,6 +1,6 @@
-import { raycastBlocks } from './raycast.js'
+import { raycastBlocks } from '../common/raycast.js'
 import { predictPearl, createDirector } from './director.js'
-import { CONFIG as C } from './config.js'
+import { CONFIG as C } from '../common/config.js'
 
 const NAMES = ['Blaze', 'Nova', 'Viper', 'Echo', 'Frost', 'Rogue', 'Onyx', 'Pixel']
 const SLOT = { stick: 0, bow: 1, pearl: 3, plate: 4, feather: 5 }
