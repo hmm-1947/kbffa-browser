@@ -2229,7 +2229,14 @@ mod tests {
         game.update();
         let cart = game.mcf.ents.iter().find(|e| e.kind == "minecart").expect("button dispenses a cart");
         let cart_id = cart.id;
-        assert!((-135.5..-135.0).contains(&cart.pos.0));
+        let launch_pos = cart.pos;
+        // Allow time for the cart to appear and for the player to aim at it.
+        for _ in 0..80 {
+            game.update();
+            game.events.clear();
+        }
+        let cart = game.mcf.ents.iter().find(|e| e.id == cart_id).expect("cart waits for the rider");
+        assert_eq!(cart.pos, launch_pos);
         let player = game.players.get_mut(&id).unwrap();
         let eye = player.eye();
         let (dx, dy, dz) = (cart.pos.0 - eye.x, cart.pos.1 + 0.3 - eye.y, cart.pos.2 - eye.z);

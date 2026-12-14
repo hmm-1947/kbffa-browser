@@ -293,6 +293,11 @@ impl Mcf {
         }
         let live = self.ents.iter_mut().find(|e| e.id == cart.id);
         if let Some(entity) = live {
+            // Keep the cart on the launch rail until a player boards it.
+            if cart.speed == 0.0 && rider.is_none() {
+                self.level_twenty_one_cart = Some(cart);
+                return;
+            }
             let yaw = cart.advance();
             entity.pos = (cart.pos.x, cart.pos.y, cart.pos.z);
             entity.rot.0 = yaw;
