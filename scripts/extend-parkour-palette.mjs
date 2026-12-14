@@ -23,7 +23,7 @@ const norm = (spec) => {
   const m = spec.match(/^(?:minecraft:)?([a-z0-9_]+)(?:\[(.*?)\])?(?:\{.*)?$/)
   if (!m) return null
   const props = m[2] ? m[2].split(',').map((x) => x.trim()).filter(Boolean).sort() : []
-  if (m[1].endsWith('_button')) {
+  if (m[1] === 'lever' || m[1].endsWith('_button')) {
     const state = Object.fromEntries(props.map(p => p.split('=')))
     return `minecraft:${m[1]}[face=${state.face || 'wall'},facing=${state.facing || 'north'},powered=${state.powered || 'false'}]`
   }
@@ -51,7 +51,7 @@ for (const s of specs) {
 }
 // Keep palette indices stable because the world RLE stores them directly.
 for (const [i, spec] of meta.palette.entries()) {
-  const match = spec.match(/^(minecraft:\w+_button)(?:\[(.*?)\])?$/)
+  const match = spec.match(/^(minecraft:(?:lever|\w+_button))(?:\[(.*?)\])?$/)
   if (!match) continue
   const props = Object.fromEntries((match[2] || '').split(',').filter(Boolean).map(p => p.split('=')))
   const key = powered => `${match[1]}[face=${props.face || 'wall'},facing=${props.facing || 'north'},powered=${powered}]`

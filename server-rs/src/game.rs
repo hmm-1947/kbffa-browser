@@ -3044,6 +3044,71 @@ mod tests {
     }
 
     #[test]
+    fn level_nineteen_lever_moves_the_original_fence_gate_in_three_stages() {
+        let mut game = Game::new();
+        let id = game.add_player("GateRunner".into());
+        game.command(id, "/parkour");
+        for _ in 0..20 {
+            game.update();
+        }
+        let tags = game.mcf.ptags.entry(id).or_default();
+        tags.remove("spawn");
+        tags.insert("ingame".into());
+        game.mcf.set_score("level", "GateRunner", 19);
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x: -111.5, y: 57.0, z: 869.5 };
+        player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let console = game.mcf.ents.iter()
+            .find(|entity| entity.kind == "marker" && entity.name.as_deref() == Some("console"))
+            .unwrap().uuid.clone();
+        assert_eq!(game.mcf.score("lvl19_timer", &console), None);
+
+        let toggle = |game: &mut Game| {
+            let seq = game.time + 1;
+            game.players.get_mut(&id).unwrap().queue.push_back(InputRec {
+                seq,
+                use_click: true,
+                target: Some(BlockTarget { x: -112, y: 57, z: 869, nx: 0, ny: 1, nz: 0 }),
+                ..Default::default()
+            });
+            game.update();
+        };
+        let closed = game.parkour.get(-115, 55, 879);
+        let lever_off = game.parkour.get(-112, 57, 869);
+        let lever_on = game.mcf.block_id("lever[face=floor,facing=south,powered=true]").unwrap();
+        assert_ne!(lever_on, lever_off);
+
+        toggle(&mut game);
+        assert_eq!(game.parkour.get(-112, 57, 869), lever_on);
+        assert_eq!(game.mcf.score("lvl19_timer", &console), Some(1));
+        for tick in 2..=80 {
+            game.update();
+            if [19, 20, 39, 40, 59, 60, 80].contains(&tick) {
+                for (row, opens_at) in [(55, 20), (56, 40), (57, 60)] {
+                    let expected = if tick < opens_at { closed } else { 0 };
+                    assert_eq!(game.parkour.get(-115, row, 879), expected, "opening tick {tick}, row {row}");
+                }
+            }
+        }
+
+        toggle(&mut game);
+        assert_eq!(game.parkour.get(-112, 57, 869), lever_off);
+        assert_eq!(game.mcf.score("lvl19_timer", &console), Some(79));
+        for tick in (0..79).rev() {
+            game.update();
+            if [61, 60, 41, 40, 21, 20, 0].contains(&tick) {
+                for (row, closes_at) in [(55, 20), (56, 40), (57, 60)] {
+                    let expected = if tick <= closes_at { closed } else { 0 };
+                    let width = if row == 57 { 879..=879 } else { 878..=880 };
+                    for z in width {
+                        assert_eq!(game.parkour.get(-115, row, z), expected, "closing tick {tick}, row {row}, z {z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn level_fifteen_scaffolding_allows_entering_climbing_and_descending() {
         let mut game = Game::new();
         let id = game.add_player("ScaffoldRunner".into());
