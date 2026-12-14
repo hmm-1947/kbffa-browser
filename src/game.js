@@ -1,5 +1,5 @@
 import { CONFIG as C, inAdZone } from './config.js'
-import { World } from './world.js'
+import { World, SCAFFOLDING } from './world.js'
 import { BLOCK_DEFS, ID } from './blocks.js'
 import { moveEntity, playerBox, overlapsSolid } from './physics.js'
 import { raycastBlocks, rayBox } from './raycast.js'
@@ -345,7 +345,8 @@ export class Game {
     const inLava = (fluid & 4) !== 0
     const swimming = this.map?.parkour && inWater && !inLava && inp.swim && !p.creative
     if (inWater) p.sneaking = false
-    const climbing = ((flFeet | flBody) & 1) !== 0
+    const scaffolding = (w.flagsAt(bx, Math.floor(p.pos.y), bz) & SCAFFOLDING) !== 0
+    const climbing = scaffolding || ((flFeet | flBody) & 1) !== 0
     const inWeb = ((flFeet | flBody) & 256) !== 0
     const levitation = p.effect('levitation')
     let slip = 1
@@ -411,7 +412,7 @@ export class Game {
       v.x = Math.max(-0.15, Math.min(0.15, v.x))
       v.z = Math.max(-0.15, Math.min(0.15, v.z))
       if (v.y < -0.15) v.y = -0.15
-      if (p.sneaking && v.y < 0) v.y = 0
+      if (p.sneaking && !scaffolding && v.y < 0) v.y = 0
       if (p.hCollide || inp.jump) v.y = 0.2
     }
     if (inWeb) {

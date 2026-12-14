@@ -6,7 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const maps = path.join(root, 'public', 'maps')
 const blocks = JSON.parse(fs.readFileSync(path.join(maps, 'parkour-blocks.json'), 'utf8'))
 
-const F = { CLIMB: 1, WATER: 2, LAVA: 4, SLIME: 8, HONEY: 16, ICE: 32, BLUE_ICE: 64, SOUL: 128, WEB: 256, BERRY: 512, BUBBLE_UP: 1024, BUBBLE_DOWN: 2048, HAY: 4096 }
+const F = { CLIMB: 1, WATER: 2, LAVA: 4, SLIME: 8, HONEY: 16, ICE: 32, BLUE_ICE: 64, SOUL: 128, WEB: 256, BERRY: 512, BUBBLE_UP: 1024, BUBBLE_DOWN: 2048, HAY: 4096, SCAFFOLDING: 8192, SCAFFOLDING_BOTTOM: 16384 }
 const r4 = (v) => Math.round(v * 10000) / 10000
 
 const rotY = (b, deg) => {
@@ -48,7 +48,7 @@ const shapeOf = (s) => {
   if (n === 'iron_bars' || /glass_pane$/.test(n)) return fenceShape(s, 0.0625, 0.0625, 1)
   if (n === 'lily_pad') return [[0.0625, 0, 0.0625, 0.9375, 0.09375, 0.9375]]
   if (/_carpet$/.test(n)) return [[0, 0, 0, 1, 0.0625, 1]]
-  if (n === 'ladder') return []
+  if (n === 'ladder' || n === 'scaffolding') return []
   if (!s.solid) return []
   if (!s.models || !s.models.length) return [[0, 0, 0, 1, 1, 1]]
   const out = []
@@ -66,7 +66,11 @@ const shapeOf = (s) => {
 const flagsOf = (s) => {
   const n = s.name
   let f = 0
-  if (n === 'ladder' || n === 'vine' || n === 'scaffolding' || /(twisting|weeping)_vines|cave_vines/.test(n)) f |= F.CLIMB
+  if (n === 'ladder' || n === 'vine' || /(twisting|weeping)_vines|cave_vines/.test(n)) f |= F.CLIMB
+  if (n === 'scaffolding') {
+    f |= F.SCAFFOLDING
+    if (s.props.bottom === 'true' && Number(s.props.distance) > 0) f |= F.SCAFFOLDING_BOTTOM
+  }
   if (n === 'water' || n === 'bubble_column' || s.props.waterlogged === 'true' || /seagrass|kelp/.test(n)) f |= F.WATER
   if (n === 'bubble_column') f |= s.props.drag === 'false' ? F.BUBBLE_UP : F.BUBBLE_DOWN
   if (n === 'hay_block') f |= F.HAY

@@ -7,7 +7,7 @@ use crate::config::*;
 use crate::physics::{move_entity, overlaps_solid, player_box, Vec3};
 use crate::raycast::{ray_box, raycast_blocks};
 use crate::mcf::{Env, Mcf};
-use crate::world::{build_map, build_parkour, ParkourMeta, World, PARKOUR_JSON};
+use crate::world::{build_map, build_parkour, ParkourMeta, World, PARKOUR_JSON, SCAFFOLDING};
 
 mod arena_event;
 use arena_event::ArenaEvent;
@@ -1391,7 +1391,8 @@ impl Game {
         let in_lava = fluid & 4 != 0;
         let swimming = p.parkour && in_water && !in_lava && inp.swim && !p.creative;
         if in_water { p.sneaking = false; }
-        let climbing = (fl_feet | fl_body) & 1 != 0;
+        let scaffolding = self.world.flags_at(bx, p.pos.y.floor() as i32, bz) & SCAFFOLDING != 0;
+        let climbing = scaffolding || (fl_feet | fl_body) & 1 != 0;
         let in_web = (fl_feet | fl_body) & 256 != 0;
         let levitation = p.effect("levitation");
         let slip = if p.on_ground {
@@ -1501,7 +1502,7 @@ impl Game {
             if p.vel.y < -0.15 {
                 p.vel.y = -0.15;
             }
-            if p.sneaking && p.vel.y < 0.0 {
+            if p.sneaking && !scaffolding && p.vel.y < 0.0 {
                 p.vel.y = 0.0;
             }
             if p.h_collide || inp.jump {
@@ -3040,6 +3041,55 @@ mod tests {
         });
         assert_eq!(game.parkour.get(-114, 58, 968), closed);
         assert_eq!(game.parkour.get(-114, 59, 968), closed_upper);
+    }
+
+    #[test]
+    fn level_fifteen_scaffolding_allows_entering_climbing_and_descending() {
+        let mut game = Game::new();
+        let id = game.add_player("ScaffoldRunner".into());
+        game.command(id, "/parkour");
+        // Let the datapack finish its first-join teleport before placing the runner.
+        for _ in 0..20 {
+            game.update();
+        }
+        let tags = game.mcf.ptags.entry(id).or_default();
+        tags.remove("spawn");
+        tags.insert("ingame".into());
+        game.mcf.set_score("level", "ScaffoldRunner", 15);
+        let step = |game: &mut Game, jump, sneak| {
+            let seq = game.time + 1;
+            game.players.get_mut(&id).unwrap().queue.push_back(InputRec {
+                seq, jump, sneak, ..Default::default()
+            });
+            game.update();
+            game.events.clear();
+        };
+
+        let mut pos = Vec3 { x: -17.7, y: 25.2, z: 875.5 };
+        let movement = move_entity(&game.parkour, &mut pos, false, false, 1.2, 0.0, 0.0);
+        assert!(!movement.h_collide);
+        assert!((pos.x - (-16.5)).abs() < 1e-6);
+        let p = game.players.get_mut(&id).unwrap();
+        p.pos = Vec3 { y: 25.0, ..pos };
+        p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        p.on_ground = true;
+
+        for _ in 0..30 {
+            step(&mut game, true, false);
+        }
+        assert!(game.players[&id].pos.y >= 29.0);
+        for _ in 0..15 {
+            step(&mut game, false, false);
+        }
+        let p = &game.players[&id];
+        assert!((p.pos.y - 29.0).abs() < 1e-6 && p.on_ground, "top height {}, vertical velocity {}, grounded {}", p.pos.y, p.vel.y, p.on_ground);
+
+        for _ in 0..40 {
+            step(&mut game, false, true);
+        }
+        let p = &game.players[&id];
+        assert!((p.pos.y - 25.0).abs() < 1e-6 && p.on_ground);
+        assert_eq!(p.health, 20.0);
     }
 
     #[test]

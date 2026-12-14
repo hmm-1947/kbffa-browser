@@ -1,5 +1,5 @@
 use crate::config::*;
-use crate::world::World;
+use crate::world::{World, SCAFFOLDING, SCAFFOLDING_BOTTOM};
 
 #[derive(Clone, Copy)]
 pub struct Vec3 {
@@ -95,7 +95,7 @@ pub fn move_entity(
     sneaking: bool,
     on_ground_prev: bool,
     mut dx: f64,
-    mut dy: f64,
+    dy: f64,
     mut dz: f64,
 ) -> MoveResult {
     let mut box_ = player_box(pos, 0.0);
@@ -118,7 +118,7 @@ pub fn move_entity(
     let oy = dy;
     let oz = dz;
 
-    let boxes = collect_boxes(world, &box_, dx, dy, dz);
+    let boxes = collect_boxes(world, &box_, dx, dy, dz, sneaking);
     let start = box_;
     let (dx1, dy1, dz1) = sweep(&boxes, &mut box_, dx, dy, dz);
     let mut res = MoveResult {
@@ -131,7 +131,7 @@ pub fn move_entity(
 
     if !world.shapes.is_empty() && res.h_collide && (on_ground_prev || res.on_ground) && (ox != 0.0 || oz != 0.0) {
         let mut b2 = start;
-        let sb = collect_boxes(world, &start, ox, STEP_HEIGHT, oz);
+        let sb = collect_boxes(world, &start, ox, STEP_HEIGHT, oz, sneaking);
         let (_, up, _) = sweep(&sb, &mut b2, 0.0, STEP_HEIGHT, 0.0);
         let (dx2, _, dz2) = sweep(&sb, &mut b2, ox, 0.0, oz);
         let (_, down, _) = sweep(&sb, &mut b2, 0.0, -up, 0.0);
@@ -156,7 +156,7 @@ pub fn move_entity(
 
 pub const STEP_HEIGHT: f64 = 0.6;
 
-fn collect_boxes(world: &World, b: &Aabb, dx: f64, dy: f64, dz: f64) -> Vec<[f64; 6]> {
+fn collect_boxes(world: &World, b: &Aabb, dx: f64, dy: f64, dz: f64, descending: bool) -> Vec<[f64; 6]> {
     let x0 = (b.min_x + dx.min(0.0)).floor() as i32;
     let x1 = (b.max_x + dx.max(0.0)).ceil() as i32 - 1;
     let y0 = (b.min_y + dy.min(0.0)).floor() as i32 - !world.shapes.is_empty() as i32;
@@ -167,7 +167,18 @@ fn collect_boxes(world: &World, b: &Aabb, dx: f64, dy: f64, dz: f64) -> Vec<[f64
     for x in x0..=x1 {
         for y in y0..=y1 {
             for z in z0..=z1 {
-                world.boxes_at(x, y, z, &mut out);
+                let flags = world.flags_at(x, y, z);
+                if flags & SCAFFOLDING != 0 {
+                    // Its platform only collides with players already above it.
+                    let (x, y, z) = (f64::from(x), f64::from(y), f64::from(z));
+                    if !descending && b.min_y > y + 1.0 - 1e-5 {
+                        out.push([x, y + 0.875, z, x + 1.0, y + 1.0, z + 1.0]);
+                    } else if flags & SCAFFOLDING_BOTTOM != 0 && b.min_y > y - 1e-5 {
+                        out.push([x, y, z, x + 1.0, y + 0.125, z + 1.0]);
+                    }
+                } else {
+                    world.boxes_at(x, y, z, &mut out);
+                }
             }
         }
     }

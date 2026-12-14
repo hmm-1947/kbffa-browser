@@ -1,3 +1,6 @@
+export const SCAFFOLDING = 8192
+export const SCAFFOLDING_BOTTOM = 16384
+
 export class World {
   constructor(c) {
     this.reset(c)
@@ -61,7 +64,7 @@ export class World {
     return flags
   }
 
-  collectBoxes(x0, x1, y0, y1, z0, z1) {
+  collectBoxes(x0, x1, y0, y1, z0, z1, feetY, descending) {
     const out = []
     if (this.shapes) y0--
     for (let x = x0; x <= x1; x++) {
@@ -71,6 +74,15 @@ export class World {
           if (!id) continue
           if (!this.shapes) {
             if (this.isSolid(x, y, z)) out.push([x, y, z, x + 1, y + 1, z + 1])
+            continue
+          }
+          const flags = this.flags?.[id] ?? 0
+          if (flags & SCAFFOLDING) {
+            if (!descending && feetY > y + 1 - 1e-5) {
+              out.push([x, y + 0.875, z, x + 1, y + 1, z + 1])
+            } else if ((flags & SCAFFOLDING_BOTTOM) && feetY > y - 1e-5) {
+              out.push([x, y, z, x + 1, y + 0.125, z + 1])
+            }
             continue
           }
           const s = this.shapes[id]

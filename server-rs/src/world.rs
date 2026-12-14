@@ -1,5 +1,8 @@
 use crate::{config::*, physics::Vec3};
 
+pub const SCAFFOLDING: u16 = 8192;
+pub const SCAFFOLDING_BOTTOM: u16 = 16384;
+
 pub struct World {
     pub data: Vec<u16>,
     pub sx: i32,

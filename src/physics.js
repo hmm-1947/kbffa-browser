@@ -27,14 +27,16 @@ const reduce = (v, s) => (v > -s && v < s ? 0 : v > 0 ? v - s : v + s)
 
 export const STEP_HEIGHT = 0.6
 
-function collect(world, b, dx, dy, dz) {
+function collect(world, b, dx, dy, dz, descending) {
   return world.collectBoxes(
     Math.floor(b.minX + Math.min(dx, 0)),
     Math.ceil(b.maxX + Math.max(dx, 0)) - 1,
     Math.floor(b.minY + Math.min(dy, 0)),
     Math.ceil(b.maxY + Math.max(dy, 0)) - 1,
     Math.floor(b.minZ + Math.min(dz, 0)),
-    Math.ceil(b.maxZ + Math.max(dz, 0)) - 1
+    Math.ceil(b.maxZ + Math.max(dz, 0)) - 1,
+    b.minY,
+    descending
   )
 }
 
@@ -80,7 +82,7 @@ export function moveEntity(world, e, dx, dy, dz) {
   const oz = dz
   const wasGround = e.onGround
   const start = { ...box }
-  const [dx1, dy1, dz1] = sweep(collect(world, box, dx, dy, dz), box, dx, dy, dz)
+  const [dx1, dy1, dz1] = sweep(collect(world, box, dx, dy, dz, e.sneaking), box, dx, dy, dz)
   let rx = dx1
   let ry = dy1
   let rz = dz1
@@ -88,7 +90,7 @@ export function moveEntity(world, e, dx, dy, dz) {
   let hit = ox !== dx1 || oz !== dz1
   if (world.shapes && hit && (wasGround || ground) && (ox !== 0 || oz !== 0)) {
     const b2 = { ...start }
-    const sb = collect(world, start, ox, STEP_HEIGHT, oz)
+    const sb = collect(world, start, ox, STEP_HEIGHT, oz, e.sneaking)
     const up = sweep(sb, b2, 0, STEP_HEIGHT, 0)[1]
     const [dx2, , dz2] = sweep(sb, b2, ox, 0, oz)
     sweep(sb, b2, 0, -up, 0)
