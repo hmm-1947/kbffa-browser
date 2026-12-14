@@ -1,7 +1,10 @@
 use super::*;
-use rand::seq::SliceRandom;
+use rand::seq::IteratorRandom;
+
+mod voice;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use voice::{chat_topic, specialist, Topic, VOICES};
 
 const NAME: &str = "Jason";
 const BOT_NAMES: [&str; 6] = [NAME, "Maya", "Theo", "Nina", "Eli", "Ivy"];
@@ -11,6 +14,11 @@ struct BotStyle {
     spacing: f64,
     bow_range: f64,
     turn_speed: f64,
+    bow_window: i64,
+    feather_range: f64,
+    plate_range: f64,
+    pearl_rise: f64,
+    cover_draw_ticks: i32,
 }
 
 const BOT_STYLES: [BotStyle; BOT_NAMES.len()] = [
@@ -19,36 +27,66 @@ const BOT_STYLES: [BotStyle; BOT_NAMES.len()] = [
         spacing: 2.15,
         bow_range: 12.0,
         turn_speed: 1.0,
+        bow_window: 30,
+        feather_range: 6.0,
+        plate_range: 15.0,
+        pearl_rise: 6.5,
+        cover_draw_ticks: 5,
     },
     BotStyle {
         reaction: 5,
         spacing: 1.8,
         bow_range: 17.0,
         turn_speed: 0.95,
+        bow_window: 18,
+        feather_range: 5.0,
+        plate_range: 12.0,
+        pearl_rise: 7.5,
+        cover_draw_ticks: 9,
     },
     BotStyle {
         reaction: 8,
         spacing: 2.7,
         bow_range: 9.0,
         turn_speed: 0.82,
+        bow_window: 24,
+        feather_range: 9.0,
+        plate_range: 11.0,
+        pearl_rise: 8.0,
+        cover_draw_ticks: 2,
     },
     BotStyle {
         reaction: 6,
         spacing: 2.35,
-        bow_range: 12.0,
+        bow_range: 9.0,
         turn_speed: 0.9,
+        bow_window: 52,
+        feather_range: 10.0,
+        plate_range: 12.0,
+        pearl_rise: 8.0,
+        cover_draw_ticks: 4,
     },
     BotStyle {
         reaction: 5,
         spacing: 1.95,
         bow_range: 15.0,
         turn_speed: 1.0,
+        bow_window: 22,
+        feather_range: 8.0,
+        plate_range: 10.0,
+        pearl_rise: 4.0,
+        cover_draw_ticks: 8,
     },
     BotStyle {
         reaction: 7,
         spacing: 2.5,
         bow_range: 10.0,
         turn_speed: 0.86,
+        bow_window: 24,
+        feather_range: 8.0,
+        plate_range: 17.0,
+        pearl_rise: 9.5,
+        cover_draw_ticks: 6,
     },
 ];
 const MELEE: f64 = 4.5;
@@ -66,14 +104,13 @@ const PLATE_SLOT: usize = 4;
 const FEATHER_SLOT: usize = 5;
 const CHAT_REACTION_TICKS: i64 = TPS as i64;
 const CHAT_TICKS_PER_WORD: i64 = 7;
+const CHAT_GAP: i64 = 5 * TPS as i64;
+const REPLY_COOLDOWN: i64 = 15 * TPS as i64;
+const TOPIC_COOLDOWN: i64 = 50 * TPS as i64;
+const RECENT_LINES: usize = 24;
 const STREAK_THRESHOLD: i64 = 3;
 const BANTER_COOLDOWN: i64 = 12 * TPS as i64;
 const SNEAK_DISTANCE: f64 = 2.4;
-const SNEAK_LINES: &[&str] = &[
-    "what happened bro you scared",
-    "we good bro",
-    "you taking a break bro",
-];
 const BELOW: (i32, i32, i32) = (0, -1, 0);
 const BLOCK_SUPPORTS: &[Cell] = &[
     BELOW,
@@ -119,6 +156,10 @@ pub(super) struct BotChat {
     greeted: HashSet<u64>,
     banter: Option<BotBanter>,
     next_banter_at: i64,
+    next_line_at: i64,
+    sender_replies: HashMap<u64, i64>,
+    topic_replies: HashMap<(u64, Topic), i64>,
+    recent_lines: VecDeque<&'static str>,
 }
 
 struct BotBanter {
@@ -129,6 +170,7 @@ struct BotBanter {
 }
 
 struct BotReply {
+    speaker: u64,
     player: u64,
     text: &'static str,
     truce: bool,
@@ -137,8 +179,11 @@ struct BotReply {
 impl BotReply {
     fn still_relevant(&self, players: &HashMap<u64, Player>) -> bool {
         players
-            .get(&self.player)
-            .is_some_and(|p| human(p) && (!self.truce || p.sneak_truce))
+            .get(&self.speaker)
+            .is_some_and(|p| p.is_bot && p.alive && !p.parkour && !p.hidden())
+            && players
+                .get(&self.player)
+                .is_some_and(|p| human(p) && (!self.truce || p.sneak_truce))
     }
 
     fn typing_ticks(&self) -> i64 {
@@ -162,47 +207,6 @@ fn streak_priority(player: &Player) -> f64 {
 
 pub(super) fn wants_truce(p: &Player) -> bool {
     p.chat_typing || p.sneak_truce
-}
-
-fn chat_reply(message: &str) -> &'static str {
-    let text = message.to_lowercase();
-    let words: Vec<_> = text.split(|c: char| !c.is_alphanumeric()).collect();
-    let mentions = |terms: &[&str]| terms.iter().any(|term| words.contains(term));
-    if mentions(&[
-        "crazy", "insane", "cracked", "goated", "legend", "awesome", "amazing",
-    ]) || text.contains("nice clutch")
-        || text.contains("good bot")
-    {
-        "i appreciate that bro"
-    } else if mentions(&["plate", "plates"]) {
-        "put a pressure plate on solid ground and step on it to launch yourself"
-    } else if mentions(&["clutch", "block", "blocks", "bridge", "bridging"]) {
-        "sneak at the edge and place against the side of a block to bridge if youre falling aim at a nearby face and place a block under your feet"
-    } else if mentions(&["pearl", "pearls"]) {
-        "aim a pearl at solid terrain before you fall too far youll teleport to where it lands"
-    } else if mentions(&["bow", "arrow", "arrows"]) {
-        "hold right click to draw the bow then release lead your shot if the other player is moving"
-    } else if mentions(&["sneak", "sneaking", "crouch", "crouching", "truce"]) {
-        "sneak to pause our fight when you swing again ill start fighting back"
-    } else if mentions(&["cps", "clicks", "difficulty", "bot"]) || text.contains("who are you") {
-        "im jason the medium arena bot i swing about 3 to 5 times a second when im in range"
-    } else if text.contains("how do i play") || mentions(&["knockback", "win"]) {
-        "use the knockback stick to push players off the islands hold on near an edge by sneaking or placing a block"
-    } else if text.contains("how are you") {
-        "ready for another round hows the arena going for you"
-    } else if mentions(&["hi", "hello", "hey", "yo"]) {
-        "hey ready for a round"
-    } else if mentions(&["gg", "wp"]) || text.contains("good game") {
-        "gg that was a fun round"
-    } else if mentions(&["thanks", "thank", "ty"]) {
-        "anytime"
-    } else if mentions(&["bye", "goodbye"]) {
-        "see you in the arena"
-    } else if text.ends_with('?') {
-        "im not sure about that one i can help with the arena blocks pearls or pressure plates"
-    } else {
-        "i hear you let me know if you want an arena tip"
-    }
 }
 
 fn yaw_to(from: &Vec3, to: &Vec3) -> f64 {
@@ -712,6 +716,29 @@ fn follow_path(
     true
 }
 
+impl BotChat {
+    fn pick_line(&mut self, lines: &[&'static str]) -> &'static str {
+        let line = lines
+            .iter()
+            .copied()
+            .filter(|line| !self.recent_lines.contains(line))
+            .choose(&mut rand::thread_rng())
+            .unwrap_or_else(|| {
+                *self
+                    .recent_lines
+                    .iter()
+                    .find(|line| lines.contains(line))
+                    .unwrap()
+            });
+        self.recent_lines.retain(|recent| *recent != line);
+        self.recent_lines.push_back(line);
+        if self.recent_lines.len() > RECENT_LINES {
+            self.recent_lines.pop_front();
+        }
+        line
+    }
+}
+
 impl Game {
     pub(super) fn clear_bot_banter(&mut self) {
         self.bot_chat.banter = None;
@@ -760,32 +787,36 @@ impl Game {
             let Some(speaker) = fallen_bot.or_else(witness).or(winner_bot) else {
                 return;
             };
-            let text = if speaker.id == leader.id {
-                format!("{streak} in a row. who's breaking this streak?")
+            let voice = &VOICES[BOT_NAMES
+                .iter()
+                .position(|name| *name == speaker.name)
+                .unwrap_or(0)];
+            let lines = if speaker.id == leader.id {
+                &voice.boast
             } else {
-                let lines = [
-                    "i've had enough",
-                    "ok now i'm mad",
-                    "there goes my patience",
-                ];
-                format!(
-                    "{}, {streak} in a row? {}.",
-                    leader.name,
-                    lines.choose(&mut rng).unwrap()
-                )
+                &voice.rivalry
             };
+            let text = self
+                .bot_chat
+                .pick_line(lines)
+                .replace("{streak}", &streak.to_string())
+                .replace("{name}", &leader.name);
             (speaker, leader, text)
         } else if ended_streak >= STREAK_THRESHOLD && winner.is_some() {
             let Some(speaker) = winner_bot.or_else(witness) else {
                 return;
             };
+            let line = self.bot_chat.pick_line(&[
+                "there goes {name}'s {streak}-kill streak. finally.",
+                "{name} had {streak}. Someone finally shut that down.",
+                "{name}, that {streak}-kill run was good while it lasted.",
+                "And that's the end of {name}'s {streak}-kill run.",
+            ]);
             (
                 speaker,
                 fallen,
-                format!(
-                    "there goes {}'s {ended_streak}-kill streak. finally.",
-                    fallen.name
-                ),
+                line.replace("{streak}", &ended_streak.to_string())
+                    .replace("{name}", &fallen.name),
             )
         } else if fallen.death_streak < STREAK_THRESHOLD {
             let plate_owner = match airborne_cause {
@@ -796,19 +827,33 @@ impl Game {
                 .and_then(|id| self.players.get(&id))
                 .filter(|p| p.is_bot)
             {
-                (
-                    plate_bot,
-                    fallen,
-                    format!("{}, that plate was a one-way trip.", fallen.name),
-                )
+                let line = self.bot_chat.pick_line(&[
+                    "{name}, that plate was a one-way trip.",
+                    "That plate needed a warning sign, {name}.",
+                    "I said step on it, {name}. I didn't say where you'd land.",
+                    "{name} found the launch plate before they found a landing.",
+                ]);
+                (plate_bot, fallen, line.replace("{name}", &fallen.name))
             } else if plate_owner.is_some() {
                 let Some(speaker) = fallen_bot.or_else(witness) else {
                     return;
                 };
                 let text = if speaker.id == victim {
-                    "ok, who put the express elevator to the void there?".into()
+                    self.bot_chat
+                        .pick_line(&[
+                            "ok, who put the express elevator to the void there?",
+                            "that plate did not come with a return ticket.",
+                            "i was expecting a slightly better landing.",
+                        ])
+                        .into()
                 } else {
-                    format!("{} took the scenic route into the void.", fallen.name)
+                    self.bot_chat
+                        .pick_line(&[
+                            "{name} took the scenic route into the void.",
+                            "Well, {name} found the launch plate.",
+                            "That launch took {name} a little farther than planned.",
+                        ])
+                        .replace("{name}", &fallen.name)
                 };
                 (speaker, fallen, text)
             } else if matches!(airborne_cause, Some(AirborneCause::Pearl)) {
@@ -816,9 +861,21 @@ impl Game {
                     return;
                 };
                 let text = if speaker.id == victim {
-                    "next time i'm pearling onto something solid.".into()
+                    self.bot_chat
+                        .pick_line(&[
+                            "next time i'm pearling onto something solid.",
+                            "i picked a great shortcut to nowhere.",
+                            "next pearl needs a landing plan.",
+                        ])
+                        .into()
                 } else {
-                    format!("{}'s pearl booked a one-way trip.", fallen.name)
+                    self.bot_chat
+                        .pick_line(&[
+                            "{name}'s pearl booked a one-way trip.",
+                            "{name} just speedran the trip to the void.",
+                            "That pearl needed another block of landing room, {name}.",
+                        ])
+                        .replace("{name}", &fallen.name)
                 };
                 (speaker, fallen, text)
             } else if let Some(speaker) = winner_bot.filter(|_| rng.gen_ratio(1, 8)) {
@@ -830,16 +887,27 @@ impl Game {
                 (
                     speaker,
                     fallen,
-                    format!("{}, {}.", fallen.name, lines.choose(&mut rng).unwrap()),
+                    format!("{}, {}.", fallen.name, self.bot_chat.pick_line(&lines)),
                 )
             } else if killer.is_none() && rng.gen_ratio(1, 5) {
                 let Some(speaker) = fallen_bot.or_else(witness) else {
                     return;
                 };
                 let text = if speaker.id == victim {
-                    "i swear that jump looked shorter from up there.".into()
+                    let slot = BOT_NAMES
+                        .iter()
+                        .position(|name| *name == speaker.name)
+                        .unwrap_or(0);
+                    self.bot_chat.pick_line(&VOICES[slot].missed_jump).into()
                 } else {
-                    format!("{} found the one block that wasn't there.", fallen.name)
+                    self.bot_chat
+                        .pick_line(&[
+                            "{name} found the one block that wasn't there.",
+                            "That was a bold jump, {name}.",
+                            "{name} took the quick way down.",
+                            "{name}, I think there was meant to be a bridge there.",
+                        ])
+                        .replace("{name}", &fallen.name)
                 };
                 (speaker, fallen, text)
             } else {
@@ -858,11 +926,12 @@ impl Game {
     }
 
     fn send_bot_banter(&mut self) {
-        if !self
-            .bot_chat
-            .banter
-            .as_ref()
-            .is_some_and(|line| self.time >= line.ready_at)
+        if self.time < self.bot_chat.next_line_at
+            || !self
+                .bot_chat
+                .banter
+                .as_ref()
+                .is_some_and(|line| self.time >= line.ready_at)
         {
             return;
         }
@@ -881,6 +950,7 @@ impl Game {
             .get(&line.speaker)
             .filter(|p| p.is_bot && !p.hidden() && !p.parkour)
         {
+            self.bot_chat.next_line_at = self.time + CHAT_GAP;
             self.world_chat(false, format!("<{}> {}", bot.name, line.text));
         }
     }
@@ -888,18 +958,53 @@ impl Game {
     pub(super) fn queue_bot_reply(&mut self, sender: u64, message: &str) {
         if self.bot_count == 0
             || !self.players.get(&sender).is_some_and(human)
-            || self.bot_chat.pending.len() >= 8
+            || !self.bot_chat.pending.is_empty()
+            || self.bot_chat.typing.is_some()
+            || self.time < self.bot_chat.next_line_at
         {
             return;
         }
-        self.bot_chat.pending.push_back(BotReply {
+        let Some((topic, addressed)) = chat_topic(message) else {
+            return;
+        };
+        let chat = &mut self.bot_chat;
+        chat.sender_replies.retain(|_, until| *until > self.time);
+        chat.topic_replies.retain(|_, until| *until > self.time);
+        if chat.sender_replies.contains_key(&sender)
+            || chat.topic_replies.contains_key(&(sender, topic))
+        {
+            return;
+        }
+        let preferred = addressed.unwrap_or_else(|| specialist(topic));
+        let available = |slot: usize| {
+            let id = self.bots[slot].0?;
+            self.players
+                .get(&id)
+                .filter(|p| p.alive && !p.parkour && !p.hidden())
+                .map(|_| (slot, id))
+        };
+        let Some((slot, speaker)) = available(preferred).or_else(|| {
+            addressed
+                .is_none()
+                .then(|| (0..self.bot_count).find_map(available))
+                .flatten()
+        }) else {
+            return;
+        };
+        let text = chat.pick_line(VOICES[slot].reply(topic));
+        chat.pending.push_back(BotReply {
+            speaker,
             player: sender,
-            text: chat_reply(message),
+            text,
             truce: false,
         });
+        chat.sender_replies
+            .insert(sender, self.time + REPLY_COOLDOWN);
+        chat.topic_replies
+            .insert((sender, topic), self.time + TOPIC_COOLDOWN);
     }
 
-    fn bot_is_replying(&mut self) -> bool {
+    fn update_bot_reply(&mut self) -> Option<u64> {
         self.bot_chat.greeted.retain(|id| {
             self.players
                 .get(id)
@@ -912,22 +1017,33 @@ impl Game {
         {
             *typing = None;
         }
-        if let Some((_, ready_at)) = typing {
+        if let Some((reply, ready_at)) = typing {
+            let speaker = reply.speaker;
             if self.time >= *ready_at {
-                if let Some((reply, _)) = typing.take() {
-                    self.world_chat(false, format!("<{NAME}> {}", reply.text));
-                }
+                let (reply, _) = typing.take().unwrap();
+                self.bot_chat.next_line_at = self.time + CHAT_GAP;
+                self.world_chat(
+                    false,
+                    format!("<{}> {}", self.players[&speaker].name, reply.text),
+                );
             }
-            return true;
+            return Some(speaker);
         }
-        while let Some(reply) = self.bot_chat.pending.pop_front() {
-            if reply.still_relevant(&self.players) {
-                let ready_at = self.time + reply.typing_ticks();
-                self.bot_chat.typing = Some((reply, ready_at));
-                return true;
-            }
+        if self.time < self.bot_chat.next_line_at {
+            return None;
         }
-        false
+        if let Some(reply) = self
+            .bot_chat
+            .pending
+            .pop_front()
+            .filter(|reply| reply.still_relevant(&self.players))
+        {
+            let speaker = reply.speaker;
+            let ready_at = self.time + reply.typing_ticks();
+            self.bot_chat.typing = Some((reply, ready_at));
+            return Some(speaker);
+        }
+        None
     }
 
     pub(crate) fn enable_bots(&mut self) {
@@ -949,15 +1065,15 @@ impl Game {
         if self.bot_count == 0 {
             return;
         }
-        let replying = self.bot_is_replying();
-        if !replying {
+        let replying = self.update_bot_reply();
+        if replying.is_none() {
             self.send_bot_banter();
         }
         for slot in 0..self.bot_count {
             let (id, mut state) = std::mem::take(&mut self.bots[slot]);
             let id = match id.filter(|id| self.players.contains_key(id)) {
                 Some(id) => {
-                    self.think(id, &mut state, slot, slot == 0 && replying);
+                    self.think(id, &mut state, slot, replying == Some(id));
                     id
                 }
                 None => {
@@ -1044,10 +1160,16 @@ impl Game {
                     .atan2((pos.x - player.pos.x).hypot(pos.z - player.pos.z));
                 state.melee_target = None;
                 state.path.clear();
-                if self.bot_chat.pending.len() < 8 && self.bot_chat.greeted.insert(player.id) {
+                if self.bot_chat.pending.is_empty()
+                    && self.bot_chat.typing.is_none()
+                    && self.time >= self.bot_chat.next_line_at
+                    && self.bot_chat.greeted.insert(player.id)
+                {
+                    let text = self.bot_chat.pick_line(&VOICES[slot].truce);
                     self.bot_chat.pending.push_back(BotReply {
+                        speaker: id,
                         player: player.id,
-                        text: SNEAK_LINES[rand::thread_rng().gen_range(0..SNEAK_LINES.len())],
+                        text,
                         truce: true,
                     });
                 }
@@ -1254,7 +1376,7 @@ impl Game {
                     && pearls > 0
                     && !pearl_in_flight
                     && (2.0..=26.0).contains(&flat)
-                    && (rise >= 6.5 || flat >= 8.0 || pos.y >= f64::from(BUILD_MAX_Y))
+                    && (rise >= style.pearl_rise || flat >= 8.0 || pos.y >= f64::from(BUILD_MAX_Y))
                 {
                     if self.time >= state.next_pearl_plan_at {
                         state.next_pearl_plan_at = self.time + 12;
@@ -1290,9 +1412,12 @@ impl Game {
             };
             let needs_lift = (2.5..=14.0).contains(&(aim.y - pos.y))
                 || (aim.y >= pos.y - 2.0 && state.path.is_empty() && !advance);
-            let launching = me.plate.is_none() && (5.0..=15.0).contains(&flat) && needs_lift;
-            let taking_cover =
-                !visiting && target_bow >= 5 && sight && (5.0..=14.0).contains(&dist);
+            let launching =
+                me.plate.is_none() && (5.0..=style.plate_range).contains(&flat) && needs_lift;
+            let taking_cover = !visiting
+                && target_bow >= style.cover_draw_ticks
+                && sight
+                && (5.0..=14.0).contains(&dist);
             if launching || taking_cover {
                 let slot = if launching { PLATE_SLOT } else { PLACE_SLOT };
                 let first = ahead(1.4);
@@ -1355,7 +1480,7 @@ impl Game {
             && dist > style.bow_range
             && dist < 45.0
             && aim.y - pos.y < 2.5
-            && (bow >= 0 || (self.time + slot as i64 * 13) % 80 < 30)
+            && (bow >= 0 || (self.time + slot as i64 * 13) % 80 < style.bow_window)
         {
             let flight = range / 2.6;
             let lead = Vec3 {
@@ -1385,7 +1510,7 @@ impl Game {
 
         if !visiting
             && on_ground
-            && flat >= 6.0
+            && flat >= style.feather_range
             && rec.slot == 0
             && rec.fwd > 0.5
             && !rec.jump
@@ -1519,13 +1644,14 @@ mod tests {
         assert_eq!(game.players[&winner].stats.coins, 0);
         let line = game.bot_chat.banter.as_ref().unwrap();
         assert_eq!(line.speaker, victim);
-        assert!(line.text.contains("Jason, 3 in a row?"));
+        assert!(line.text.contains("Jason"));
+        let expected = format!("<Maya> {}", line.text);
         game.time = line.ready_at;
         game.run_bot();
-        assert!(game.events.iter().any(|event| event
-            .text
-            .as_ref()
-            .is_some_and(|text| text.starts_with("<Maya> Jason, 3 in a row?"))));
+        assert!(game
+            .events
+            .iter()
+            .any(|event| event.text.as_ref().is_some_and(|text| text == &expected)));
 
         game.queue_bot_banter(victim, Some(winner), 0, Some(AirborneCause::Plate(winner)));
         assert!(game.bot_chat.banter.is_none());
@@ -1534,7 +1660,7 @@ mod tests {
         game.queue_bot_banter(victim, None, 0, Some(AirborneCause::Plate(winner)));
         let line = game.bot_chat.banter.as_ref().unwrap();
         assert_eq!(line.speaker, winner);
-        assert!(line.text.contains("Maya, that plate was a one-way trip."));
+        assert!(line.text.contains("Maya"));
     }
 
     #[test]
@@ -1884,11 +2010,12 @@ mod tests {
         assert!(!game.hit(human, bot));
         game.apply_input(human, InputRec::default());
         game.command(human, "How do I use a pressure plate?");
-        assert!(game.bot_is_replying());
+        assert_eq!(game.update_bot_reply(), Some(bot));
+        let long_reply = format!("<Jason> {}", game.bot_chat.typing.as_ref().unwrap().0.text);
         let long_reply_at = game.bot_chat.typing.as_ref().unwrap().1;
         let long_delay = long_reply_at - game.time;
         game.time = long_reply_at - 1;
-        assert!(game.bot_is_replying());
+        assert_eq!(game.update_bot_reply(), Some(bot));
         assert!(!game.events.iter().any(|event| event
             .text
             .as_deref()
@@ -1897,22 +2024,53 @@ mod tests {
         assert!(!game.players[&bot].queue[0].attack);
         assert_eq!(game.players[&bot].queue[0].fwd, 0.0);
         game.time += 1;
-        assert!(game.bot_is_replying());
-        assert!(game.events.iter().any(|event| event.text.as_deref()
-            == Some(
-                "<Jason> put a pressure plate on solid ground and step on it to launch yourself"
-            )));
-
-        game.command(human, "bro u r craZY");
-        assert!(game.bot_is_replying());
-        let short_reply_at = game.bot_chat.typing.as_ref().unwrap().1;
-        assert!(short_reply_at - game.time < long_delay);
-        game.time = short_reply_at;
-        assert!(game.bot_is_replying());
+        assert_eq!(game.update_bot_reply(), Some(bot));
         assert!(game
             .events
             .iter()
-            .any(|event| event.text.as_deref() == Some("<Jason> i appreciate that bro")));
+            .any(|event| event.text.as_deref() == Some(&long_reply)));
+
+        game.time += REPLY_COOLDOWN;
+        game.command(human, "Jason u r craZY");
+        assert_eq!(game.update_bot_reply(), Some(bot));
+        let short_reply = format!("<Jason> {}", game.bot_chat.typing.as_ref().unwrap().0.text);
+        let short_reply_at = game.bot_chat.typing.as_ref().unwrap().1;
+        assert!(short_reply_at - game.time < long_delay);
+        game.time = short_reply_at;
+        assert_eq!(game.update_bot_reply(), Some(bot));
+        assert!(game
+            .events
+            .iter()
+            .any(|event| event.text.as_deref() == Some(&short_reply)));
+    }
+
+    #[test]
+    fn bots_ignore_general_chat_route_questions_and_rotate_replies() {
+        let mut game = Game::new();
+        game.enable_bots();
+        game.run_bot();
+        let player = game.add_player("Human".into());
+        game.queue_bot_reply(player, "nice pearl, i fell again");
+        game.queue_bot_reply(player, "who threw that pearl?");
+        assert!(game.bot_chat.pending.is_empty());
+
+        game.queue_bot_reply(player, "How do I use a pressure plate?");
+        assert_eq!(game.bot_chat.pending[0].speaker, game.bots[5].0.unwrap());
+        let first = game.bot_chat.pending[0].text;
+        game.queue_bot_reply(player, "Maya, how do I use a plate?");
+        assert_eq!(game.bot_chat.pending.len(), 1);
+
+        game.update_bot_reply();
+        game.time = game.bot_chat.typing.as_ref().unwrap().1;
+        game.update_bot_reply();
+        game.time = REPLY_COOLDOWN;
+        game.queue_bot_reply(player, "Maya, how do I use a plate?");
+        assert!(game.bot_chat.pending.is_empty());
+
+        game.time = TOPIC_COOLDOWN;
+        game.queue_bot_reply(player, "Maya, how do I use a plate?");
+        assert_eq!(game.bot_chat.pending[0].speaker, game.bots[1].0.unwrap());
+        assert_ne!(game.bot_chat.pending[0].text, first);
     }
 
     #[test]
