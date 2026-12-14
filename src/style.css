@@ -480,3 +480,12 @@ html.page-leaving #menu { opacity: 0; transition: opacity 180ms ease; }
   .sl-footer { bottom: calc(2px * var(--s)); height: calc(52px * var(--s)); }
   .sl-left { bottom: calc(6px * var(--s)); }
 }
+.sl-footer-links { pointer-events: none; }
+.sl-footer-links > * { pointer-events: auto; }
+@media (pointer: fine) {
+  .sl-left { bottom: clamp(calc(6px * var(--s)), calc((564px * var(--s) - 100vw) * 1000), calc(var(--sl-footer-height) + 6px)); }
+}
+@media (pointer: fine) {
+  .sl-footer-links > :is(.sl-links, .sl-perch) { position: relative; bottom: clamp(0px, calc((505px * var(--s) - 100vw) * 1000), var(--sl-footer-height)); }
+}
+.sl-footer-links > .sl-clouds { pointer-events: none; }
