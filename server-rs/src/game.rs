@@ -56,6 +56,7 @@ pub struct InputRec {
     pub toggle_flight: bool,
     pub spectator_speed: u8,
     pub sneak: bool,
+    pub chat_typing: bool,
     pub swim: bool,
     pub yaw: f64,
     pub pitch: f64,
@@ -139,6 +140,8 @@ pub struct Player {
     pub sprinting: bool,
     pub want_sprint: bool,
     pub sneaking: bool,
+    pub chat_typing: bool,
+    pub sneak_truce: bool,
     pub input: Input,
     pub act: Actions,
     pub slot: usize,
@@ -218,6 +221,8 @@ impl Player {
             sprinting: false,
             want_sprint: false,
             sneaking: false,
+            chat_typing: false,
+            sneak_truce: false,
             input: Input::default(),
             act: Actions::default(),
             slot: 0,
@@ -308,6 +313,8 @@ impl Player {
         Vec3 { x: -self.yaw.sin() * cp, y: -self.pitch.sin(), z: self.yaw.cos() * cp }
     }
 }
+
+mod bot;
 
 pub struct Plate {
     pub id: u64,
@@ -419,6 +426,9 @@ pub struct Game {
     pub events: Vec<GameEvent>,
     next_id: u64,
     next_entity_id: u64,
+    pub bots_enabled: bool,
+    bot: bot::BotState,
+    bot_chat: bot::BotChat,
 }
 
 impl Game {
@@ -453,6 +463,9 @@ impl Game {
             events: Vec::new(),
             next_id: 1,
             next_entity_id: 1,
+            bots_enabled: false,
+            bot: Default::default(),
+            bot_chat: Default::default(),
         }
     }
 
@@ -559,6 +572,7 @@ impl Game {
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.health = 20.0;
         p.fire = 0;
+        p.sneak_truce = false;
         p.input.swim = false;
         p.regen = 0;
         if p.parkour {
@@ -815,6 +829,7 @@ impl Game {
         }
         self.check_map_vote();
         self.time += 1;
+        self.run_bot();
         let ids: Vec<u64> = self.players.keys().copied().collect();
         for id in ids {
             let pk = self.players.get(&id).map(|p| p.parkour).unwrap_or(false);
@@ -1097,7 +1112,13 @@ impl Game {
             p.input.fwd = r.fwd;
             p.input.strafe = r.strafe;
             p.input.jump = r.jump;
+            if r.attack {
+                p.sneak_truce = false;
+            } else if r.sneak && !p.input.sneak {
+                p.sneak_truce = true;
+            }
             p.input.sneak = r.sneak;
+            p.chat_typing = r.chat_typing;
             p.input.swim = r.swim;
             if p.creative && r.toggle_flight {
                 p.flying = !p.flying;
@@ -1617,6 +1638,9 @@ impl Game {
         let (vpos, apos) = {
             let v = self.players.get(&victim).unwrap();
             let a = self.players.get(&attacker).unwrap();
+            if a.is_bot && bot::wants_truce(v) {
+                return false;
+            }
             (v.pos, a.pos)
         };
         if self.in_spawn_combat_zone(&vpos) || self.in_spawn_combat_zone(&apos) {
@@ -1962,6 +1986,10 @@ impl Game {
         self.players.get_mut(&id).unwrap().swing_tick = self.time;
     }
 
+    fn pearl_origin(eye: Vec3, yaw: f64) -> Vec3 {
+        Vec3 { x: eye.x - yaw.cos() * 0.16, y: eye.y - 0.1, z: eye.z - yaw.sin() * 0.16 }
+    }
+
     fn throw_pearl(&mut self, id: u64) {
         let (pearls, yaw, eye, look) = {
             let p = self.players.get(&id).unwrap();
@@ -1971,11 +1999,11 @@ impl Game {
             return;
         }
         self.players.get_mut(&id).unwrap().pearls -= 1;
-        let pos = Vec3 { x: eye.x - yaw.cos() * 0.16, y: eye.y - 0.1, z: eye.z - yaw.sin() * 0.16 };
+        let pos = Self::pearl_origin(eye, yaw);
         let vel = Vec3 {
-            x: (look.x + gauss() * 0.0075) * 1.5,
-            y: (look.y + gauss() * 0.0075) * 1.5,
-            z: (look.z + gauss() * 0.0075) * 1.5,
+            x: (look.x + gauss() * 0.0075) * PEARL_SPEED,
+            y: (look.y + gauss() * 0.0075) * PEARL_SPEED,
+            z: (look.z + gauss() * 0.0075) * PEARL_SPEED,
         };
         let eid = self.next_entity_id;
         self.next_entity_id += 1;
@@ -2093,9 +2121,9 @@ impl Game {
             pr.pos.x += pr.vel.x;
             pr.pos.y += pr.vel.y;
             pr.pos.z += pr.vel.z;
-            pr.vel.x *= 0.99;
-            pr.vel.y = pr.vel.y * 0.99 - 0.03;
-            pr.vel.z *= 0.99;
+            pr.vel.x *= PEARL_DRAG;
+            pr.vel.y = pr.vel.y * PEARL_DRAG - PEARL_GRAVITY;
+            pr.vel.z *= PEARL_DRAG;
             if pr.pos.y < VOID_Y - 40.0 || pr.age > 300 {
                 self.pearls.remove(i);
             }
@@ -2145,8 +2173,9 @@ impl Game {
         if let Some(k) = killer {
             let bounty = self.players[&id].stats.bounty;
             let guest_victim = self.players[&id].guest_stats_key.is_some();
+            let bot_victim = self.players[&id].is_bot;
             let kp = self.players.get_mut(&k).unwrap();
-            if !guest_victim || kp.account_uid.is_none() {
+            if !bot_victim && (!guest_victim || kp.account_uid.is_none()) {
                 kp.kills += 1;
                 kp.stats.coins = crate::moderation::coin_balance(kp.stats.coins, 1).unwrap_or(kp.stats.coins);
                 kp.kill_streak += 1;
@@ -2234,6 +2263,7 @@ impl Game {
         if !msg.starts_with('/') {
             let name = self.players.get(&id).map(Player::display_name).unwrap_or_else(|| "Player".to_string());
             self.chat_event(format!("<{}> {}", name, msg));
+            self.queue_bot_reply(id, &msg);
             return;
         }
         let cmd = msg.split_whitespace().next().unwrap_or("").to_lowercase();

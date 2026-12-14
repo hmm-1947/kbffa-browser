@@ -447,7 +447,7 @@ pub fn tick(g: &Game) {
             "srv": victim.map_or("kbffa", srv_of),
         }));
     }
-    let arena = g.players.values().filter(|p| !p.parkour).count() as u32;
+    let arena = g.players.values().filter(|p| !p.parkour && !p.is_bot).count() as u32;
     let parkour = g.players.values().filter(|p| p.parkour).count() as u32;
     let now = crate::now_ms();
     {

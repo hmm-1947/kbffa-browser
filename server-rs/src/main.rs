@@ -129,6 +129,8 @@ impl Server {
                 p.input = Default::default();
                 p.act = Default::default();
                 p.queue.clear();
+                p.chat_typing = false;
+                p.sneak_truce = false;
             }
             let token = session.resume_token.clone();
             session.detached_until = Some(tokio::time::Instant::now() + RESUME_GRACE);
@@ -784,6 +786,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             toggle_flight: flag("toggleFlight"),
             spectator_speed: int("spectatorSpeed").map_or(p.spectator_speed, |speed| speed.clamp(0, 10) as u8),
             sneak: flag("sneak"),
+            chat_typing: flag("chatTyping"),
             swim: flag("swim"),
             yaw: num("yaw", p.yaw).rem_euclid(std::f64::consts::TAU),
             pitch: num("pitch", p.pitch).clamp(-half_pi, half_pi),
@@ -988,6 +991,7 @@ async fn main() {
     progress::spawn_save_loop(progress.clone());
 
     let mut game = Game::new();
+    game.bots_enabled = true;
     game.progress = progress;
     let arena_edits_path = root.join("data").join("arena-edits.json");
     let arena_edits = match tokio::fs::read_to_string(&arena_edits_path).await {
@@ -997,6 +1001,7 @@ async fn main() {
     };
     game.load_arena_edits(&arena_edits).expect("read saved arena edits");
     game.align_to_clock();
+    game.run_bot();
     let save_arena_edits = std::env::var_os("VERCEL").is_none();
 
     let server = Arc::new(Server {
@@ -1056,7 +1061,7 @@ async fn main() {
                             server.save_player_stats(p).await;
                         }
                         analytics::tick(&g);
-                        if g.players.is_empty() {
+                        if g.players.values().all(|player| player.is_bot) {
                             g.events.clear();
                             continue;
                         }

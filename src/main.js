@@ -3524,6 +3524,7 @@ async function main() {
       toggleFlight: inputLive && local.creative && flightToggleQueued,
       spectatorSpeed: local.spectatorSpeed,
       sneak: i.sneak,
+      chatTyping: chatOpen,
       swim: i.swim,
       yaw: local.yaw,
       pitch: local.pitch,

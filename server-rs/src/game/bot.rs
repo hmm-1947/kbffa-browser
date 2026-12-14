@@ -1,0 +1,1571 @@
+use super::*;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+const NAME: &str = "Jason";
+const MELEE: f64 = 4.5;
+const STUCK_TICKS: i64 = 400;
+const REPLAN_TICKS: i64 = 10;
+const SEARCH_LIMIT: usize = 12_000;
+const MAX_DROP: i32 = 48;
+const MIN_CLICK_TICKS: i64 = 4;
+const MAX_CLICK_TICKS: i64 = 6;
+const YAW_STEP: f64 = 0.48;
+const PITCH_STEP: f64 = 0.42;
+const PLACE_SLOT: usize = 2;
+const PEARL_SLOT: usize = 3;
+const PLATE_SLOT: usize = 4;
+const CHAT_REACTION_TICKS: i64 = TPS as i64;
+const CHAT_TICKS_PER_WORD: i64 = 7;
+const SNEAK_DISTANCE: f64 = 2.4;
+const SNEAK_LINES: &[&str] = &[
+    "what happened bro you scared",
+    "we good bro",
+    "you taking a break bro",
+];
+const BELOW: (i32, i32, i32) = (0, -1, 0);
+const BLOCK_SUPPORTS: &[Cell] = &[
+    BELOW,
+    (1, 0, 0),
+    (-1, 0, 0),
+    (0, 0, 1),
+    (0, 0, -1),
+    (0, 1, 0),
+];
+
+type Cell = (i32, i32, i32);
+
+#[derive(Default)]
+pub(super) struct BotState {
+    safe: Option<Vec3>,
+    best: f64,
+    progress_at: i64,
+    strafe: f64,
+    strafe_until: i64,
+    aim_offset: f64,
+    melee_target: Option<u64>,
+    react_at: i64,
+    next_click_at: i64,
+    plate_approach_until: i64,
+    pearl_plan: Option<(u64, i64, f64, f64)>,
+    next_pearl_plan_at: i64,
+    path: VecDeque<Cell>,
+    planned_at: i64,
+    roaming: bool,
+    patrol_origin: Option<Cell>,
+    movement_epoch: u32,
+}
+
+#[derive(Default)]
+pub(super) struct BotChat {
+    pending: VecDeque<BotReply>,
+    typing: Option<(BotReply, i64)>,
+    greeted: HashSet<u64>,
+}
+
+struct BotReply {
+    player: u64,
+    text: &'static str,
+    truce: bool,
+}
+
+impl BotReply {
+    fn still_relevant(&self, players: &HashMap<u64, Player>) -> bool {
+        players
+            .get(&self.player)
+            .is_some_and(|p| human(p) && (!self.truce || p.sneak_truce))
+    }
+
+    fn typing_ticks(&self) -> i64 {
+        CHAT_REACTION_TICKS + CHAT_TICKS_PER_WORD * self.text.split_whitespace().count() as i64
+    }
+}
+
+fn human(p: &Player) -> bool {
+    !p.is_bot && !p.parkour && !p.hidden()
+}
+
+fn opponent(p: &Player) -> bool {
+    human(p) && p.alive && !p.creative && !wants_truce(p)
+}
+
+pub(super) fn wants_truce(p: &Player) -> bool {
+    p.chat_typing || p.sneak_truce
+}
+
+fn chat_reply(message: &str) -> &'static str {
+    let text = message.to_lowercase();
+    let words: Vec<_> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    let mentions = |terms: &[&str]| terms.iter().any(|term| words.contains(term));
+    if mentions(&[
+        "crazy", "insane", "cracked", "goated", "legend", "awesome", "amazing",
+    ]) || text.contains("nice clutch")
+        || text.contains("good bot")
+    {
+        "i appreciate that bro"
+    } else if mentions(&["plate", "plates"]) {
+        "put a pressure plate on solid ground and step on it to launch yourself"
+    } else if mentions(&["clutch", "block", "blocks", "bridge", "bridging"]) {
+        "sneak at the edge and place against the side of a block to bridge if youre falling aim at a nearby face and place a block under your feet"
+    } else if mentions(&["pearl", "pearls"]) {
+        "aim a pearl at solid terrain before you fall too far youll teleport to where it lands"
+    } else if mentions(&["bow", "arrow", "arrows"]) {
+        "hold right click to draw the bow then release lead your shot if the other player is moving"
+    } else if mentions(&["sneak", "sneaking", "crouch", "crouching", "truce"]) {
+        "sneak to pause our fight when you swing again ill start fighting back"
+    } else if mentions(&["cps", "clicks", "difficulty", "bot"]) || text.contains("who are you") {
+        "im jason the medium arena bot i swing about 3 to 5 times a second when im in range"
+    } else if text.contains("how do i play") || mentions(&["knockback", "win"]) {
+        "use the knockback stick to push players off the islands hold on near an edge by sneaking or placing a block"
+    } else if text.contains("how are you") {
+        "ready for another round hows the arena going for you"
+    } else if mentions(&["hi", "hello", "hey", "yo"]) {
+        "hey ready for a round"
+    } else if mentions(&["gg", "wp"]) || text.contains("good game") {
+        "gg that was a fun round"
+    } else if mentions(&["thanks", "thank", "ty"]) {
+        "anytime"
+    } else if mentions(&["bye", "goodbye"]) {
+        "see you in the arena"
+    } else if text.ends_with('?') {
+        "im not sure about that one i can help with the arena blocks pearls or pressure plates"
+    } else {
+        "i hear you let me know if you want an arena tip"
+    }
+}
+
+fn yaw_to(from: &Vec3, to: &Vec3) -> f64 {
+    (from.x - to.x).atan2(to.z - from.z)
+}
+
+fn distance(a: &Vec3, b: &Vec3) -> f64 {
+    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt()
+}
+
+fn centre(cell: Cell) -> Vec3 {
+    Vec3 {
+        x: f64::from(cell.0) + 0.5,
+        y: f64::from(cell.1),
+        z: f64::from(cell.2) + 0.5,
+    }
+}
+
+fn ground(world: &World, x: f64, y: f64, z: f64, depth: i32) -> bool {
+    let (x, z, top) = (x.floor() as i32, z.floor() as i32, y.floor() as i32);
+    (top - depth..=top).any(|y| world.is_solid(x, y, z))
+}
+
+fn safe_step(world: &World, pos: &Vec3, yaw: f64) -> bool {
+    [0.7, 1.4].iter().all(|d| {
+        let (x, z) = (pos.x - yaw.sin() * d, pos.z + yaw.cos() * d);
+        !world.is_solid(x.floor() as i32, pos.y.floor() as i32 + 1, z.floor() as i32)
+            && ground(world, x, pos.y, z, 3)
+    })
+}
+
+fn standable(world: &World, (x, y, z): Cell) -> bool {
+    world.is_solid(x, y - 1, z) && !world.is_solid(x, y, z) && !world.is_solid(x, y + 1, z)
+}
+
+fn clear_walk(world: &World, pos: &Vec3, goal: Cell) -> bool {
+    if (pos.y - f64::from(goal.1)).abs() > 0.15 {
+        return false;
+    }
+    let end = centre(goal);
+    let (dx, dz) = (end.x - pos.x, end.z - pos.z);
+    let steps = (dx.hypot(dz) * 3.0).ceil().max(1.0) as i32;
+    (1..=steps).all(|step| {
+        let fraction = f64::from(step) / f64::from(steps);
+        let (x, z) = (pos.x + dx * fraction, pos.z + dz * fraction);
+        [-0.22, 0.22].into_iter().all(|offset| {
+            standable(
+                world,
+                ((x + offset).floor() as i32, goal.1, z.floor() as i32),
+            ) && standable(
+                world,
+                (x.floor() as i32, goal.1, (z + offset).floor() as i32),
+            )
+        })
+    })
+}
+
+fn footing(world: &World, pos: &Vec3) -> Option<Cell> {
+    let (x, y, z) = (
+        pos.x.floor() as i32,
+        (pos.y + 0.05).floor() as i32,
+        pos.z.floor() as i32,
+    );
+    for down in 0..=MAX_DROP {
+        for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if (down == 0 || (dx, dz) == (0, 0)) && standable(world, (x + dx, y - down, z + dz)) {
+                return Some((x + dx, y - down, z + dz));
+            }
+        }
+    }
+    None
+}
+
+fn clear_line(world: &World, from: Cell, dx: i32, dz: i32, steps: i32) -> bool {
+    (1..steps).all(|i| {
+        let (x, z) = (from.0 + dx * i, from.2 + dz * i);
+        !world.is_solid(x, from.1, z)
+            && !world.is_solid(x, from.1 + 1, z)
+            && !world.is_solid(x, from.1 + 2, z)
+    })
+}
+
+fn place_aim(game: &Game, eye: &Vec3, cell: Cell, supports: &[Cell]) -> Option<(f64, f64)> {
+    if !game.can_place(cell.0, cell.1, cell.2) || game.in_spawn_build_zone(cell.0, cell.1, cell.2) {
+        return None;
+    }
+    let world = &game.world;
+    for &(dx, dy, dz) in supports {
+        let support = (cell.0 + dx, cell.1 + dy, cell.2 + dz);
+        if !world.is_solid(support.0, support.1, support.2) {
+            continue;
+        }
+        let face = Vec3 {
+            x: f64::from(support.0) + 0.5 - f64::from(dx) * 0.5,
+            y: f64::from(support.1) + 0.5 - f64::from(dy) * 0.5,
+            z: f64::from(support.2) + 0.5 - f64::from(dz) * 0.5,
+        };
+        let (rx, ry, rz) = (face.x - eye.x, face.y - eye.y, face.z - eye.z);
+        let len = (rx * rx + ry * ry + rz * rz).sqrt();
+        if len < 0.1 || len > REACH_BLOCK - 0.3 {
+            continue;
+        }
+        let hit = raycast_blocks(
+            world,
+            eye.x,
+            eye.y,
+            eye.z,
+            rx / len,
+            ry / len,
+            rz / len,
+            REACH_BLOCK,
+        );
+        if hit.is_some_and(|h| (h.x, h.y, h.z) == support && (h.nx, h.ny, h.nz) == (-dx, -dy, -dz))
+        {
+            return Some((yaw_to(eye, &face), -ry.atan2(rx.hypot(rz))));
+        }
+    }
+    None
+}
+
+fn clutch_aim(game: &Game, eye: &Vec3, pos: &Vec3, vel: &Vec3) -> Option<(f64, f64)> {
+    let x = (pos.x + vel.x).floor() as i32;
+    let z = (pos.z + vel.z).floor() as i32;
+    let y = pos.y.floor() as i32 - 1;
+    for down in 0..3 {
+        if let Some(aim) = place_aim(game, eye, (x, y - down, z), BLOCK_SUPPORTS) {
+            return Some(aim);
+        }
+    }
+    None
+}
+
+fn pillar_input(game: &Game, player: &Player, rec: &mut InputRec) -> bool {
+    let pos = player.pos;
+    let (x, z) = (pos.x.floor() as i32, pos.z.floor() as i32);
+    let y = (pos.y + 0.02).floor() as i32;
+    let base = if game.world.is_solid(x, y - 1, z) {
+        y
+    } else {
+        y - 1
+    };
+    if !standable(&game.world, (x, base, z))
+        || game.world.is_solid(x, base + 2, z)
+        || game.world.is_solid(x, base + 3, z)
+        || base > BUILD_MAX_Y
+        || game.in_spawn_build_zone(x, base, z)
+    {
+        return false;
+    }
+    let center = centre((x, base, z));
+    let offset = (center.x - pos.x).hypot(center.z - pos.z);
+    rec.slot = PLACE_SLOT;
+    rec.pitch = std::f64::consts::FRAC_PI_2;
+    if offset > 0.13 && player.on_ground {
+        rec.yaw = yaw_to(&pos, &center);
+        rec.fwd = 0.45;
+    } else {
+        rec.jump = player.on_ground && (rec.pitch - player.pitch).abs() <= PITCH_STEP;
+        rec.use_click =
+            !player.on_ground && pos.y >= f64::from(base + 1) && game.can_place(x, base, z);
+    }
+    true
+}
+
+fn uphill_pearl(world: &World, eye: Vec3, goal: Cell) -> Option<(f64, f64)> {
+    let center = centre(goal);
+    let bearing = yaw_to(&eye, &center);
+    for offset in [0.0, 0.11, -0.11, 0.22, -0.22] {
+        let yaw = bearing + offset;
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        for degrees in (25..=85).step_by(2) {
+            let pitch = -f64::from(degrees).to_radians();
+            let (sin_pitch, cos_pitch) = pitch.sin_cos();
+            let mut pos = Game::pearl_origin(eye, yaw);
+            let mut vel = Vec3 {
+                x: -sin_yaw * cos_pitch * PEARL_SPEED,
+                y: -sin_pitch * PEARL_SPEED,
+                z: cos_yaw * cos_pitch * PEARL_SPEED,
+            };
+            for _ in 0..100 {
+                let speed = vel.x.hypot(vel.y).hypot(vel.z);
+                if let Some(hit) = raycast_blocks(
+                    world,
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    vel.x / speed,
+                    vel.y / speed,
+                    vel.z / speed,
+                    speed,
+                ) {
+                    let landing = (hit.x, hit.y + 1, hit.z);
+                    if hit.ny == 1
+                        && (landing.1 - goal.1).abs() <= 2
+                        && distance(&centre(landing), &center) <= 3.0
+                        && standable(world, landing)
+                    {
+                        return Some((yaw, pitch));
+                    }
+                    break;
+                }
+                pos.x += vel.x;
+                pos.y += vel.y;
+                pos.z += vel.z;
+                if vel.y < 0.0 && pos.y < center.y - 2.0 {
+                    break;
+                }
+                vel.x *= PEARL_DRAG;
+                vel.y = vel.y * PEARL_DRAG - PEARL_GRAVITY;
+                vel.z *= PEARL_DRAG;
+            }
+        }
+    }
+    None
+}
+
+fn bridge(game: &Game, eye: &Vec3, pos: &Vec3, aim: &Vec3, rec: &mut InputRec) {
+    let world = &game.world;
+    let (dx, dz) = (aim.x - pos.x, aim.z - pos.z);
+    let (sx, sz) = if dx.abs() > dz.abs() {
+        (dx.signum() as i32, 0)
+    } else {
+        (0, dz.signum() as i32)
+    };
+    let (x, y, z) = (
+        pos.x.floor() as i32,
+        (pos.y + 0.05).floor() as i32 - 1,
+        pos.z.floor() as i32,
+    );
+    // Sneaking can leave the player's centre just beyond the supporting block.
+    let (x, z) = if !world.is_solid(x, y, z) && world.is_solid(x - sx, y, z - sz) {
+        (x - sx, z - sz)
+    } else {
+        (x, z)
+    };
+    let cell = (x + sx, y, z + sz);
+    let overhang = if sx != 0 {
+        (pos.x - f64::from(x + i32::from(sx > 0))) * f64::from(sx)
+    } else {
+        (pos.z - f64::from(z + i32::from(sz > 0))) * f64::from(sz)
+    };
+    let along = yaw_to(
+        pos,
+        &Vec3 {
+            x: pos.x + f64::from(sx),
+            y: pos.y,
+            z: pos.z + f64::from(sz),
+        },
+    );
+    rec.fwd = 0.0;
+    if world.is_solid(cell.0, cell.1, cell.2) {
+        rec.yaw = along;
+        rec.fwd = 0.35;
+    } else if let Some((yaw, pitch)) = place_aim(game, eye, cell, BLOCK_SUPPORTS) {
+        rec.sneak = true;
+        rec.yaw = yaw;
+        rec.pitch = pitch;
+        rec.slot = PLACE_SLOT;
+        rec.use_click = true;
+    } else if overhang < 0.25 {
+        rec.sneak = true;
+        rec.yaw = along;
+        rec.pitch = 0.5;
+        rec.fwd = 0.25;
+    }
+}
+
+fn neighbours(world: &World, from: Cell, out: &mut Vec<(Cell, u32)>) {
+    let (x, y, z) = from;
+    out.clear();
+    for (dx, dz) in [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ] {
+        let diagonal = dx != 0 && dz != 0;
+        if diagonal
+            && (world.is_solid(x + dx, y, z)
+                || world.is_solid(x, y, z + dz)
+                || world.is_solid(x + dx, y + 1, z)
+                || world.is_solid(x, y + 1, z + dz))
+        {
+            continue;
+        }
+        let step = if diagonal { 14 } else { 10 };
+        let up = (x + dx, y + 1, z + dz);
+        if !diagonal && !world.is_solid(x, y + 2, z) && standable(world, up) {
+            out.push((up, step + 8));
+            continue;
+        }
+        let near = (x + dx, y, z + dz);
+        if standable(world, near) {
+            out.push((near, step));
+            continue;
+        }
+        for reach in 1..=9 {
+            if diagonal && reach > 2 {
+                break;
+            }
+            if !clear_line(world, from, dx, dz, reach + 1) {
+                break;
+            }
+            let lowest = if reach <= 3 { 0 } else { (reach - 3) * 3 };
+            let (tx, tz) = (x + dx * reach, z + dz * reach);
+            let landing = (lowest..=MAX_DROP)
+                .take_while(|down| !world.is_solid(tx, y - down, tz))
+                .find(|down| standable(world, (tx, y - down, tz)));
+            if let Some(down) = landing {
+                out.push((
+                    (tx, y - down, tz),
+                    step * reach as u32 + if reach > 1 { 25 } else { 0 } + down as u32,
+                ));
+                break;
+            }
+        }
+    }
+}
+
+fn estimate(a: Cell, b: Cell) -> u32 {
+    let (dx, dz) = ((a.0 - b.0).unsigned_abs(), (a.2 - b.2).unsigned_abs());
+    10 * dx.max(dz) + 4 * dx.min(dz) + (a.1 - b.1).unsigned_abs()
+}
+
+fn find_path(world: &World, start: Cell, goal: Cell) -> VecDeque<Cell> {
+    let mut open = BinaryHeap::new();
+    let mut seen: HashMap<Cell, (u32, Cell)> = HashMap::new();
+    let mut moves = Vec::new();
+    seen.insert(start, (0, start));
+    open.push(Reverse((estimate(start, goal), 0, start)));
+    let (mut best, mut closest) = (start, estimate(start, goal));
+    let mut visited = 0;
+    while let Some(Reverse((_, cost, cell))) = open.pop() {
+        if seen[&cell].0 < cost {
+            continue;
+        }
+        let remaining = estimate(cell, goal);
+        if remaining < closest {
+            (best, closest) = (cell, remaining);
+        }
+        visited += 1;
+        if cell == goal || visited >= SEARCH_LIMIT {
+            break;
+        }
+        neighbours(world, cell, &mut moves);
+        for &(next, step) in &moves {
+            let total = cost + step;
+            if seen.get(&next).is_none_or(|known| total < known.0) {
+                seen.insert(next, (total, cell));
+                open.push(Reverse((total + estimate(next, goal), total, next)));
+            }
+        }
+    }
+    collect_path(&seen, start, best)
+}
+
+fn collect_path(seen: &HashMap<Cell, (u32, Cell)>, start: Cell, mut goal: Cell) -> VecDeque<Cell> {
+    let mut path = VecDeque::new();
+    while goal != start {
+        path.push_front(goal);
+        goal = seen[&goal].1;
+    }
+    path
+}
+
+fn patrol_route(world: &World, start: Cell, previous: Option<Cell>) -> VecDeque<Cell> {
+    let mut pending = VecDeque::from([start]);
+    let mut seen = HashMap::from([(start, (0, start))]);
+    let mut moves = Vec::new();
+    let mut goals = Vec::new();
+    let mut nearby = Vec::new();
+    while let Some(cell) = pending.pop_front() {
+        let depth = seen[&cell].0;
+        if cell != start {
+            nearby.push(cell);
+        }
+        if depth >= 5 && previous.is_none_or(|previous| estimate(previous, cell) >= 35) {
+            goals.push(cell);
+        }
+        if depth >= 9 || seen.len() >= 180 {
+            continue;
+        }
+        neighbours(world, cell, &mut moves);
+        for &(next, _) in &moves {
+            if (next.0 - cell.0).abs() <= 1
+                && (next.2 - cell.2).abs() <= 1
+                && cell.1 - next.1 <= 2
+                && !seen.contains_key(&next)
+            {
+                seen.insert(next, (depth + 1, cell));
+                pending.push_back(next);
+            }
+        }
+    }
+    let candidates = if goals.is_empty() { &nearby } else { &goals };
+    if candidates.is_empty() {
+        return VecDeque::new();
+    }
+    let goal = candidates[rand::thread_rng().gen_range(0..candidates.len())];
+    collect_path(&seen, start, goal)
+}
+
+fn follow_path(
+    world: &World,
+    path: &mut VecDeque<Cell>,
+    player: &Player,
+    target_distance: Option<f64>,
+    rec: &mut InputRec,
+) -> bool {
+    let pos = player.pos;
+    while path.front().is_some_and(|&cell| {
+        let point = centre(cell);
+        (point.x - pos.x).hypot(point.z - pos.z) < 0.6 && (point.y - pos.y).abs() < 0.85
+    }) {
+        path.pop_front();
+    }
+    let Some(&cell) = path.front() else {
+        return false;
+    };
+    let (skip, lookahead) = if player.on_ground {
+        path.iter()
+            .copied()
+            .take(5)
+            .enumerate()
+            .take_while(|&(_, next)| clear_walk(world, &pos, next))
+            .last()
+            .unwrap_or((0, cell))
+    } else {
+        (0, cell)
+    };
+    path.drain(..skip);
+    let next = centre(lookahead);
+    let gap = (next.x - pos.x).hypot(next.z - pos.z);
+    rec.yaw = yaw_to(&pos, &next);
+    rec.pitch = 0.1;
+    rec.fwd = f64::from(gap > 0.25);
+    let edge = !ground(
+        world,
+        pos.x - rec.yaw.sin() * 0.5,
+        pos.y,
+        pos.z + rec.yaw.cos() * 0.5,
+        1,
+    );
+    rec.sprint = target_distance
+        .is_some_and(|distance| gap > 2.0 || (player.sprinting && gap > 0.8 && distance > 5.0));
+    rec.stop_sprint = !rec.sprint && player.on_ground;
+    rec.jump =
+        player.on_ground && (player.h_collide || next.y > pos.y + 0.5 || (edge && gap > 1.6));
+    true
+}
+
+impl Game {
+    pub(super) fn queue_bot_reply(&mut self, sender: u64, message: &str) {
+        if !self.bots_enabled
+            || !self.players.get(&sender).is_some_and(human)
+            || self.bot_chat.pending.len() >= 8
+        {
+            return;
+        }
+        self.bot_chat.pending.push_back(BotReply {
+            player: sender,
+            text: chat_reply(message),
+            truce: false,
+        });
+    }
+
+    fn bot_is_replying(&mut self) -> bool {
+        self.bot_chat.greeted.retain(|id| {
+            self.players
+                .get(id)
+                .is_some_and(|p| human(p) && p.sneak_truce)
+        });
+        let typing = &mut self.bot_chat.typing;
+        if typing
+            .as_ref()
+            .is_some_and(|(reply, _)| !reply.still_relevant(&self.players))
+        {
+            *typing = None;
+        }
+        if let Some((_, ready_at)) = typing {
+            if self.time >= *ready_at {
+                if let Some((reply, _)) = typing.take() {
+                    self.world_chat(false, format!("<{NAME}> {}", reply.text));
+                }
+            }
+            return true;
+        }
+        while let Some(reply) = self.bot_chat.pending.pop_front() {
+            if reply.still_relevant(&self.players) {
+                let ready_at = self.time + reply.typing_ticks();
+                self.bot_chat.typing = Some((reply, ready_at));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn run_bot(&mut self) {
+        if !self.bots_enabled {
+            return;
+        }
+        let bot = self.players.values().find(|p| p.is_bot).map(|p| p.id);
+        if let Some(id) = bot {
+            let replying = self.bot_is_replying();
+            self.think(id, replying);
+        } else {
+            self.add_bot();
+        }
+    }
+
+    fn add_bot(&mut self) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut p = Player::new(id, NAME.to_string(), true);
+        self.respawn(&mut p);
+        self.players.insert(id, p);
+        self.reset_bot();
+        self.world_chat(false, format!("\u{a7}e{NAME} joined the game"));
+    }
+
+    fn reset_bot(&mut self) {
+        self.bot = BotState {
+            best: f64::MAX,
+            progress_at: self.time,
+            strafe: 1.0,
+            ..Default::default()
+        };
+    }
+
+    fn think(&mut self, id: u64, replying: bool) {
+        let Some(me) = self.players.get(&id).filter(|p| p.alive && !p.parkour) else {
+            self.reset_bot();
+            return;
+        };
+        if self.bot.movement_epoch != me.movement_epoch {
+            self.bot = BotState {
+                movement_epoch: me.movement_epoch,
+                best: f64::MAX,
+                progress_at: self.time,
+                ..Default::default()
+            };
+        }
+        let (pos, eye, on_ground, h_collide) = (me.pos, me.eye(), me.on_ground, me.h_collide);
+        let (fall, pearls, bow) = (me.vel.y, me.pearls, me.bow_ticks);
+        let mut rec = InputRec {
+            seq: self.time,
+            yaw: me.yaw,
+            pitch: me.pitch,
+            ..Default::default()
+        };
+        if on_ground {
+            self.bot.safe = Some(pos);
+        }
+        let nearest =
+            |a: &&Player, b: &&Player| distance(&pos, &a.pos).total_cmp(&distance(&pos, &b.pos));
+        let visitor = self
+            .players
+            .values()
+            .filter(|p| {
+                human(p)
+                    && p.alive
+                    && !p.creative
+                    && !p.chat_typing
+                    && p.sneak_truce
+                    && (p.input.sneak || !self.bot_chat.greeted.contains(&p.id))
+            })
+            .min_by(nearest);
+        if let Some(player) = visitor {
+            let target_eye = player.eye();
+            let range = distance(&eye, &target_eye);
+            let close = on_ground && range <= SNEAK_DISTANCE && (pos.y - player.pos.y).abs() <= 1.1;
+            if close
+                && (range < 1e-6
+                    || raycast_blocks(
+                        &self.world,
+                        eye.x,
+                        eye.y,
+                        eye.z,
+                        (target_eye.x - eye.x) / range,
+                        (target_eye.y - eye.y) / range,
+                        (target_eye.z - eye.z) / range,
+                        range,
+                    )
+                    .is_none())
+            {
+                rec.sneak = true;
+                rec.yaw = yaw_to(&pos, &player.pos);
+                rec.pitch = (eye.y - target_eye.y)
+                    .atan2((pos.x - player.pos.x).hypot(pos.z - player.pos.z));
+                self.bot.melee_target = None;
+                self.bot.path.clear();
+                if self.bot_chat.pending.len() < 8 && self.bot_chat.greeted.insert(player.id) {
+                    self.bot_chat.pending.push_back(BotReply {
+                        player: player.id,
+                        text: SNEAK_LINES[rand::thread_rng().gen_range(0..SNEAK_LINES.len())],
+                        truce: true,
+                    });
+                }
+                self.push_input(id, rec);
+                return;
+            }
+        }
+        if replying {
+            self.bot.melee_target = None;
+            self.push_input(id, rec);
+            return;
+        }
+
+        let vel = me.vel;
+        let pearl_in_flight = self.pearls.iter().any(|pearl| pearl.owner == id);
+        if !on_ground
+            && fall < -0.25
+            && me.use_delay <= 1
+            && !ground(&self.world, pos.x + vel.x, pos.y, pos.z + vel.z, MAX_DROP)
+        {
+            if let Some((yaw, pitch)) = clutch_aim(self, &eye, &pos, &vel) {
+                rec.yaw = yaw;
+                rec.pitch = pitch;
+                rec.slot = PLACE_SLOT;
+                rec.use_click = true;
+                self.push_input(id, rec);
+                return;
+            }
+            if fall < -0.65 && pearls > 0 && !pearl_in_flight {
+                if let Some(safe) = self.bot.safe {
+                    rec.yaw = yaw_to(&pos, &safe);
+                    let horizontal = (safe.x - eye.x).hypot(safe.z - eye.z);
+                    let flight = horizontal / 1.3;
+                    let rise = safe.y - eye.y + 0.5 + 0.015 * flight * flight;
+                    rec.pitch = -rise.atan2(horizontal).clamp(-1.4, 1.4);
+                    rec.slot = PEARL_SLOT;
+                    rec.use_click = true;
+                    self.push_input(id, rec);
+                    return;
+                }
+            }
+        }
+
+        let visiting = visitor.is_some();
+        let target = visitor
+            .or_else(|| {
+                self.players
+                    .values()
+                    .filter(|p| opponent(p) && !self.in_spawn_combat_zone(&p.pos))
+                    .min_by(nearest)
+            })
+            .map(|p| (p.id, p.pos, p.eye(), p.prev, p.bow_ticks));
+        let Some((target_id, aim, aim_eye, prev, target_bow)) = target else {
+            self.bot.melee_target = None;
+            self.bot.best = f64::MAX;
+            self.bot.progress_at = self.time;
+            if !self.bot.roaming {
+                self.bot.roaming = true;
+                self.bot.path.clear();
+                self.bot.planned_at = self.time - REPLAN_TICKS;
+            }
+            if me.on_ground
+                && (self.bot.path.is_empty() || h_collide)
+                && self.time - self.bot.planned_at >= REPLAN_TICKS
+            {
+                self.bot.planned_at = self.time;
+                if let Some(start) = footing(&self.world, &pos) {
+                    self.bot.path = patrol_route(&self.world, start, self.bot.patrol_origin);
+                    self.bot.patrol_origin = Some(start);
+                }
+            }
+            follow_path(&self.world, &mut self.bot.path, me, None, &mut rec);
+            self.push_input(id, rec);
+            return;
+        };
+        if self.bot.roaming {
+            self.bot.roaming = false;
+            self.bot.path.clear();
+            self.bot.planned_at = self.time - REPLAN_TICKS;
+        }
+
+        let dist = distance(&pos, &aim);
+        let flat = (aim.x - pos.x).hypot(aim.z - pos.z);
+        let toward = yaw_to(&pos, &aim);
+        let (dx, dy, dz) = (aim.x - eye.x, aim.y + 1.0 - eye.y, aim.z - eye.z);
+        let range = (dx * dx + dy * dy + dz * dz).sqrt();
+        let sight = range < 1e-6
+            || raycast_blocks(
+                &self.world,
+                eye.x,
+                eye.y,
+                eye.z,
+                dx / range,
+                dy / range,
+                dz / range,
+                range,
+            )
+            .is_none();
+
+        if dist < self.bot.best - 1.0 || (dist <= MELEE && sight) {
+            self.bot.best = dist;
+            self.bot.progress_at = self.time;
+        } else if self.time - self.bot.progress_at > STUCK_TICKS {
+            self.bot.path.clear();
+            self.bot.planned_at = self.time;
+            self.bot.best = dist;
+            self.bot.progress_at = self.time;
+        }
+
+        if self.time >= self.bot.strafe_until {
+            let mut r = rand::thread_rng();
+            self.bot.strafe = f64::from(r.gen_range(-1..=1));
+            self.bot.strafe_until = self.time + r.gen_range(9..=22);
+            self.bot.aim_offset = r.gen_range(-0.055..=0.055);
+        }
+
+        let in_spawn = self.in_spawn_combat_zone(&pos);
+        let advance = safe_step(&self.world, &pos, toward);
+        let melee = !visiting
+            && dist <= MELEE
+            && sight
+            && !in_spawn
+            && (aim.y - pos.y).abs() < 2.5
+            && (flat <= REACH_ATTACK || advance);
+        let goal = footing(&self.world, &aim);
+        if !melee && on_ground && self.time - self.bot.planned_at >= REPLAN_TICKS {
+            self.bot.planned_at = self.time;
+            if self.bot.path.back().copied() != goal || h_collide {
+                self.bot.path = match (footing(&self.world, &pos), goal) {
+                    (Some(start), Some(goal)) => find_path(&self.world, start, goal),
+                    _ => VecDeque::new(),
+                };
+            }
+        }
+        let melee_target = melee.then_some(target_id);
+        if self.bot.melee_target != melee_target {
+            self.bot.melee_target = melee_target;
+            self.bot.react_at = self.time + rand::thread_rng().gen_range(4..=7);
+        }
+
+        if self.time < self.bot.plate_approach_until {
+            let plate = me
+                .plate
+                .and_then(|id| self.plates.iter().find(|plate| plate.id == id));
+            if let Some(plate) = plate {
+                let goal = if on_ground {
+                    centre((plate.x, plate.y, plate.z))
+                } else {
+                    aim
+                };
+                rec.yaw = yaw_to(&pos, &goal);
+                rec.pitch = 0.0;
+                rec.fwd = f64::from((goal.x - pos.x).hypot(goal.z - pos.z) > 0.2);
+                rec.sprint = !on_ground && flat > 3.0;
+                self.push_input(id, rec);
+                return;
+            }
+        }
+
+        if let Some(goal) = goal {
+            let rise = f64::from(goal.1) - pos.y;
+            let needs_climb = rise > 1.15 && self.bot.path.back().copied() != Some(goal);
+            if needs_climb && !in_spawn {
+                if on_ground
+                    && pearls > 0
+                    && !pearl_in_flight
+                    && (2.0..=26.0).contains(&flat)
+                    && (rise >= 6.5 || flat >= 8.0 || pos.y >= f64::from(BUILD_MAX_Y))
+                {
+                    if self.time >= self.bot.next_pearl_plan_at {
+                        self.bot.next_pearl_plan_at = self.time + 12;
+                        self.bot.pearl_plan = uphill_pearl(&self.world, eye, goal)
+                            .map(|(yaw, pitch)| (target_id, self.time + 10, yaw, pitch));
+                    }
+                    if let Some((target, expires, yaw, pitch)) = self.bot.pearl_plan {
+                        if target == target_id && self.time < expires {
+                            rec.yaw = yaw;
+                            rec.pitch = pitch;
+                            rec.slot = PEARL_SLOT;
+                            rec.use_click = true;
+                            self.push_input(id, rec);
+                            return;
+                        }
+                    }
+                }
+                if flat <= 4.75 && pillar_input(self, me, &mut rec) {
+                    self.push_input(id, rec);
+                    return;
+                }
+            }
+        }
+
+        if on_ground && !in_spawn {
+            let (sin, cos) = toward.sin_cos();
+            let ahead = |d: f64| {
+                (
+                    (pos.x - sin * d).floor() as i32,
+                    (pos.y + 0.05).floor() as i32,
+                    (pos.z + cos * d).floor() as i32,
+                )
+            };
+            let needs_lift = (2.5..=14.0).contains(&(aim.y - pos.y))
+                || (aim.y >= pos.y - 2.0 && self.bot.path.is_empty() && !advance);
+            let launching = me.plate.is_none() && (5.0..=15.0).contains(&flat) && needs_lift;
+            let taking_cover =
+                !visiting && target_bow >= 5 && sight && (5.0..=14.0).contains(&dist);
+            if launching || taking_cover {
+                let slot = if launching { PLATE_SLOT } else { PLACE_SLOT };
+                let first = ahead(1.4);
+                let second = if !launching && self.placed.contains_key(&first) {
+                    (first.0, first.1 + 1, first.2)
+                } else {
+                    ahead(2.0)
+                };
+                for cell in [first, second] {
+                    if launching && !standable(&self.world, cell) {
+                        continue;
+                    }
+                    if let Some((yaw, pitch)) = place_aim(self, &eye, cell, &[BELOW]) {
+                        rec.yaw = yaw;
+                        rec.pitch = pitch;
+                        rec.slot = slot;
+                        rec.use_click = true;
+                        rec.stop_sprint = true;
+                        self.push_input(id, rec);
+                        return;
+                    }
+                }
+            }
+        }
+
+        if melee {
+            self.bot.path.clear();
+            rec.yaw = toward + self.bot.aim_offset;
+            rec.pitch = -(aim.y + 1.1 - eye.y).atan2(flat);
+            rec.fwd = if flat > 2.15 && advance {
+                1.0
+            } else if flat < 1.25 && safe_step(&self.world, &pos, toward + std::f64::consts::PI) {
+                -1.0
+            } else {
+                0.0
+            };
+            rec.sprint = rec.fwd > 0.0 && flat > 2.75;
+            rec.stop_sprint = !rec.sprint;
+            let side = toward - std::f64::consts::FRAC_PI_2 * self.bot.strafe;
+            if safe_step(&self.world, &pos, side) {
+                rec.strafe = self.bot.strafe;
+            }
+            let reach = distance(
+                &eye,
+                &Vec3 {
+                    x: aim.x,
+                    y: eye.y.clamp(aim.y, aim_eye.y),
+                    z: aim.z,
+                },
+            );
+            rec.attack = reach <= REACH_ATTACK + 0.2 && self.time >= self.bot.react_at;
+            rec.jump = on_ground && h_collide;
+        } else if !visiting
+            && on_ground
+            && sight
+            && me.arrows > 0
+            && !in_spawn
+            && dist > 12.0
+            && dist < 45.0
+            && aim.y - pos.y < 2.5
+            && (bow >= 0 || self.time % 80 < 30)
+        {
+            let flight = range / 2.6;
+            let lead = Vec3 {
+                x: aim.x + (aim.x - prev.x) * flight * 0.7,
+                y: aim.y,
+                z: aim.z + (aim.z - prev.z) * flight * 0.7,
+            };
+            rec.yaw = yaw_to(&pos, &lead) + self.bot.aim_offset * 0.5;
+            let rise = aim.y + 1.0 - eye.y + 0.025 * flight * flight;
+            rec.pitch = -rise.atan2((lead.x - eye.x).hypot(lead.z - eye.z));
+            rec.slot = 1;
+            rec.use_held = bow < 18;
+            rec.stop_sprint = true;
+        } else {
+            if !follow_path(&self.world, &mut self.bot.path, me, Some(flat), &mut rec) {
+                rec.yaw = toward;
+                rec.pitch = -(aim_eye.y - eye.y).atan2(flat);
+                if advance {
+                    rec.fwd = 1.0;
+                    rec.jump = on_ground && h_collide;
+                } else if on_ground && aim.y > pos.y - 6.0 {
+                    bridge(self, &eye, &pos, &aim, &mut rec);
+                }
+            }
+        }
+
+        if visiting && flat < 4.0 {
+            rec.fwd = rec.fwd.min(0.65);
+            rec.sprint = false;
+            rec.stop_sprint = true;
+        }
+        self.push_input(id, rec);
+    }
+
+    fn push_input(&mut self, id: u64, mut rec: InputRec) {
+        if let Some(p) = self.players.get_mut(&id) {
+            let pi = std::f64::consts::PI;
+            let yaw_delta = (rec.yaw - p.yaw + pi).rem_euclid(2.0 * pi) - pi;
+            let pitch_delta = rec.pitch - p.pitch;
+            rec.yaw = (p.yaw + yaw_delta.clamp(-YAW_STEP, YAW_STEP)).rem_euclid(2.0 * pi);
+            rec.pitch = p.pitch + pitch_delta.clamp(-PITCH_STEP, PITCH_STEP);
+            let aligned = yaw_delta.abs() <= YAW_STEP && pitch_delta.abs() <= PITCH_STEP;
+            if p.on_ground {
+                let remaining_turn = (yaw_delta.abs() - YAW_STEP).max(0.0);
+                let pace = (remaining_turn.cos() * 1.4).clamp(0.0, 1.0);
+                rec.fwd *= pace;
+                rec.strafe *= pace;
+                rec.jump &= remaining_turn < 0.65;
+            }
+            let can_click = aligned && self.time >= self.bot.next_click_at;
+            rec.attack &= can_click;
+            rec.use_click &= can_click && p.use_delay <= 1;
+            if rec.attack || rec.use_click {
+                self.bot.next_click_at =
+                    self.time + rand::thread_rng().gen_range(MIN_CLICK_TICKS..=MAX_CLICK_TICKS);
+            }
+            if rec.slot == PLATE_SLOT && rec.use_click {
+                self.bot.path.clear();
+                self.bot.plate_approach_until = self.time + 24;
+            }
+            if rec.slot == PEARL_SLOT && rec.use_click {
+                self.bot.pearl_plan = None;
+            }
+            p.queue.clear();
+            p.queue.push_back(rec);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spot(game: &Game) -> Vec3 {
+        for radius in 10..60 {
+            for step in 0..32 {
+                let angle = f64::from(step) * std::f64::consts::TAU / 32.0;
+                let x = (game.spawn.x + angle.cos() * f64::from(radius)).floor() as i32;
+                let z = (game.spawn.z + angle.sin() * f64::from(radius)).floor() as i32;
+                for y in (1..game.spawn.y as i32 - 8).rev() {
+                    if (-2..=2)
+                        .all(|dx| (-2..=2).all(|dz| standable(&game.world, (x + dx, y, z + dz))))
+                    {
+                        return centre((x, y, z));
+                    }
+                }
+            }
+        }
+        panic!("no open ground");
+    }
+
+    #[test]
+    fn jason_stays_online_when_players_join_and_leave() {
+        let mut game = Game::new();
+        game.bots_enabled = true;
+        game.update();
+        let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
+        assert_eq!(game.players.len(), 1);
+        let id = game.add_player("Human".into());
+        game.update();
+        assert_eq!(game.players.len(), 2);
+        game.remove_player(id);
+        game.update();
+        assert_eq!(game.players.len(), 1);
+        assert!(game.players[&bot].is_bot);
+
+        loop {
+            let origin = game.players[&bot].pos;
+            let moved = (0..240).any(|_| {
+                game.update();
+                let pos = game.players[&bot].pos;
+                (pos.x - origin.x).hypot(pos.z - origin.z) >= 2.0
+            });
+            assert!(
+                moved,
+                "Jason did not patrol arena {}",
+                crate::world::arena_index(game.map_revision)
+            );
+            game.change_map();
+            if crate::world::arena_index(game.map_revision) == 0 {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn jason_patrols_after_a_kill() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Human".into());
+        game.update();
+        let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
+        let block = u16::from(game.players[&human].block);
+        let spawn_x = game.spawn.x.floor() as i32;
+        let spawn_y = game.spawn.y.floor() as i32 - 1;
+        let spawn_z = game.spawn.z.floor() as i32;
+        for x in spawn_x - 2..=spawn_x + 2 {
+            for z in spawn_z - 2..=spawn_z + 2 {
+                game.world.set(x, spawn_y, z, block);
+            }
+        }
+        for x in 16..=26 {
+            for z in -5..=5 {
+                game.world.set(x, 20, z, block);
+            }
+        }
+        let start = centre((20, 21, 0));
+        let jason = game.players.get_mut(&bot).unwrap();
+        jason.pos = start;
+        jason.on_ground = true;
+        let target = game.players.get_mut(&human).unwrap();
+        target.pos = centre((20, 21, 3));
+        assert!(game.hit(human, bot));
+        game.kill(human);
+        assert!(!game.players[&human].alive);
+        game.update();
+        assert!(game.bot.roaming);
+
+        let mut furthest = 0.0_f64;
+        let mut steps = 0;
+        let mut last = start;
+        for _ in 0..200 {
+            game.update();
+            let pos = game.players[&bot].pos;
+            furthest = furthest.max(distance(&start, &pos));
+            if distance(&last, &pos) > 0.04 {
+                steps += 1;
+            }
+            last = pos;
+        }
+        assert!(game.bot.roaming);
+        assert!(
+            furthest >= 3.0 && steps >= 80,
+            "Jason only moved in {steps} ticks and reached {furthest} blocks"
+        );
+    }
+
+    #[test]
+    fn jason_lands_on_a_block_placed_during_a_fall() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Human".into());
+        game.update();
+        let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
+        let block = game.players[&human].block;
+        game.world.set(21, 21, 0, u16::from(block));
+        let jason = game.players.get_mut(&bot).unwrap();
+        assert_eq!(jason.name, NAME);
+        assert_eq!(jason.hotbar, DEFAULT_HOTBAR);
+        assert_eq!(jason.pearls, START_PEARLS);
+        assert_eq!(jason.arrows, START_ARROWS);
+        assert_eq!(jason.block, block);
+        jason.pos = Vec3 {
+            x: 20.5,
+            y: 24.6,
+            z: 0.5,
+        };
+        jason.on_ground = false;
+        jason.yaw = -std::f64::consts::FRAC_PI_2;
+        jason.vel = Vec3 {
+            x: 0.0,
+            y: -0.33,
+            z: 0.0,
+        };
+        let epoch = jason.movement_epoch;
+
+        for _ in 0..10 {
+            game.update();
+            if game.players[&bot].on_ground {
+                break;
+            }
+        }
+        assert_eq!(game.world.get(20, 21, 0), u16::from(block));
+        assert!(game
+            .events
+            .iter()
+            .any(|event| event.kind == "block_place" && event.id == Some(bot)));
+        let jason = &game.players[&bot];
+        assert!(jason.on_ground);
+        assert_eq!(jason.pos.y, 22.0);
+        assert_eq!(jason.movement_epoch, epoch);
+        assert_eq!(jason.pearls, START_PEARLS);
+    }
+
+    #[test]
+    fn jason_places_and_uses_a_pressure_plate_to_gain_height() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Human".into());
+        game.update();
+        let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
+        let block = u16::from(game.players[&human].block);
+        for z in 0..4 {
+            game.world.set(20, 20, z, block);
+        }
+        game.world.set(20, 25, 7, block);
+        let target = game.players.get_mut(&human).unwrap();
+        target.pos = centre((20, 26, 7));
+        let jason = game.players.get_mut(&bot).unwrap();
+        jason.pos = centre((20, 21, 0));
+        jason.yaw = 0.0;
+        jason.on_ground = true;
+
+        for _ in 0..24 {
+            game.update();
+            if game.players[&bot].vel.y == PLATE_LAUNCH_VY {
+                break;
+            }
+        }
+        assert_eq!(game.plates.len(), 1);
+        assert_eq!(game.plates[0].owner, bot);
+        assert!(game
+            .events
+            .iter()
+            .any(|event| event.kind == "launch" && event.id == Some(bot)));
+    }
+
+    #[test]
+    fn jason_builds_cover_against_a_drawn_bow() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Archer".into());
+        game.update();
+        let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
+        let block = u16::from(game.players[&human].block);
+        for z in 0..8 {
+            game.world.set(20, 20, z, block);
+        }
+        let archer = game.players.get_mut(&human).unwrap();
+        archer.pos = centre((20, 21, 7));
+        archer.slot = 1;
+        archer.bow_ticks = 10;
+        let jason = game.players.get_mut(&bot).unwrap();
+        jason.pos = centre((20, 21, 0));
+        jason.yaw = 0.0;
+        jason.on_ground = true;
+
+        for _ in 0..12 {
+            game.update();
+            if game.placed.contains_key(&(20, 22, 1)) {
+                break;
+            }
+        }
+        assert!(game.placed.contains_key(&(20, 21, 1)));
+        assert!(game.placed.contains_key(&(20, 22, 1)));
+    }
+
+    #[test]
+    fn jason_limits_swings_and_respects_chat_and_sneaking() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Human".into());
+        game.update();
+        let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
+        game.players.get_mut(&human).unwrap().pos = centre((20, 21, 2));
+        let jason = game.players.get_mut(&bot).unwrap();
+        jason.pos = centre((20, 21, 0));
+        jason.yaw = 0.0;
+
+        game.apply_input(
+            human,
+            InputRec {
+                sneak: true,
+                ..Default::default()
+            },
+        );
+        game.think(bot, false);
+        assert!(game.bot.melee_target.is_none());
+        assert!(!game.hit(human, bot));
+        game.apply_input(human, InputRec::default());
+        assert!(!game.hit(human, bot));
+        game.apply_input(
+            human,
+            InputRec {
+                sneak: true,
+                attack: true,
+                ..Default::default()
+            },
+        );
+        let mut swings = Vec::new();
+        for _ in 0..40 {
+            game.time += 1;
+            game.think(bot, false);
+            let rec = game
+                .players
+                .get_mut(&bot)
+                .unwrap()
+                .queue
+                .pop_front()
+                .unwrap();
+            if rec.attack {
+                swings.push(game.time);
+            }
+        }
+        assert!(swings.len() >= 5);
+        assert!(swings
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] >= MIN_CLICK_TICKS));
+        assert_eq!(game.bot.melee_target, Some(human));
+
+        game.apply_input(
+            human,
+            InputRec {
+                chat_typing: true,
+                ..Default::default()
+            },
+        );
+        game.think(bot, false);
+        assert!(game.bot.melee_target.is_none());
+        assert!(!game.hit(human, bot));
+        game.apply_input(human, InputRec::default());
+        game.command(human, "How do I use a pressure plate?");
+        assert!(game.bot_is_replying());
+        let long_reply_at = game.bot_chat.typing.as_ref().unwrap().1;
+        let long_delay = long_reply_at - game.time;
+        game.time = long_reply_at - 1;
+        assert!(game.bot_is_replying());
+        assert!(!game.events.iter().any(|event| event
+            .text
+            .as_deref()
+            .is_some_and(|text| text.starts_with("<Jason>"))));
+        game.think(bot, true);
+        assert!(!game.players[&bot].queue[0].attack);
+        assert_eq!(game.players[&bot].queue[0].fwd, 0.0);
+        game.time += 1;
+        assert!(game.bot_is_replying());
+        assert!(game.events.iter().any(|event| event.text.as_deref()
+            == Some(
+                "<Jason> put a pressure plate on solid ground and step on it to launch yourself"
+            )));
+
+        game.command(human, "bro u r craZY");
+        assert!(game.bot_is_replying());
+        let short_reply_at = game.bot_chat.typing.as_ref().unwrap().1;
+        assert!(short_reply_at - game.time < long_delay);
+        game.time = short_reply_at;
+        assert!(game.bot_is_replying());
+        assert!(game
+            .events
+            .iter()
+            .any(|event| event.text.as_deref() == Some("<Jason> i appreciate that bro")));
+    }
+
+    #[test]
+    fn jason_walks_up_and_crouches_back_before_greeting() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Human".into());
+        game.update();
+        let bot = game
+            .players
+            .values()
+            .find(|player| player.is_bot)
+            .unwrap()
+            .id;
+        let block = u16::from(game.players[&human].block);
+        for x in 19..=21 {
+            for z in 0..=8 {
+                game.world.set(x, 20, z, block);
+            }
+        }
+        game.players.get_mut(&human).unwrap().pos = centre((20, 21, 7));
+        let jason = game.players.get_mut(&bot).unwrap();
+        jason.pos = centre((20, 21, 0));
+        jason.yaw = 0.0;
+        jason.on_ground = true;
+        let initial_swing = jason.swing_tick;
+        game.apply_input(
+            human,
+            InputRec {
+                sneak: true,
+                ..Default::default()
+            },
+        );
+
+        for _ in 0..100 {
+            game.update();
+            if game.players[&bot].sneaking {
+                break;
+            }
+        }
+        assert!(game.players[&bot].sneaking);
+        assert!(distance(&game.players[&bot].pos, &game.players[&human].pos) <= SNEAK_DISTANCE);
+        assert_eq!(game.players[&bot].swing_tick, initial_swing);
+        assert_eq!(game.bot_chat.pending.len(), 1);
+        game.update();
+        let (reply, ready_at) = game.bot_chat.typing.as_ref().unwrap();
+        assert_eq!(*ready_at - game.time, reply.typing_ticks());
+        let message = format!("<Jason> {}", reply.text);
+        for _ in 0..120 {
+            game.update();
+        }
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|event| event.text.as_deref() == Some(&message))
+                .count(),
+            1
+        );
+        assert!(game.players[&bot].sneaking);
+        assert_eq!(game.players[&bot].swing_tick, initial_swing);
+    }
+
+    #[test]
+    fn jason_uses_a_pearl_to_reach_a_high_platform() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Human".into());
+        game.update();
+        let bot = game
+            .players
+            .values()
+            .find(|player| player.is_bot)
+            .unwrap()
+            .id;
+        let block = u16::from(game.players[&human].block);
+        for x in 16..=24 {
+            for z in 6..=13 {
+                game.world.set(x, 27, z, block);
+            }
+        }
+        game.world.set(20, 20, 0, block);
+        game.players.get_mut(&human).unwrap().pos = centre((20, 28, 9));
+        let jason = game.players.get_mut(&bot).unwrap();
+        jason.pos = centre((20, 21, 0));
+        jason.yaw = 0.0;
+        jason.on_ground = true;
+
+        for _ in 0..120 {
+            game.update();
+            if game.players[&bot].pos.y >= 28.0 {
+                break;
+            }
+        }
+        assert_eq!(game.players[&bot].pearls, START_PEARLS - 1);
+        assert!(game.players[&bot].pos.y >= 28.0);
+    }
+
+    #[test]
+    fn jason_builds_up_toward_a_higher_opponent() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.bots_enabled = true;
+        let human = game.add_player("Human".into());
+        game.update();
+        let bot = game
+            .players
+            .values()
+            .find(|player| player.is_bot)
+            .unwrap()
+            .id;
+        let block = u16::from(game.players[&human].block);
+        game.world.set(20, 20, 0, block);
+        game.world.set(20, 24, 4, block);
+        game.players.get_mut(&human).unwrap().pos = centre((20, 25, 4));
+        let jason = game.players.get_mut(&bot).unwrap();
+        jason.pos = centre((20, 21, 0));
+        jason.yaw = 0.0;
+        jason.on_ground = true;
+        jason.pearls = 0;
+
+        for _ in 0..100 {
+            game.update();
+            if game.players[&bot].pos.y >= 24.0 {
+                break;
+            }
+        }
+        assert!(game.placed.contains_key(&(20, 21, 0)));
+        assert!(game.placed.contains_key(&(20, 22, 0)));
+        assert!(game.players[&bot].pos.y >= 24.0);
+    }
+
+    #[test]
+    fn bot_reaches_and_damages_a_player_on_every_map() {
+        let mut game = Game::new();
+        game.bots_enabled = true;
+        let id = game.add_player("Target".into());
+        let mut failed = Vec::new();
+        for map in 0.. {
+            let target = spot(&game);
+            let (mut hits, mut first, mut deaths) = (0, 0, 0);
+            for tick in 0..2400 {
+                let p = game.players.get_mut(&id).unwrap();
+                if !p.alive || p.pos.y < target.y - 4.0 || distance(&p.pos, &target) > 8.0 {
+                    p.alive = true;
+                    p.pos = target;
+                    p.vel = Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    };
+                }
+                game.events.clear();
+                game.update();
+                let landed = game
+                    .events
+                    .iter()
+                    .filter(|e| e.kind == "hurt" && e.id == Some(id))
+                    .count();
+                if landed > 0 && hits == 0 {
+                    first = tick / 20;
+                }
+                hits += landed;
+                deaths += game
+                    .events
+                    .iter()
+                    .filter(|e| e.kind == "death" && e.victim != Some(id))
+                    .count();
+            }
+            println!("map {map}: {hits} hits, first after {first}s, bot deaths {deaths}");
+            if hits == 0 {
+                failed.push(map);
+            }
+            game.change_map();
+            if crate::world::arena_index(game.map_revision) == 0 {
+                break;
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "bot never hit the player on maps {failed:?}"
+        );
+    }
+}

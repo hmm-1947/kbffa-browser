@@ -357,10 +357,10 @@ async fn server_info(server: &Server) -> Value {
     let connections = server.clients.lock().await.len();
     let detached = server.detached.lock().await.len();
     let game = server.game.lock().await;
-    let arena = game.players.values().filter(|p| !p.parkour).count();
+    let arena = game.players.values().filter(|p| !p.parkour && !p.is_bot).count();
     let parkour = game.players.values().filter(|p| p.parkour).count();
     json!({
-        "uptimeSec": uptime, "startedAt": started, "online": game.players.len(), "kbffa": arena, "parkour": parkour,
+        "uptimeSec": uptime, "startedAt": started, "online": arena + parkour, "kbffa": arena, "parkour": parkour,
         "connections": connections, "detached": detached, "mapRevision": game.map_revision,
         "nextRotationSec": game.next_rotation.saturating_duration_since(std::time::Instant::now()).as_secs(),
         "arenaVersion": world::arena_version(), "tick": game.time, "tps": crate::config::TPS,
