@@ -3043,6 +3043,93 @@ mod tests {
     }
 
     #[test]
+    fn level_fifteen_pressure_plate_starts_the_moving_snake() {
+        let mut game = Game::new();
+        let id = game.add_player("SnakeRunner".into());
+        game.command(id, "/parkour");
+        let p = game.players.get_mut(&id).unwrap();
+        p.pos = Vec3 { x: -20.5, y: 56.0625, z: 872.5 };
+        p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+
+        for _ in 0..5 {
+            game.update();
+        }
+        let red = game.mcf.block_id("red_concrete").unwrap();
+        assert_eq!(game.parkour.get(-22, 53, 872), red);
+        assert!(game.parkour.is_solid(-22, 53, 872));
+        game.events.clear();
+        let snapshot = crate::serialize::serialize_snapshot(&game, true);
+        assert!(snapshot["parkourBlocks"].as_array().unwrap().contains(&serde_json::json!([-22, 53, 872, red])));
+
+        game.players.get_mut(&id).unwrap().pos.x = -19.5;
+        for _ in 0..4 {
+            game.update();
+        }
+        assert_eq!(game.parkour.get(-23, 53, 872), red);
+
+        let path: HashSet<_> = game.mcf.ents.iter()
+            .filter(|entity| entity.name.as_deref() == Some("snake_15"))
+            .map(|entity| (entity.pos.0 as i32, entity.pos.1 as i32, entity.pos.2 as i32))
+            .collect();
+        let mut lit = HashSet::from([(-22, 53, 872), (-23, 53, 872)]);
+        for _ in 0..300 {
+            game.update();
+            lit.extend(path.iter().copied().filter(|&(x, y, z)| game.parkour.get(x, y, z) == red));
+            game.events.clear();
+        }
+        assert_eq!(path.len(), 48);
+        assert_eq!(lit, path);
+        assert!(path.iter().all(|&(x, y, z)| game.parkour.get(x, y, z) == 0));
+        assert!(path.iter().all(|pos| !game.mcf.diff.contains_key(pos)));
+    }
+
+    #[test]
+    fn level_fifteen_yellow_plate_opens_a_passable_exit_and_rearms() {
+        let mut game = Game::new();
+        let id = game.add_player("DoorRunner".into());
+        game.command(id, "/parkour");
+        let plate_pos = Vec3 { x: -31.5, y: 6.0, z: 873.5 };
+        let p = game.players.get_mut(&id).unwrap();
+        p.pos = plate_pos;
+        p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        p.on_ground = true;
+        let closed = [-32, -31].map(|x| game.parkour.get(x, 3, 884));
+        let crosses_door = |world: &World, x: i32| {
+            let mut pos = Vec3 { x: x as f64 + 0.5, y: 3.0, z: 883.5 };
+            move_entity(world, &mut pos, false, true, 0.0, 0.0, 2.0);
+            pos.z > 885.0
+        };
+        assert!([-32, -31].into_iter().all(|x| !crosses_door(&game.parkour, x)));
+
+        for _ in 0..5 {
+            game.update();
+        }
+        for (i, x) in [-32, -31].into_iter().enumerate() {
+            assert_ne!(game.parkour.get(x, 3, 884), closed[i]);
+            assert!(game.mcf.diff.contains_key(&(x, 4, 884)));
+            assert!(crosses_door(&game.parkour, x));
+        }
+        game.players.get_mut(&id).unwrap().pos.x = -30.5;
+        for _ in 0..20 {
+            game.update();
+        }
+        assert!([-32, -31].into_iter().all(|x| crosses_door(&game.parkour, x)));
+        for _ in 0..45 {
+            game.update();
+        }
+        assert_eq!([-32, -31].map(|x| game.parkour.get(x, 3, 884)), closed);
+        assert!([-32, -31].into_iter().all(|x| !crosses_door(&game.parkour, x)));
+
+        let p = game.players.get_mut(&id).unwrap();
+        p.pos = plate_pos;
+        p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        for _ in 0..5 {
+            game.update();
+        }
+        assert!([-32, -31].into_iter().all(|x| crosses_door(&game.parkour, x)));
+    }
+
+    #[test]
     fn level_five_stone_button_moves_the_original_gold_footholds_in_sequence() {
         let mut game = Game::new();
         game.parkour_env(|mcf, env| {

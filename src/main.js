@@ -1691,9 +1691,11 @@ async function main() {
       local.fallDistance = 0
       game.mapKey = mapKey
       if (!wantParkour) parkour.reset()
+      else parkour.terrainOriginal.clear()
       swimToggled = false
       lastWaterContact = -Infinity
       game.map = wantParkour ? parkourMap : arenas[snapshot.mapRevision % arenas.length]
+      pause.classList.toggle('parkour-menu', wantParkour)
       world.onSet = null
       clearChunks()
       regionShift = wantParkour ? 1 : 2
@@ -1794,7 +1796,7 @@ async function main() {
     networkBlocks.clear()
     for (const [key, block] of nextBlocks) networkBlocks.set(key, block)
     // Apply collision changes before replaying the unacknowledged movement.
-    if (wantParkour) parkour.applyTerrain(world, game.map.base, player.pos)
+    if (wantParkour) parkour.applyTerrain(world, game.map.base, player.pos, snapshot.parkourBlocks)
     if (localSync) {
       const respawned = snapshot.events?.some(event => event.type === 'respawn' && event.id === local.id)
       if (respawned) swimToggled = false
@@ -2744,7 +2746,9 @@ async function main() {
     }
     showPauseLayer(blockPicker)
   }
-  btnChangeBlocks.addEventListener('click', openBlockPicker)
+  btnChangeBlocks.addEventListener('click', () => {
+    if (!game.map?.parkour) openBlockPicker()
+  })
   btnBlockPickerDone.addEventListener('click', () => {
     if (invOpen) closeInventory()
     else showPauseLayer(pause)
@@ -2812,6 +2816,7 @@ async function main() {
     killMsgPreview.textContent = killMsgSample(settings.killMsg)
   }
   btnKillMsgs.addEventListener('click', () => {
+    if (game.map?.parkour) return
     killMsgStatus.textContent = ''
     lastKillMsgView = ''
     refreshKillMsgs()

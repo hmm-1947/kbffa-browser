@@ -155,6 +155,8 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
         "mapSeconds": game.next_rotation.saturating_duration_since(std::time::Instant::now()).as_secs_f64().ceil() as u64,
         "time": game.time,
         "blocks": blocks,
+        "parkourBlocks": parkour.then(|| game.mcf.diff.iter()
+            .map(|(&(x, y, z), &id)| (x, y, z, id)).collect::<Vec<_>>()),
         "plates": plates,
         "arrows": arrows,
         "pearls": pearls,

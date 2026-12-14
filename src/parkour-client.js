@@ -105,6 +105,7 @@ export class ParkourClient {
     this.distant = new Map()
     this.particles = []
     this.queue = []
+    this.terrainOriginal = new Map()
     this.recentDoorSounds = []
     this.overlay = document.createElement('div')
     this.overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:5'
@@ -136,6 +137,7 @@ export class ParkourClient {
 
   reset() {
     this.queue.length = 0
+    this.terrainOriginal.clear()
     this.fullSyncReady = false
     this.recentDoorSounds.length = 0
     for (const e of this.ents.values()) this.drop(e)
@@ -153,22 +155,41 @@ export class ParkourClient {
     }
   }
 
-  applyTerrain(world, base, playerPos) {
+  applyTerrain(world, base, playerPos, snapshotBlocks) {
     const changes = new Map()
+    const authoritative = Array.isArray(snapshotBlocks)
+    const worldId = (id) => id ? base + id : 0
     let initialSync = !this.fullSyncReady
     for (const ev of this.queue) {
       if (ev.type !== 'pk_sync' || ev.terrainApplied) continue
       initialSync ||= ev.extra.full === true
-      for (const block of ev.extra.blocks) {
-        const [x, y, z] = block
-        changes.set(`${x},${y},${z}`, block)
+      if (!authoritative) {
+        for (const [x, y, z, id] of ev.extra.blocks) {
+          changes.set(`${x},${y},${z}`, [x, y, z, worldId(id)])
+        }
       }
       ev.terrainApplied = true
     }
-    for (const [x, y, z, id] of changes.values()) {
-      const nextId = id ? base + id : 0
+    if (authoritative) {
+      // A later snapshot still carries every active change if a snapshot was
+      // missed. A block disappearing from the diff restores its imported state.
+      for (const [x, y, z, id] of snapshotBlocks) {
+        const key = `${x},${y},${z}`
+        const oldId = world.get(x, y, z)
+        if (!this.terrainOriginal.has(key)) this.terrainOriginal.set(key, [x, y, z, oldId])
+        changes.set(key, [x, y, z, worldId(id)])
+      }
+      for (const [key, original] of this.terrainOriginal) {
+        if (changes.has(key)) continue
+        changes.set(key, original)
+        this.terrainOriginal.delete(key)
+      }
+    }
+    for (const [x, y, z, nextId] of changes.values()) {
+      const currentId = world.get(x, y, z)
+      if (nextId === currentId) continue
       if (!initialSync) {
-        const before = BLOCK_DEFS[world.get(x, y, z)]
+        const before = BLOCK_DEFS[currentId]
         const after = BLOCK_DEFS[nextId]
         if (after && before?.name === after.name && /_(?:door|trapdoor|fence_gate)$/.test(after.name)
           && (before.props?.open === 'true') !== (after.props?.open === 'true')) {

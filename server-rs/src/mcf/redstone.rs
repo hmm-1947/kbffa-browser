@@ -238,6 +238,21 @@ impl Mcf {
                 self.line(env, &c.command, &ctx);
             }
         }
+        self.step_level_fifteen_doors(env);
+    }
+
+    fn step_level_fifteen_doors(&mut self, env: &mut Env) {
+        // The map's timer places torches two blocks below these doors. The
+        // solid blocks above the torches relay power to the lower door halves.
+        for x in [-32, -31] {
+            let torch = env.world.get(x, 1, 884);
+            let powered = self.block_matches("redstone_torch", torch)
+                && self.prop(torch, "lit").as_deref() != Some("false")
+                && env.world.is_solid(x, 2, 884);
+            if self.block_matches("iron_door[half=lower]", env.world.get(x, 3, 884)) {
+                self.set_door(env, (x, 3, 884), powered);
+            }
+        }
     }
 
     fn step_level_five_pistons(&mut self, env: &mut Env) {
