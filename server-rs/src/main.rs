@@ -4,6 +4,7 @@ mod cloud;
 
 mod analytics;
 mod moderation;
+mod notify;
 mod blocks;
 mod config;
 mod game;
@@ -542,7 +543,14 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 g.remove_player(id);
                 return;
             }
-            if let Some(p) = g.players.get(&id) { analytics::joined(id, p, ip); }
+            if let Some(p) = g.players.get(&id) {
+                analytics::joined(id, p, ip);
+                if !admin {
+                    if let Some(key) = analytics::player_key(p) {
+                        notify::player_joined(&key, &p.name, p.parkour, g.players.values().filter(|other| !other.is_bot).count());
+                    }
+                }
+            }
             server.clients.lock().await.insert(conn_id, ClientSession { player_id: id, expires_at_ms, next_parkour_sync_ms: 0, resume_token, detached_until: None });
         }
         return;
