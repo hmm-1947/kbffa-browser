@@ -102,14 +102,34 @@ export function buildFirstPersonArm(skin) {
   return pivot
 }
 
+const HURT_KEEP = 178 / 255
+
+function hurtable(material) {
+  const mix = { value: 1 }
+  material.userData.hurtMix = mix
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uHurtMix = mix
+    shader.fragmentShader = shader.fragmentShader
+      .replace('void main() {', 'uniform float uHurtMix;\nvoid main() {')
+      .replace('#include <colorspace_fragment>', '#include <colorspace_fragment>\n\tgl_FragColor.rgb = mix(vec3(1.0, 0.0, 0.0), gl_FragColor.rgb, uHurtMix);')
+  }
+  return material
+}
+
+export function setHurtOverlay(model, hurt) {
+  const value = hurt ? HURT_KEEP : 1
+  model.mat.userData.hurtMix.value = value
+  model.overlay.userData.hurtMix.value = value
+}
+
 function skinOverlay(skin) {
   return new THREE.MeshBasicMaterial({ map: skin, vertexColors: true, alphaTest: 0.5 })
 }
 
 export function buildPlayerModel(skin) {
   const s = 1.8 / 32
-  const mat = new THREE.MeshBasicMaterial({ map: skin, vertexColors: true })
-  const overlay = skinOverlay(skin)
+  const mat = hurtable(new THREE.MeshBasicMaterial({ map: skin, vertexColors: true }))
+  const overlay = hurtable(skinOverlay(skin))
   const group = new THREE.Group()
   const mk = (w, h, d, u, v, outerU, outerV, x, y, z, oy, inflate = 0.5) => {
     const pivot = new THREE.Group()

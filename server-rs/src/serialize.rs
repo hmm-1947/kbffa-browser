@@ -106,7 +106,6 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "swingTick": p.swing_tick,
                 "onGround": p.on_ground,
                 "stats": p.stats,
-                "pingAt": p.ping_at,
                 "ping": p.ping,
                 "parkour": p.parkour,
                 "level": game.mcf.score("level", &p.name),

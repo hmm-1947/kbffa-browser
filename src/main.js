@@ -8,7 +8,7 @@ import { Game } from './game.js'
 import { loadArena } from './maps/arena.js'
 import nik from './maps/nik.js'
 import { buildChunk, mergeChunks, outlineBoxes, blockCubeGeometry } from './mesher.js'
-import { extrudeSprite, buildPlayerModel, buildFirstPersonArm, vertexMaterial } from './models.js'
+import { extrudeSprite, buildPlayerModel, buildFirstPersonArm, vertexMaterial, setHurtOverlay } from './models.js'
 import { Hud, maxGuiScale, blockIcon, itemIcon } from './hud.js'
 import { applyLoadout, commitLoadout, onLoadout, defFor } from './loadout.js'
 import { KILL_MSG_PRICE, KILL_MSG_CATEGORIES, formatKillMsg } from './killmsgs.js'
@@ -32,7 +32,9 @@ import { mountTouchControls } from './touch.js'
 
 const lerp = (a, b, t) => a + (b - a) * t
 const SNAPSHOT_STALL_MS = 2000
-const RECONNECT_TIMEOUT_MS = 30000
+const RECONNECT_TIMEOUT_MS = 15000
+const MAX_PREDICT_TICKS = 40
+const RESEND_INPUTS = 40
 const QUIET_RECONNECT_MS = 10000
 const lerpAngle = (a, b, t) => {
   let d = b - a
@@ -548,7 +550,7 @@ async function main() {
         m.armR.rotation.x -= aa * 1.2 + bb
         m.armR.rotation.z -= Math.sin(attackTime * Math.PI) * 0.4
       }
-      m.mat.color.setHex(p.hurtAnim > 0 ? 0xffb3b3 : 0xffffff)
+      setHurtOverlay(m, p.hurtAnim > 0)
     }
   }
 
@@ -1001,7 +1003,6 @@ async function main() {
   let placeSeq = 0
   let lastNetworkSnapshot = performance.now()
   let lastServerSnapshot = lastNetworkSnapshot
-  let predictingDuringStall = false
   let resumeToken = null
   let linkStarted = lastNetworkSnapshot
   const snapshotIsFresh = () => receivedMapSnapshot && socket?.readyState === WebSocket.OPEN
@@ -1717,7 +1718,7 @@ async function main() {
           flightToggleQueued = false
           pendingInputs.length = 0
         }
-        if (Number.isFinite(state.pingAt)) p.ping = Math.max(0, performance.now() - state.pingAt)
+        if (Number.isFinite(state.ping)) p.ping = state.ping
         const { pos, prev, vel, yaw, pitch, prevYaw, prevPitch, input, act, swingTick, onGround, sneaking, sprinting, slot, sim, ping, ...serverState } = state
         Object.assign(p, serverState)
         p.creative = Array.isArray(state.creativeSlots)
@@ -1757,7 +1758,7 @@ async function main() {
       const parkourTeleport = wantParkour && snapshot.events?.findLast(event => event.type === 'pk_tp' && event.to === local.id)
       const teleported = respawned || parkourTeleport ||
         snapshot.events?.some(event => event.type === 'teleport' && event.id === local.id)
-      if (teleported || predictingDuringStall) {
+      if (teleported) {
         pendingInputs.length = 0
         camOffset.x = camOffset.y = camOffset.z = 0
       }
@@ -1765,8 +1766,7 @@ async function main() {
         local.yaw = local.prevYaw = parkourTeleport.extra.yaw
         local.pitch = local.prevPitch = parkourTeleport.extra.pitch
       }
-      reconcileLocal(localSync.state, localSync.wasAlive && !predictingDuringStall && !teleported)
-      predictingDuringStall = false
+      reconcileLocal(localSync.state, localSync.wasAlive && !teleported)
     }
     const syncEntities = (target, states = []) => {
       const existing = new Map(target.map((entity) => [entity.id, entity]))
@@ -1820,8 +1820,13 @@ async function main() {
     ws.addEventListener('message', ({ data }) => {
       if (socket !== ws) return
       const message = JSON.parse(data)
+      if (message.type === 'keepalive') return ws.send(JSON.stringify({ type: 'keepalive', id: message.id }))
       if (message.type === 'servers') { drawServers(message.servers); if (!pendingJoin) joinError.textContent = moderationNotice || ''; if (message.stats) lobbyStats.textContent = formatStats(message.stats) }
-      if (message.type === 'resumed') scheduleSessionRenewal(ws, message.expiresAt)
+      if (message.type === 'resumed') {
+        scheduleSessionRenewal(ws, message.expiresAt)
+        for (const r of pendingInputs.slice(-RESEND_INPUTS)) ws.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...r }))
+      }
+
       if (message.type === 'resume_failed') {
         resumeToken = null
         receivedMapSnapshot = false
@@ -3444,9 +3449,7 @@ async function main() {
       pitch: local.pitch,
       slot: local.slot,
       sprint: local.act.sprintTap,
-      stopSprint: sprintStopPending,
-      pingAt: performance.now(),
-      ping: Math.round(local.ping || 0)
+      stopSprint: sprintStopPending
     }
     sprintStopPending = false
     flightToggleQueued = false
@@ -3464,8 +3467,13 @@ async function main() {
         connectionStatus.hidden = false
         connectionStatus.textContent = 'Connecting...'
       }
-      if (game.mapKey !== undefined && local.alive) {
-        predictingDuringStall = true
+      if (receivedMapSnapshot && game.mapKey !== undefined && local.alive && pendingInputs.length < MAX_PREDICT_TICKS) {
+        rec.attack = rec.useHeld = rec.useClick = false
+        rec.target = null
+        rec.placeSeq = placeSeq
+        rec.seq = ++inputSeq
+        pendingInputs.push({ ...rec, drawingBow: false })
+        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
         applyFlightToggle(rec.toggleFlight)
         game.move(local, false, false)
         const serverPose = previousNetworkPlayers.get(local.id)
@@ -3746,6 +3754,13 @@ async function main() {
   document.addEventListener('visibilitychange', () => {
     fpsStart = 0
     markActivity()
+    if (document.hidden) return
+    acc = 0
+    last = performance.now()
+    lastRender = last
+    setTimeout(() => {
+      if (!document.hidden && online && socket && performance.now() - lastServerSnapshot > SNAPSHOT_STALL_MS) reconnect()
+    }, 1500)
   })
   const frame = (now) => {
     requestAnimationFrame(frame)

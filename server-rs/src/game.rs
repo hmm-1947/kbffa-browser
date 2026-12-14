@@ -12,6 +12,18 @@ use crate::world::{build_map, build_parkour, ParkourMeta, World, PARKOUR_JSON};
 const PARKOUR_PACKS: &str = include_str!("../../public/maps/parkour-datapacks.json");
 const PARKOUR_STATE: &str = include_str!("../../public/maps/parkour-state.json");
 
+pub const LAG_CREDIT_MAX: u32 = 40;
+
+const ROTATION_SECS: f64 = 600.0;
+
+fn clock_secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn rotation_remaining(clock: f64) -> Duration {
+    Duration::from_secs_f64(ROTATION_SECS - clock % ROTATION_SECS)
+}
+
 fn gauss() -> f64 {
     let mut r = rand::thread_rng();
     let s: f64 = (0..6).map(|_| r.gen::<f64>()).sum();
@@ -160,7 +172,7 @@ pub struct Player {
     pub starved: u32,
     pub place_seq: i64,
     pub place_ack: i64,
-    pub ping_at: Option<f64>,
+    pub lag_credit: u32,
     pub ping: f64,
     pub parkour: bool,
     pub health: f64,
@@ -241,7 +253,7 @@ impl Player {
             starved: 0,
             place_seq: 0,
             place_ack: 0,
-            ping_at: None,
+            lag_credit: 0,
             ping: 0.0,
             parkour: false,
             effects: Vec::new(),
@@ -667,6 +679,13 @@ impl Game {
         Ok(())
     }
 
+    pub fn align_to_clock(&mut self) {
+        let clock = clock_secs();
+        self.map_revision = ((clock / ROTATION_SECS) as u64).saturating_sub(1);
+        self.change_map();
+        self.next_rotation = Instant::now() + rotation_remaining(clock);
+    }
+
     pub(crate) fn change_map(&mut self) {
         self.map_vote = None;
         self.map_revision += 1;
@@ -783,6 +802,11 @@ impl Game {
     pub fn update(&mut self) {
         if std::time::Instant::now() >= self.next_rotation {
             self.change_map();
+            let mut remaining = rotation_remaining(clock_secs());
+            if remaining < Duration::from_secs(30) {
+                remaining += Duration::from_secs(ROTATION_SECS as u64);
+            }
+            self.next_rotation = Instant::now() + remaining;
         }
         self.check_map_vote();
         self.time += 1;
@@ -869,13 +893,21 @@ impl Game {
             let rec = self.players.get_mut(&id).unwrap().queue.pop_front();
             let stepped = rec.is_some();
             if let Some(rec) = rec {
-                self.apply_input(id, rec);
-                self.actions(id);
-                self.mv(id);
-                let void = self.players.get(&id).map(|p| p.pos.y < if p.parkour { -16.0 } else { VOID_Y }).unwrap_or(false);
-                if void {
-                    self.fall(id);
+                self.step_input(id, rec);
+                let extra = {
+                    let p = self.players.get_mut(&id).unwrap();
+                    if p.alive && p.queue.len() > 3 && p.lag_credit > 0 {
+                        p.lag_credit -= 1;
+                        p.queue.pop_front()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(rec) = extra {
+                    self.step_input(id, rec);
                 }
+            } else if let Some(p) = self.players.get_mut(&id) {
+                p.lag_credit = (p.lag_credit + 1).min(LAG_CREDIT_MAX);
             }
             let idle_step = {
                 let p = self.players.get_mut(&id).unwrap();
@@ -886,7 +918,7 @@ impl Game {
                     false
                 } else {
                     p.starved += 1;
-                    p.starved >= 3 || p.hurt_time > HURT_RESISTANT / 2
+                    p.starved >= if p.input_ack == 0 { 3 } else { LAG_CREDIT_MAX } || p.hurt_time > HURT_RESISTANT / 2
                 }
             };
             if idle_step {
@@ -905,6 +937,16 @@ impl Game {
             }
         }
         self.hazards(id);
+    }
+
+    fn step_input(&mut self, id: u64, rec: InputRec) {
+        self.apply_input(id, rec);
+        self.actions(id);
+        self.mv(id);
+        let void = self.players.get(&id).map(|p| p.pos.y < if p.parkour { -16.0 } else { VOID_Y }).unwrap_or(false);
+        if void {
+            self.fall(id);
+        }
     }
 
     fn hazards(&mut self, id: u64) {
@@ -2224,6 +2266,23 @@ mod tests {
     }
 
     #[test]
+    fn starved_ticks_earn_bounded_catch_up() {
+        let mut game = Game::new();
+        let id = game.add_player("LagTester".into());
+        for _ in 0..5 {
+            game.tick_player(id);
+        }
+        assert_eq!(game.players[&id].lag_credit, 5);
+        let p = game.players.get_mut(&id).unwrap();
+        for seq in 1..=10 {
+            p.queue.push_back(InputRec { seq, ..Default::default() });
+        }
+        game.tick_player(id);
+        assert_eq!(game.players[&id].input_ack, 2);
+        assert_eq!(game.players[&id].lag_credit, 4);
+    }
+
+    #[test]
     fn map_editor_picks_exact_blocks_and_replicates_edits() {
         let mut game = Game::new();
         let id = game.add_player("Editor".into());
@@ -2895,7 +2954,7 @@ mod tests {
         assert_eq!(game.map_revision, 1);
         assert!(game.pearls.is_empty());
         assert!(game.next_rotation.elapsed().is_zero());
-        assert!(game.next_rotation.duration_since(std::time::Instant::now()).as_secs() >= 599);
+        assert!((29..=630).contains(&game.next_rotation.duration_since(std::time::Instant::now()).as_secs()));
         for player in game.players.values() {
             assert!(player.alive);
             assert_eq!(player.pos.x, game.spawn.x);

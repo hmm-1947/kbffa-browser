@@ -52,6 +52,8 @@ fn valid_name(name: &str) -> bool {
 
 const NAME_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000;
 const RESUME_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -210,6 +212,11 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let mut window = std::time::Instant::now();
     let (mut messages, mut control_messages) = (0, 0);
+    let mut keepalive_clock = tokio::time::interval(KEEPALIVE_INTERVAL);
+    keepalive_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pending_keepalive: Option<(i64, tokio::time::Instant)> = None;
+    let mut latency: Option<f64> = None;
+
     loop {
         let expires = server.clients.lock().await.get(&conn_id).and_then(|session| session.expires_at_ms);
         let remaining = expires.map(|expires| expires - now_ms());
@@ -224,7 +231,20 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
         let next = tokio::select! {
             next = receive => next,
             _ = &mut send_task => break,
+            _ = keepalive_clock.tick() => {
+                match pending_keepalive {
+                    Some((_, sent)) if sent.elapsed() >= KEEPALIVE_TIMEOUT => break,
+                    Some(_) => {}
+                    None => {
+                        let id = now_ms();
+                        pending_keepalive = Some((id, tokio::time::Instant::now()));
+                        let _ = tx.try_send(json!({ "type": "keepalive", "id": id }).to_string().into());
+                    }
+                }
+                continue;
+            }
         };
+
         let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = next else {
             if matches!(next, Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_) | tokio_tungstenite::tungstenite::Message::Pong(_)))) { continue; }
             break;
@@ -236,6 +256,24 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
         messages += 1;
         if messages > 100 { break; }
         let Ok(m) = serde_json::from_str::<Value>(&text) else { continue; };
+        if m["type"] == "keepalive" {
+            if let Some((id, sent)) = pending_keepalive {
+                if m["id"].as_i64() == Some(id) {
+                    let rtt = sent.elapsed().as_secs_f64() * 1000.0;
+                    let smoothed = latency.map_or(rtt, |l| (l * 3.0 + rtt) / 4.0);
+                    latency = Some(smoothed);
+                    pending_keepalive = None;
+                    let player_id = server.clients.lock().await.get(&conn_id).map(|session| session.player_id);
+                    if let Some(player_id) = player_id {
+                        if let Some(p) = server.game.lock().await.players.get_mut(&player_id) {
+                            p.ping = smoothed.clamp(0.0, 9999.0).round();
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
         if m["type"] != "input" {
             control_messages += 1;
             if control_messages > 12 { break; }
@@ -745,20 +783,10 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             place_seq: int("placeSeq").unwrap_or(p.place_seq),
             target,
         };
-        if p.queue.len() >= 4 {
+        while p.queue.len() >= 4 + p.lag_credit as usize {
             p.queue.pop_front();
         }
         p.queue.push_back(rec);
-        if let Some(ms) = m.get("ping").and_then(|v| v.as_f64()) {
-            if ms.is_finite() {
-                p.ping = ms.clamp(0.0, 9999.0).round();
-            }
-        }
-        if let Some(t) = m.get("pingAt").and_then(|v| v.as_f64()) {
-            if t.is_finite() {
-                p.ping_at = Some(t);
-            }
-        }
     }
 
     if p.spectator { return; }
@@ -952,6 +980,7 @@ async fn main() {
         Err(error) => panic!("Could not read arena edits: {error}"),
     };
     game.load_arena_edits(&arena_edits).expect("read saved arena edits");
+    game.align_to_clock();
     let save_arena_edits = std::env::var_os("VERCEL").is_none();
 
     let server = Arc::new(Server {
