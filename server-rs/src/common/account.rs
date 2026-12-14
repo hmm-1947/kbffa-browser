@@ -386,23 +386,35 @@ impl Accounts {
 
     async fn document(&self, path: &str) -> Result<Option<Value>> {
         let error = "Could not load saved stats. Try again.";
-        let r = self
-            .client
-            .get(format!("{API}/{path}"))
-            .bearer_auth(self.bearer().await?)
-            .send()
-            .await
-            .map_err(|_| error)?;
-        if r.status() == 404 {
-            return Ok(None);
-        }
-        Ok(Some(
-            r.error_for_status()
-                .map_err(|_| error)?
-                .json()
+        let token = self.bearer().await?;
+        let collection = path.split('/').rev().nth(1).unwrap_or("unknown");
+        let retry_delays = [200, 600, 1500];
+        for attempt in 0..=retry_delays.len() {
+            let response = self.client.get(format!("{API}/{path}"))
+                .bearer_auth(&token)
+                .send()
                 .await
-                .map_err(|_| error)?,
-        ))
+                .map_err(|_| error)?;
+            if response.status() == 404 {
+                return Ok(None);
+            }
+            if response.status().is_success() {
+                return Ok(Some(response.json().await.map_err(|_| error)?));
+            }
+
+            let status = response.status();
+            let transient = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                || status.is_server_error();
+            if transient && attempt < retry_delays.len() {
+                eprintln!("firestore read {collection}: {status}; retrying");
+                tokio::time::sleep(Duration::from_millis(retry_delays[attempt])).await;
+                continue;
+            }
+            eprintln!("firestore read {collection}: {status}");
+            return Err(error);
+        }
+        Err(error)
     }
 
     pub async fn load(&self, uid: &str) -> Result<SavedStats> {
@@ -621,18 +633,9 @@ impl Accounts {
     }
 
     pub async fn blob_get(&self, collection: &str, id: &str) -> Result<Option<String>> {
-        let failed = "Could not load saved data. Try again.";
-        let response = self.client.get(format!("{API}/{DOCUMENTS}/{collection}/{id}"))
-            .bearer_auth(self.bearer().await?)
-            .send().await.map_err(|_| failed)?;
-        if response.status() == 404 {
+        let Some(doc) = self.document(&format!("{DOCUMENTS}/{collection}/{id}")).await? else {
             return Ok(None);
-        }
-        if !response.status().is_success() {
-            eprintln!("firestore read {collection}: {}", response.status());
-            return Err(failed);
-        }
-        let doc: Value = response.json().await.map_err(|_| failed)?;
+        };
         Ok(doc["fields"]["data"]["stringValue"].as_str().map(str::to_owned))
     }
 
