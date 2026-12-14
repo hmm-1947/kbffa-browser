@@ -75,7 +75,17 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
             } else {
                 p.rank.as_ref().map(|rank| rank.display(&p.name))
             };
-            let sim = json!({ "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": p.effects, "flying": p.flying, "spectator": p.spectator, "burning": p.fire > 0 });
+            let mut effects = std::borrow::Cow::Borrowed(&p.effects);
+            if let Some((kind, amp)) = game.arena_event.filter(|_| !p.parkour).and_then(|event| event.effect()) {
+                // Each snapshot refreshes the arena effect for client prediction.
+                // Keep any longer-lived player effect in the authoritative state.
+                if p.effect(kind).is_none_or(|existing| existing <= amp) {
+                    let effects = effects.to_mut();
+                    effects.retain(|effect| effect.0 != kind);
+                    effects.push((kind.into(), 20, amp));
+                }
+            }
+            let sim = json!({ "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": effects, "flying": p.flying, "spectator": p.spectator, "burning": p.fire > 0 });
             json!({
                 "id": p.id,
                 "name": p.name,
@@ -137,6 +147,10 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
         "type": "snapshot",
         "mapRevision": game.map_revision,
         "mapVote": if parkour || viewer_player.is_some_and(|p| p.hidden()) { None } else { game.open_map_vote() },
+        "arenaEvent": game.arena_event.filter(|_| !parkour).map(|event| json!({
+            "kind": event,
+            "title": event.title(),
+        })),
         "mapSeconds": game.next_rotation.saturating_duration_since(std::time::Instant::now()).as_secs_f64().ceil() as u64,
         "time": game.time,
         "blocks": blocks,

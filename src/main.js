@@ -1009,6 +1009,8 @@ async function main() {
   let selectedServer = null
   let clientAnimationTick = 0
   let visualBowTicks = -1
+  let arenaEvent = null
+  let announcedArenaEvent = null
   const networkBlocks = new Map()
   const blockPredictions = []
   const offlineEditorBlocks = new Map()
@@ -1649,6 +1651,7 @@ async function main() {
     if (loadingDestination && loadingDestination !== destination) return
     if (activeServer !== destination) beginWorldLoad(destination)
     activeMapVote = snapshot.mapVote ?? null
+    arenaEvent = wantParkour ? null : snapshot.arenaEvent
     updateMapVote()
     activeServer = destination
     if (wantParkour) parkour.receive(snapshot.events, local.id)
@@ -1712,6 +1715,13 @@ async function main() {
                (!receivedMapSnapshot || game.mapSeconds !== previousSeconds)) {
       hud.showMapTitle(String(game.mapSeconds), 'Map Changing', 1200)
       playSound('countdown_tick')
+    }
+    if (arenaEvent && worldLoading.hidden) {
+      const eventKey = `${snapshot.mapRevision}:${arenaEvent.kind}`
+      if (announcedArenaEvent !== eventKey) {
+        announcedArenaEvent = eventKey
+        hud.showMapTitle(arenaEvent.title, 'Event', 4500, '#ffaa00')
+      }
     }
     receivedMapSnapshot = true
     const receivedAt = performance.now()
@@ -3614,6 +3624,31 @@ async function main() {
   const AXIS_Y = new THREE.Vector3(0, 1, 0)
   const AXIS_Z = new THREE.Vector3(0, 0, 1)
   const name = (id) => (game.players.get(id) ? game.players.get(id).name : '?')
+  const arrowSplashes = []
+  const splashGeometry = new THREE.BufferGeometry()
+  const droplets = []
+  for (let i = 0; i < 32; i++) {
+    const angle = i * Math.PI / 16
+    const radius = 0.7 + Math.random() * 1.3
+    droplets.push(Math.cos(angle) * radius, 0.2 + Math.random() * 0.85, Math.sin(angle) * radius)
+  }
+  splashGeometry.setAttribute('position', new THREE.Float32BufferAttribute(droplets, 3))
+  const updateArrowSplashes = () => {
+    const now = performance.now()
+    for (let i = arrowSplashes.length - 1; i >= 0; i--) {
+      const { particles, start, mapKey } = arrowSplashes[i]
+      const progress = (now - start) / 450
+      if (progress >= 1 || game.mapKey !== mapKey) {
+        scene.remove(particles)
+        particles.material.dispose()
+        arrowSplashes.splice(i, 1)
+      } else {
+        const spread = 0.15 + progress * 0.85
+        particles.scale.set(spread, Math.sin(Math.PI * progress) + 0.08, spread)
+        particles.material.opacity = 1 - progress
+      }
+    }
+  }
   const surfaceSound = (id) => {
     const block = id && BLOCK_DEFS[id + (game.map?.parkour ? game.map.base : 0)]
     if (!block) return null
@@ -3658,9 +3693,17 @@ async function main() {
         if (ev.type === 'bow_shoot') playSound('bow_shoot', { volume: 0.7, pitch: 0.8 + ev.power * 0.4 })
         if (ev.type === 'pearl_throw') playSound('pearl_throw', { volume: 0.5, pitch: 1.15 })
         if (ev.type === 'arrow_hit') playSound('bow_hit', { volume: 0.6 })
+        if (ev.type === 'arrow_hit_player') playSound('arrow_hit_player', { volume: 0.18, pitch: 0.45 })
         if (ev.type === 'teleport') playSound('teleport', { volume: 0.6 })
         if (ev.type === 'plate_place') playSound('grass_place', { volume: 0.35, pitch: 0.8 })
         if (ev.type === 'launch') playSound('pressure_plate', { volume: 0.3, pitch: 0.75 })
+      }
+      if (ev.type === 'arrow_splash' && !game.map?.parkour && Array.isArray(ev.extra)) {
+        const material = new THREE.PointsMaterial({ color: 0x64caff, size: 0.13, transparent: true, depthWrite: false })
+        const particles = new THREE.Points(splashGeometry, material)
+        particles.position.set(...ev.extra)
+        scene.add(particles)
+        arrowSplashes.push({ particles, start: performance.now(), mapKey: game.mapKey })
       }
       if (ev.type === 'hurt' && ev.id !== local.id) {
         playSound('player_hurt', { volume: 0.7 })
@@ -3696,6 +3739,7 @@ async function main() {
     syncPlates()
     const networkAlpha = online ? Math.min(1, (performance.now() - lastNetworkSnapshot) / 50) : alpha
     syncProjectiles(networkAlpha)
+    updateArrowSplashes()
     syncPlayers(networkAlpha, dt, alpha)
     if (!game.map?.parkour) bountyPosters.sync(game.players.values(), skinImageOf)
     if (flameTexture) {
@@ -3859,7 +3903,8 @@ async function main() {
         if (local.useDelay > 0) local.useDelay--
         onlineTick(rec)
         const selected = C.HOTBAR[local.slot]
-        visualBowTicks = selected?.type === 'bow' && local.act.useHeld ? visualBowTicks + 1 : -1
+        const drawRate = arenaEvent?.kind === 'rapidDraw' ? 2 : 1
+        visualBowTicks = selected?.type === 'bow' && local.act.useHeld ? Math.max(0, visualBowTicks + drawRate) : -1
       }
       if (hurtCam.time > 0) hurtCam.time--
       fovModOld = fovMod

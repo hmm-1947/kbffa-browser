@@ -474,7 +474,8 @@ export class Game {
       v.x *= f4
       v.z *= f4
     } else {
-      v.y = (v.y - 0.08) * 0.98
+      const gravity = !p.parkour && v.y <= 0 && p.effect('slow_falling') !== null ? 0.01 : 0.08
+      v.y = (v.y - gravity) * 0.98
       v.x *= f4
       v.z *= f4
     }
@@ -725,7 +726,7 @@ export class Game {
       const { bh, bt, who } = this.sweep(a, sp, dx, dy, dz)
       if (who) {
         const o = this.players.get(a.owner)
-        if (o) this.hit(who, o)
+        if (o && this.hit(who, o) && who !== o) this.events.push({ type: 'arrow_hit_player', id: a.owner })
         this.arrows.splice(i, 1)
         continue
       }

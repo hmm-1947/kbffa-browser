@@ -991,7 +991,7 @@ async fn main() {
     progress::spawn_save_loop(progress.clone());
 
     let mut game = Game::new();
-    game.bots_enabled = true;
+    game.enable_bots();
     game.progress = progress;
     let arena_edits_path = root.join("data").join("arena-edits.json");
     let arena_edits = match tokio::fs::read_to_string(&arena_edits_path).await {

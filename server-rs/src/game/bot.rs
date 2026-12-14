@@ -3,6 +3,53 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 const NAME: &str = "Jason";
+const BOT_NAMES: [&str; 6] = [NAME, "Maya", "Theo", "Nina", "Eli", "Ivy"];
+
+struct BotStyle {
+    reaction: i64,
+    spacing: f64,
+    bow_range: f64,
+    turn_speed: f64,
+}
+
+const BOT_STYLES: [BotStyle; BOT_NAMES.len()] = [
+    BotStyle {
+        reaction: 4,
+        spacing: 2.15,
+        bow_range: 12.0,
+        turn_speed: 1.0,
+    },
+    BotStyle {
+        reaction: 5,
+        spacing: 1.8,
+        bow_range: 17.0,
+        turn_speed: 0.95,
+    },
+    BotStyle {
+        reaction: 8,
+        spacing: 2.7,
+        bow_range: 9.0,
+        turn_speed: 0.82,
+    },
+    BotStyle {
+        reaction: 6,
+        spacing: 2.35,
+        bow_range: 12.0,
+        turn_speed: 0.9,
+    },
+    BotStyle {
+        reaction: 5,
+        spacing: 1.95,
+        bow_range: 15.0,
+        turn_speed: 1.0,
+    },
+    BotStyle {
+        reaction: 7,
+        spacing: 2.5,
+        bow_range: 10.0,
+        turn_speed: 0.86,
+    },
+];
 const MELEE: f64 = 4.5;
 const STUCK_TICKS: i64 = 400;
 const REPLAN_TICKS: i64 = 10;
@@ -37,6 +84,8 @@ type Cell = (i32, i32, i32);
 
 #[derive(Default)]
 pub(super) struct BotState {
+    target: Option<u64>,
+    next_target_at: i64,
     safe: Option<Vec3>,
     best: f64,
     progress_at: i64,
@@ -55,6 +104,8 @@ pub(super) struct BotState {
     patrol_origin: Option<Cell>,
     movement_epoch: u32,
 }
+
+pub(super) type BotRoster = [(Option<u64>, BotState); BOT_NAMES.len()];
 
 #[derive(Default)]
 pub(super) struct BotChat {
@@ -86,7 +137,7 @@ fn human(p: &Player) -> bool {
 }
 
 fn opponent(p: &Player) -> bool {
-    human(p) && p.alive && !p.creative && !wants_truce(p)
+    !p.parkour && !p.hidden() && p.alive && !p.creative && !wants_truce(p)
 }
 
 pub(super) fn wants_truce(p: &Player) -> bool {
@@ -136,6 +187,34 @@ fn chat_reply(message: &str) -> &'static str {
 
 fn yaw_to(from: &Vec3, to: &Vec3) -> f64 {
     (from.x - to.x).atan2(to.z - from.z)
+}
+
+fn aware_of(world: &World, me: &Player, target: &Player, current: Option<u64>, time: i64) -> bool {
+    let eye = me.eye();
+    let other = target.eye();
+    let range = distance(&eye, &other);
+    let recent_attacker = me.last_attacker == Some(target.id) && time - me.last_attack_time <= 30;
+    if range <= 5.0 || (recent_attacker && range <= 18.0) {
+        return true;
+    }
+    if range > 38.0 {
+        return false;
+    }
+    let bearing = yaw_to(&eye, &other) - me.yaw;
+    if current != Some(target.id) && bearing.cos() < 0.15 {
+        return false;
+    }
+    raycast_blocks(
+        world,
+        eye.x,
+        eye.y,
+        eye.z,
+        (other.x - eye.x) / range,
+        (other.y - eye.y) / range,
+        (other.z - eye.z) / range,
+        range,
+    )
+    .is_none()
 }
 
 fn distance(a: &Vec3, b: &Vec3) -> f64 {
@@ -589,7 +668,7 @@ fn follow_path(
 
 impl Game {
     pub(super) fn queue_bot_reply(&mut self, sender: u64, message: &str) {
-        if !self.bots_enabled
+        if self.bot_count == 0
             || !self.players.get(&sender).is_some_and(human)
             || self.bot_chat.pending.len() >= 8
         {
@@ -633,51 +712,56 @@ impl Game {
         false
     }
 
+    pub(crate) fn enable_bots(&mut self) {
+        self.bot_count = BOT_NAMES.len();
+    }
+
     pub(crate) fn run_bot(&mut self) {
-        if !self.bots_enabled {
+        if self.bot_count == 0 {
             return;
         }
-        let bot = self.players.values().find(|p| p.is_bot).map(|p| p.id);
-        if let Some(id) = bot {
-            let replying = self.bot_is_replying();
-            self.think(id, replying);
-        } else {
-            self.add_bot();
+        let replying = self.bot_is_replying();
+        for slot in 0..self.bot_count {
+            let (id, mut state) = std::mem::take(&mut self.bots[slot]);
+            let id = match id.filter(|id| self.players.contains_key(id)) {
+                Some(id) => {
+                    self.think(id, &mut state, slot, slot == 0 && replying);
+                    id
+                }
+                None => {
+                    state = BotState::default();
+                    self.add_bot(BOT_NAMES[slot])
+                }
+            };
+            self.bots[slot] = (Some(id), state);
         }
     }
 
-    fn add_bot(&mut self) {
+    fn add_bot(&mut self, name: &str) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let mut p = Player::new(id, NAME.to_string(), true);
+        let mut p = Player::new(id, name.to_string(), true);
         self.respawn(&mut p);
         self.players.insert(id, p);
-        self.reset_bot();
-        self.world_chat(false, format!("\u{a7}e{NAME} joined the game"));
+        self.world_chat(false, format!("\u{a7}e{name} joined the game"));
+        id
     }
 
-    fn reset_bot(&mut self) {
-        self.bot = BotState {
-            best: f64::MAX,
-            progress_at: self.time,
-            strafe: 1.0,
-            ..Default::default()
-        };
-    }
-
-    fn think(&mut self, id: u64, replying: bool) {
+    fn think(&mut self, id: u64, state: &mut BotState, slot: usize, replying: bool) {
         let Some(me) = self.players.get(&id).filter(|p| p.alive && !p.parkour) else {
-            self.reset_bot();
             return;
         };
-        if self.bot.movement_epoch != me.movement_epoch {
-            self.bot = BotState {
+        if state.movement_epoch != me.movement_epoch {
+            *state = BotState {
                 movement_epoch: me.movement_epoch,
                 best: f64::MAX,
                 progress_at: self.time,
+                next_target_at: self.time + slot as i64,
                 ..Default::default()
             };
         }
+        let style = &BOT_STYLES[slot];
+        let replan_ticks = REPLAN_TICKS + slot as i64;
         let (pos, eye, on_ground, h_collide) = (me.pos, me.eye(), me.on_ground, me.h_collide);
         let (fall, pearls, bow) = (me.vel.y, me.pearls, me.bow_ticks);
         let mut rec = InputRec {
@@ -687,7 +771,7 @@ impl Game {
             ..Default::default()
         };
         if on_ground {
-            self.bot.safe = Some(pos);
+            state.safe = Some(pos);
         }
         let nearest =
             |a: &&Player, b: &&Player| distance(&pos, &a.pos).total_cmp(&distance(&pos, &b.pos));
@@ -695,7 +779,8 @@ impl Game {
             .players
             .values()
             .filter(|p| {
-                human(p)
+                slot == 0
+                    && human(p)
                     && p.alive
                     && !p.creative
                     && !p.chat_typing
@@ -725,8 +810,8 @@ impl Game {
                 rec.yaw = yaw_to(&pos, &player.pos);
                 rec.pitch = (eye.y - target_eye.y)
                     .atan2((pos.x - player.pos.x).hypot(pos.z - player.pos.z));
-                self.bot.melee_target = None;
-                self.bot.path.clear();
+                state.melee_target = None;
+                state.path.clear();
                 if self.bot_chat.pending.len() < 8 && self.bot_chat.greeted.insert(player.id) {
                     self.bot_chat.pending.push_back(BotReply {
                         player: player.id,
@@ -734,13 +819,13 @@ impl Game {
                         truce: true,
                     });
                 }
-                self.push_input(id, rec);
+                self.push_input(id, state, style, rec);
                 return;
             }
         }
         if replying {
-            self.bot.melee_target = None;
-            self.push_input(id, rec);
+            state.melee_target = None;
+            self.push_input(id, state, style, rec);
             return;
         }
 
@@ -756,11 +841,11 @@ impl Game {
                 rec.pitch = pitch;
                 rec.slot = PLACE_SLOT;
                 rec.use_click = true;
-                self.push_input(id, rec);
+                self.push_input(id, state, style, rec);
                 return;
             }
             if fall < -0.65 && pearls > 0 && !pearl_in_flight {
-                if let Some(safe) = self.bot.safe {
+                if let Some(safe) = state.safe {
                     rec.yaw = yaw_to(&pos, &safe);
                     let horizontal = (safe.x - eye.x).hypot(safe.z - eye.z);
                     let flight = horizontal / 1.3;
@@ -768,48 +853,77 @@ impl Game {
                     rec.pitch = -rise.atan2(horizontal).clamp(-1.4, 1.4);
                     rec.slot = PEARL_SLOT;
                     rec.use_click = true;
-                    self.push_input(id, rec);
+                    self.push_input(id, state, style, rec);
                     return;
                 }
             }
         }
 
+        let eligible = |p: &Player| p.id != id && opponent(p) && !self.in_spawn_combat_zone(&p.pos);
+        let current = state
+            .target
+            .and_then(|id| self.players.get(&id))
+            .filter(|p| eligible(p));
+        if visitor.is_none() && self.time >= state.next_target_at {
+            state.next_target_at = self.time + 8 + slot as i64;
+            let score = |p: &Player| {
+                let mut score = distance(&pos, &p.pos);
+                if state.target == Some(p.id) {
+                    score -= 5.0;
+                }
+                if me.last_attacker == Some(p.id) && self.time - me.last_attack_time <= 30 {
+                    score -= 8.0;
+                }
+                score
+            };
+            state.target = self
+                .players
+                .values()
+                .filter(|p| eligible(p))
+                .filter(|p| slot == 0 || aware_of(&self.world, me, p, state.target, self.time))
+                .min_by(|a, b| score(a).total_cmp(&score(b)).then_with(|| a.id.cmp(&b.id)))
+                .map(|p| p.id);
+            if state.target != current.map(|p| p.id) {
+                state.path.clear();
+                state.best = f64::MAX;
+                state.progress_at = self.time;
+                state.pearl_plan = None;
+                state.plate_approach_until = 0;
+            }
+        } else if current.is_none() {
+            state.target = None;
+        }
         let visiting = visitor.is_some();
         let target = visitor
-            .or_else(|| {
-                self.players
-                    .values()
-                    .filter(|p| opponent(p) && !self.in_spawn_combat_zone(&p.pos))
-                    .min_by(nearest)
-            })
+            .or_else(|| state.target.and_then(|id| self.players.get(&id)))
             .map(|p| (p.id, p.pos, p.eye(), p.prev, p.bow_ticks));
         let Some((target_id, aim, aim_eye, prev, target_bow)) = target else {
-            self.bot.melee_target = None;
-            self.bot.best = f64::MAX;
-            self.bot.progress_at = self.time;
-            if !self.bot.roaming {
-                self.bot.roaming = true;
-                self.bot.path.clear();
-                self.bot.planned_at = self.time - REPLAN_TICKS;
+            state.melee_target = None;
+            state.best = f64::MAX;
+            state.progress_at = self.time;
+            if !state.roaming {
+                state.roaming = true;
+                state.path.clear();
+                state.planned_at = self.time - replan_ticks + slot as i64;
             }
             if me.on_ground
-                && (self.bot.path.is_empty() || h_collide)
-                && self.time - self.bot.planned_at >= REPLAN_TICKS
+                && (state.path.is_empty() || h_collide)
+                && self.time - state.planned_at >= replan_ticks
             {
-                self.bot.planned_at = self.time;
+                state.planned_at = self.time;
                 if let Some(start) = footing(&self.world, &pos) {
-                    self.bot.path = patrol_route(&self.world, start, self.bot.patrol_origin);
-                    self.bot.patrol_origin = Some(start);
+                    state.path = patrol_route(&self.world, start, state.patrol_origin);
+                    state.patrol_origin = Some(start);
                 }
             }
-            follow_path(&self.world, &mut self.bot.path, me, None, &mut rec);
-            self.push_input(id, rec);
+            follow_path(&self.world, &mut state.path, me, None, &mut rec);
+            self.push_input(id, state, style, rec);
             return;
         };
-        if self.bot.roaming {
-            self.bot.roaming = false;
-            self.bot.path.clear();
-            self.bot.planned_at = self.time - REPLAN_TICKS;
+        if state.roaming {
+            state.roaming = false;
+            state.path.clear();
+            state.planned_at = self.time - replan_ticks + slot as i64;
         }
 
         let dist = distance(&pos, &aim);
@@ -830,21 +944,21 @@ impl Game {
             )
             .is_none();
 
-        if dist < self.bot.best - 1.0 || (dist <= MELEE && sight) {
-            self.bot.best = dist;
-            self.bot.progress_at = self.time;
-        } else if self.time - self.bot.progress_at > STUCK_TICKS {
-            self.bot.path.clear();
-            self.bot.planned_at = self.time;
-            self.bot.best = dist;
-            self.bot.progress_at = self.time;
+        if dist < state.best - 1.0 || (dist <= MELEE && sight) {
+            state.best = dist;
+            state.progress_at = self.time;
+        } else if self.time - state.progress_at > STUCK_TICKS {
+            state.path.clear();
+            state.planned_at = self.time;
+            state.best = dist;
+            state.progress_at = self.time;
         }
 
-        if self.time >= self.bot.strafe_until {
+        if self.time >= state.strafe_until {
             let mut r = rand::thread_rng();
-            self.bot.strafe = f64::from(r.gen_range(-1..=1));
-            self.bot.strafe_until = self.time + r.gen_range(9..=22);
-            self.bot.aim_offset = r.gen_range(-0.055..=0.055);
+            state.strafe = f64::from(r.gen_range(-1..=1));
+            state.strafe_until = self.time + r.gen_range(9..=22);
+            state.aim_offset = r.gen_range(-0.055..=0.055);
         }
 
         let in_spawn = self.in_spawn_combat_zone(&pos);
@@ -856,22 +970,22 @@ impl Game {
             && (aim.y - pos.y).abs() < 2.5
             && (flat <= REACH_ATTACK || advance);
         let goal = footing(&self.world, &aim);
-        if !melee && on_ground && self.time - self.bot.planned_at >= REPLAN_TICKS {
-            self.bot.planned_at = self.time;
-            if self.bot.path.back().copied() != goal || h_collide {
-                self.bot.path = match (footing(&self.world, &pos), goal) {
+        if !melee && on_ground && self.time - state.planned_at >= replan_ticks {
+            state.planned_at = self.time;
+            if state.path.back().copied() != goal || h_collide {
+                state.path = match (footing(&self.world, &pos), goal) {
                     (Some(start), Some(goal)) => find_path(&self.world, start, goal),
                     _ => VecDeque::new(),
                 };
             }
         }
         let melee_target = melee.then_some(target_id);
-        if self.bot.melee_target != melee_target {
-            self.bot.melee_target = melee_target;
-            self.bot.react_at = self.time + rand::thread_rng().gen_range(4..=7);
+        if state.melee_target != melee_target {
+            state.melee_target = melee_target;
+            state.react_at = self.time + style.reaction + rand::thread_rng().gen_range(0..=3);
         }
 
-        if self.time < self.bot.plate_approach_until {
+        if self.time < state.plate_approach_until {
             let plate = me
                 .plate
                 .and_then(|id| self.plates.iter().find(|plate| plate.id == id));
@@ -885,14 +999,14 @@ impl Game {
                 rec.pitch = 0.0;
                 rec.fwd = f64::from((goal.x - pos.x).hypot(goal.z - pos.z) > 0.2);
                 rec.sprint = !on_ground && flat > 3.0;
-                self.push_input(id, rec);
+                self.push_input(id, state, style, rec);
                 return;
             }
         }
 
         if let Some(goal) = goal {
             let rise = f64::from(goal.1) - pos.y;
-            let needs_climb = rise > 1.15 && self.bot.path.back().copied() != Some(goal);
+            let needs_climb = rise > 1.15 && state.path.back().copied() != Some(goal);
             if needs_climb && !in_spawn {
                 if on_ground
                     && pearls > 0
@@ -900,24 +1014,24 @@ impl Game {
                     && (2.0..=26.0).contains(&flat)
                     && (rise >= 6.5 || flat >= 8.0 || pos.y >= f64::from(BUILD_MAX_Y))
                 {
-                    if self.time >= self.bot.next_pearl_plan_at {
-                        self.bot.next_pearl_plan_at = self.time + 12;
-                        self.bot.pearl_plan = uphill_pearl(&self.world, eye, goal)
+                    if self.time >= state.next_pearl_plan_at {
+                        state.next_pearl_plan_at = self.time + 12;
+                        state.pearl_plan = uphill_pearl(&self.world, eye, goal)
                             .map(|(yaw, pitch)| (target_id, self.time + 10, yaw, pitch));
                     }
-                    if let Some((target, expires, yaw, pitch)) = self.bot.pearl_plan {
+                    if let Some((target, expires, yaw, pitch)) = state.pearl_plan {
                         if target == target_id && self.time < expires {
                             rec.yaw = yaw;
                             rec.pitch = pitch;
                             rec.slot = PEARL_SLOT;
                             rec.use_click = true;
-                            self.push_input(id, rec);
+                            self.push_input(id, state, style, rec);
                             return;
                         }
                     }
                 }
                 if flat <= 4.75 && pillar_input(self, me, &mut rec) {
-                    self.push_input(id, rec);
+                    self.push_input(id, state, style, rec);
                     return;
                 }
             }
@@ -933,7 +1047,7 @@ impl Game {
                 )
             };
             let needs_lift = (2.5..=14.0).contains(&(aim.y - pos.y))
-                || (aim.y >= pos.y - 2.0 && self.bot.path.is_empty() && !advance);
+                || (aim.y >= pos.y - 2.0 && state.path.is_empty() && !advance);
             let launching = me.plate.is_none() && (5.0..=15.0).contains(&flat) && needs_lift;
             let taking_cover =
                 !visiting && target_bow >= 5 && sight && (5.0..=14.0).contains(&dist);
@@ -955,7 +1069,7 @@ impl Game {
                         rec.slot = slot;
                         rec.use_click = true;
                         rec.stop_sprint = true;
-                        self.push_input(id, rec);
+                        self.push_input(id, state, style, rec);
                         return;
                     }
                 }
@@ -963,21 +1077,23 @@ impl Game {
         }
 
         if melee {
-            self.bot.path.clear();
-            rec.yaw = toward + self.bot.aim_offset;
+            state.path.clear();
+            rec.yaw = toward + state.aim_offset;
             rec.pitch = -(aim.y + 1.1 - eye.y).atan2(flat);
-            rec.fwd = if flat > 2.15 && advance {
+            rec.fwd = if flat > style.spacing && advance {
                 1.0
-            } else if flat < 1.25 && safe_step(&self.world, &pos, toward + std::f64::consts::PI) {
+            } else if flat < style.spacing - 0.9
+                && safe_step(&self.world, &pos, toward + std::f64::consts::PI)
+            {
                 -1.0
             } else {
                 0.0
             };
             rec.sprint = rec.fwd > 0.0 && flat > 2.75;
             rec.stop_sprint = !rec.sprint;
-            let side = toward - std::f64::consts::FRAC_PI_2 * self.bot.strafe;
+            let side = toward - std::f64::consts::FRAC_PI_2 * state.strafe;
             if safe_step(&self.world, &pos, side) {
-                rec.strafe = self.bot.strafe;
+                rec.strafe = state.strafe;
             }
             let reach = distance(
                 &eye,
@@ -987,17 +1103,17 @@ impl Game {
                     z: aim.z,
                 },
             );
-            rec.attack = reach <= REACH_ATTACK + 0.2 && self.time >= self.bot.react_at;
+            rec.attack = reach <= REACH_ATTACK + 0.2 && self.time >= state.react_at;
             rec.jump = on_ground && h_collide;
         } else if !visiting
             && on_ground
             && sight
             && me.arrows > 0
             && !in_spawn
-            && dist > 12.0
+            && dist > style.bow_range
             && dist < 45.0
             && aim.y - pos.y < 2.5
-            && (bow >= 0 || self.time % 80 < 30)
+            && (bow >= 0 || (self.time + slot as i64 * 13) % 80 < 30)
         {
             let flight = range / 2.6;
             let lead = Vec3 {
@@ -1005,14 +1121,14 @@ impl Game {
                 y: aim.y,
                 z: aim.z + (aim.z - prev.z) * flight * 0.7,
             };
-            rec.yaw = yaw_to(&pos, &lead) + self.bot.aim_offset * 0.5;
+            rec.yaw = yaw_to(&pos, &lead) + state.aim_offset * 0.5;
             let rise = aim.y + 1.0 - eye.y + 0.025 * flight * flight;
             rec.pitch = -rise.atan2((lead.x - eye.x).hypot(lead.z - eye.z));
             rec.slot = 1;
             rec.use_held = bow < 18;
             rec.stop_sprint = true;
         } else {
-            if !follow_path(&self.world, &mut self.bot.path, me, Some(flat), &mut rec) {
+            if !follow_path(&self.world, &mut state.path, me, Some(flat), &mut rec) {
                 rec.yaw = toward;
                 rec.pitch = -(aim_eye.y - eye.y).atan2(flat);
                 if advance {
@@ -1029,37 +1145,39 @@ impl Game {
             rec.sprint = false;
             rec.stop_sprint = true;
         }
-        self.push_input(id, rec);
+        self.push_input(id, state, style, rec);
     }
 
-    fn push_input(&mut self, id: u64, mut rec: InputRec) {
+    fn push_input(&mut self, id: u64, state: &mut BotState, style: &BotStyle, mut rec: InputRec) {
+        let yaw_step = YAW_STEP * style.turn_speed;
+        let pitch_step = PITCH_STEP * style.turn_speed;
         if let Some(p) = self.players.get_mut(&id) {
             let pi = std::f64::consts::PI;
             let yaw_delta = (rec.yaw - p.yaw + pi).rem_euclid(2.0 * pi) - pi;
             let pitch_delta = rec.pitch - p.pitch;
-            rec.yaw = (p.yaw + yaw_delta.clamp(-YAW_STEP, YAW_STEP)).rem_euclid(2.0 * pi);
-            rec.pitch = p.pitch + pitch_delta.clamp(-PITCH_STEP, PITCH_STEP);
-            let aligned = yaw_delta.abs() <= YAW_STEP && pitch_delta.abs() <= PITCH_STEP;
+            rec.yaw = (p.yaw + yaw_delta.clamp(-yaw_step, yaw_step)).rem_euclid(2.0 * pi);
+            rec.pitch = p.pitch + pitch_delta.clamp(-pitch_step, pitch_step);
+            let aligned = yaw_delta.abs() <= yaw_step && pitch_delta.abs() <= pitch_step;
             if p.on_ground {
-                let remaining_turn = (yaw_delta.abs() - YAW_STEP).max(0.0);
+                let remaining_turn = (yaw_delta.abs() - yaw_step).max(0.0);
                 let pace = (remaining_turn.cos() * 1.4).clamp(0.0, 1.0);
                 rec.fwd *= pace;
                 rec.strafe *= pace;
                 rec.jump &= remaining_turn < 0.65;
             }
-            let can_click = aligned && self.time >= self.bot.next_click_at;
+            let can_click = aligned && self.time >= state.next_click_at;
             rec.attack &= can_click;
             rec.use_click &= can_click && p.use_delay <= 1;
             if rec.attack || rec.use_click {
-                self.bot.next_click_at =
+                state.next_click_at =
                     self.time + rand::thread_rng().gen_range(MIN_CLICK_TICKS..=MAX_CLICK_TICKS);
             }
             if rec.slot == PLATE_SLOT && rec.use_click {
-                self.bot.path.clear();
-                self.bot.plate_approach_until = self.time + 24;
+                state.path.clear();
+                state.plate_approach_until = self.time + 24;
             }
             if rec.slot == PEARL_SLOT && rec.use_click {
-                self.bot.pearl_plan = None;
+                state.pearl_plan = None;
             }
             p.queue.clear();
             p.queue.push_back(rec);
@@ -1090,9 +1208,49 @@ mod tests {
     }
 
     #[test]
+    fn full_roster_stays_online_and_bots_fight_each_other() {
+        let mut game = Game::new();
+        game.world = World::new();
+        game.enable_bots();
+        game.run_bot();
+        let ids: [_; BOT_NAMES.len()] = std::array::from_fn(|slot| game.bots[slot].0.unwrap());
+        assert_eq!(game.players.len(), 6);
+        assert_eq!(ids.map(|id| game.players[&id].name.as_str()), BOT_NAMES);
+
+        for (slot, id) in ids[..2].iter().enumerate() {
+            let player = game.players.get_mut(id).unwrap();
+            player.pos = centre((20, 21, 2 * slot as i32));
+            player.yaw = slot as f64 * std::f64::consts::PI;
+        }
+        for _ in 0..35 {
+            game.time += 1;
+            game.run_bot();
+            for id in &ids[..2] {
+                let input = game.players.get_mut(id).unwrap().queue.pop_front().unwrap();
+                game.apply_input(*id, input);
+            }
+            for id in &ids[..2] {
+                game.actions(*id);
+            }
+            if ids[..2]
+                .iter()
+                .any(|id| game.players[id].last_attacker.is_some())
+            {
+                break;
+            }
+        }
+        assert_eq!(game.bots[0].1.target, Some(ids[1]));
+        assert_eq!(game.bots[1].1.target, Some(ids[0]));
+        assert!(ids[..2]
+            .iter()
+            .any(|id| game.players[id].last_attacker.is_some()));
+        assert_eq!(std::array::from_fn(|slot| game.bots[slot].0.unwrap()), ids);
+    }
+
+    #[test]
     fn jason_stays_online_when_players_join_and_leave() {
         let mut game = Game::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         game.update();
         let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
         assert_eq!(game.players.len(), 1);
@@ -1127,7 +1285,7 @@ mod tests {
     fn jason_patrols_after_a_kill() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Human".into());
         game.update();
         let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
@@ -1155,7 +1313,7 @@ mod tests {
         game.kill(human);
         assert!(!game.players[&human].alive);
         game.update();
-        assert!(game.bot.roaming);
+        assert!(game.bots[0].1.roaming);
 
         let mut furthest = 0.0_f64;
         let mut steps = 0;
@@ -1169,7 +1327,7 @@ mod tests {
             }
             last = pos;
         }
-        assert!(game.bot.roaming);
+        assert!(game.bots[0].1.roaming);
         assert!(
             furthest >= 3.0 && steps >= 80,
             "Jason only moved in {steps} ticks and reached {furthest} blocks"
@@ -1180,7 +1338,7 @@ mod tests {
     fn jason_lands_on_a_block_placed_during_a_fall() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Human".into());
         game.update();
         let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
@@ -1228,7 +1386,7 @@ mod tests {
     fn jason_places_and_uses_a_pressure_plate_to_gain_height() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Human".into());
         game.update();
         let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
@@ -1262,7 +1420,7 @@ mod tests {
     fn jason_builds_cover_against_a_drawn_bow() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Archer".into());
         game.update();
         let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
@@ -1293,7 +1451,7 @@ mod tests {
     fn jason_limits_swings_and_respects_chat_and_sneaking() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Human".into());
         game.update();
         let bot = game.players.values().find(|p| p.is_bot).unwrap().id;
@@ -1309,8 +1467,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        game.think(bot, false);
-        assert!(game.bot.melee_target.is_none());
+        game.run_bot();
+        assert!(game.bots[0].1.melee_target.is_none());
         assert!(!game.hit(human, bot));
         game.apply_input(human, InputRec::default());
         assert!(!game.hit(human, bot));
@@ -1325,7 +1483,7 @@ mod tests {
         let mut swings = Vec::new();
         for _ in 0..40 {
             game.time += 1;
-            game.think(bot, false);
+            game.run_bot();
             let rec = game
                 .players
                 .get_mut(&bot)
@@ -1341,7 +1499,7 @@ mod tests {
         assert!(swings
             .windows(2)
             .all(|pair| pair[1] - pair[0] >= MIN_CLICK_TICKS));
-        assert_eq!(game.bot.melee_target, Some(human));
+        assert_eq!(game.bots[0].1.melee_target, Some(human));
 
         game.apply_input(
             human,
@@ -1350,8 +1508,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        game.think(bot, false);
-        assert!(game.bot.melee_target.is_none());
+        game.run_bot();
+        assert!(game.bots[0].1.melee_target.is_none());
         assert!(!game.hit(human, bot));
         game.apply_input(human, InputRec::default());
         game.command(human, "How do I use a pressure plate?");
@@ -1364,7 +1522,7 @@ mod tests {
             .text
             .as_deref()
             .is_some_and(|text| text.starts_with("<Jason>"))));
-        game.think(bot, true);
+        game.run_bot();
         assert!(!game.players[&bot].queue[0].attack);
         assert_eq!(game.players[&bot].queue[0].fwd, 0.0);
         game.time += 1;
@@ -1390,7 +1548,7 @@ mod tests {
     fn jason_walks_up_and_crouches_back_before_greeting() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Human".into());
         game.update();
         let bot = game
@@ -1451,7 +1609,7 @@ mod tests {
     fn jason_uses_a_pearl_to_reach_a_high_platform() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Human".into());
         game.update();
         let bot = game
@@ -1487,7 +1645,7 @@ mod tests {
     fn jason_builds_up_toward_a_higher_opponent() {
         let mut game = Game::new();
         game.world = World::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let human = game.add_player("Human".into());
         game.update();
         let bot = game
@@ -1520,7 +1678,7 @@ mod tests {
     #[test]
     fn bot_reaches_and_damages_a_player_on_every_map() {
         let mut game = Game::new();
-        game.bots_enabled = true;
+        game.bot_count = 1;
         let id = game.add_player("Target".into());
         let mut failed = Vec::new();
         for map in 0.. {

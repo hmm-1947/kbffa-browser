@@ -18,7 +18,7 @@ function warmAudio() {
   }
   context = new AudioContext()
   context.resume().catch(() => {})
-  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt', 'water_entry', 'water_landing', 'door_open', 'door_close', 'bounty_xp']
+  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt', 'water_entry', 'water_landing', 'door_open', 'door_close', 'bounty_xp', 'arrow_hit_player']
   for (const name of new Set(events.flatMap(event => SOUND_FILES[event]))) {
     fetch('/sounds/' + name + '.ogg')
       .then(response => response.arrayBuffer())
@@ -79,6 +79,7 @@ const SOUND_FILES = {
   stone_place: ['stone_break_1', 'stone_break_2', 'stone_break_3', 'stone_break_4'],
   bow_shoot: ['bow'],
   bow_hit: ['bow_hit_1', 'bow_hit_2', 'bow_hit_3', 'bow_hit_4'],
+  arrow_hit_player: ['arrow_hit_player'],
   pearl_throw: ['bow'],
   player_hurt: ['player_hurt_1', 'player_hurt_2', 'player_hurt_3'],
   teleport: ['ender_teleport_1', 'ender_teleport_2'],
@@ -106,6 +107,7 @@ export function playSound(event, { volume = 1, pitch = 1 } = {}) {
   }
   const audio = new Audio(`/sounds/${name}.ogg`)
   audio.volume = Math.max(0, Math.min(1, volume)) * master
+  if (event === 'arrow_hit_player') audio.preservesPitch = false
   audio.playbackRate = pitch
   // Browsers can reject a sound before the first player interaction.  Sound
   // playback is optional in that situation and becomes available on the next

@@ -9,6 +9,9 @@ use crate::raycast::{ray_box, raycast_blocks};
 use crate::mcf::{Env, Mcf};
 use crate::world::{build_map, build_parkour, ParkourMeta, World, PARKOUR_JSON};
 
+mod arena_event;
+use arena_event::ArenaEvent;
+
 const PARKOUR_PACKS: &str = include_str!("../../public/maps/parkour-datapacks.json");
 const PARKOUR_STATE: &str = include_str!("../../public/maps/parkour-state.json");
 
@@ -410,6 +413,8 @@ pub struct Game {
     pub progress: crate::progress::Shared,
     pub map_revision: u64,
     pub next_rotation: std::time::Instant,
+    pub(crate) arena_event: Option<ArenaEvent>,
+    arena_event_start: Instant,
     map_vote: Option<MapVote>,
     next_vote_id: u64,
     pub(crate) recent_guest_bans: HashMap<String, String>,
@@ -426,8 +431,8 @@ pub struct Game {
     pub events: Vec<GameEvent>,
     next_id: u64,
     next_entity_id: u64,
-    pub bots_enabled: bool,
-    bot: bot::BotState,
+    bot_count: usize,
+    bots: bot::BotRoster,
     bot_chat: bot::BotChat,
 }
 
@@ -439,6 +444,7 @@ impl Game {
         let (parkour, parkour_meta) = build_parkour();
         let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap_or_default();
         let mcf = Mcf::new(&json(PARKOUR_PACKS), &json(PARKOUR_JSON), &json(PARKOUR_STATE), parkour.data.clone());
+        let now = Instant::now();
         Game {
             world,
             parkour,
@@ -446,7 +452,9 @@ impl Game {
             mcf,
             progress: Default::default(),
             map_revision: 0,
-            next_rotation: std::time::Instant::now() + std::time::Duration::from_secs(600),
+            next_rotation: now + Duration::from_secs(600),
+            arena_event: None,
+            arena_event_start: now + arena_event::START_DELAY,
             map_vote: None,
             next_vote_id: 0,
             recent_guest_bans: HashMap::new(),
@@ -463,8 +471,8 @@ impl Game {
             events: Vec::new(),
             next_id: 1,
             next_entity_id: 1,
-            bots_enabled: false,
-            bot: Default::default(),
+            bot_count: 0,
+            bots: Default::default(),
             bot_chat: Default::default(),
         }
     }
@@ -703,16 +711,20 @@ impl Game {
         self.map_revision = ((clock / ROTATION_SECS) as u64).saturating_sub(1);
         self.change_map();
         self.next_rotation = Instant::now() + rotation_remaining(clock);
+        self.arena_event_start = self.next_rotation - arena_event::START_DELAY;
     }
 
     pub(crate) fn change_map(&mut self) {
         self.map_vote = None;
+        self.arena_event = None;
         self.map_revision += 1;
         let (name, spawn) = build_map(&mut self.world, self.map_revision as usize);
         self.spawn_platform = Self::find_spawn_platform(&self.world, &spawn);
         self.apply_arena_edits();
         self.spawn = spawn;
-        self.next_rotation = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let now = Instant::now();
+        self.next_rotation = now + Duration::from_secs(600);
+        self.arena_event_start = now + arena_event::START_DELAY;
         self.placed.clear();
         self.arrows.clear();
         self.pearls.clear();
@@ -828,6 +840,7 @@ impl Game {
             self.next_rotation = Instant::now() + remaining;
         }
         self.check_map_vote();
+        ArenaEvent::update(&mut self.arena_event, Instant::now(), self.arena_event_start);
         self.time += 1;
         self.run_bot();
         let ids: Vec<u64> = self.players.keys().copied().collect();
@@ -1217,8 +1230,9 @@ impl Game {
 
         if hotbar_type == "bow" {
             if use_held && (bow_ticks >= 0 || self.players.get(&id).unwrap().arrows > 0) {
+                let draw_rate = if self.arena_event == Some(ArenaEvent::RapidDraw) { 2 } else { 1 };
                 let p = self.players.get_mut(&id).unwrap();
-                p.bow_ticks = if p.bow_ticks < 0 { 0 } else { p.bow_ticks + 1 };
+                p.bow_ticks = if p.bow_ticks < 0 { 0 } else { p.bow_ticks + draw_rate };
             } else if bow_ticks >= 0 {
                 self.shoot(id);
                 self.players.get_mut(&id).unwrap().bow_ticks = -1;
@@ -1275,6 +1289,7 @@ impl Game {
     }
 
     fn mv(&mut self, id: u64) {
+        let arena_effect = self.arena_event.and_then(ArenaEvent::effect);
         let p = self.players.get_mut(&id).unwrap();
         let inp = p.input.clone();
         p.sneaking = inp.sneak;
@@ -1383,13 +1398,20 @@ impl Game {
         } else {
             1.0
         };
-        let speed = p.effect("speed");
+        let effect = |name| {
+            let arena_amp = arena_effect
+                .filter(|(kind, _)| !p.parkour && *kind == name)
+                .map(|(_, amp)| amp);
+            p.effect(name).max(arena_amp)
+        };
+        let speed = effect("speed");
         let feather_equipped = !p.parkour && p.hotbar[p.slot.min(8)] == "feather";
         let equipped_multiplier: f64 = if feather_equipped { 1.4 } else { 1.0 };
         let effect_multiplier = speed.map_or(1.0, |a| 1.0 + 0.2 * (a + 1) as f64);
         let speed_multiplier = equipped_multiplier.max(effect_multiplier)
             * if feather_equipped && speed.is_some() { 1.15 } else { 1.0 };
-        let jump_boost = p.effect("jump_boost").map(|a| 0.1 * (a + 1) as f64).unwrap_or(0.0);
+        let jump_boost = effect("jump_boost").map(|a| 0.1 * (a + 1) as f64).unwrap_or(0.0);
+        let slow_falling = effect("slow_falling").is_some();
         if inp.jump {
             if in_water || in_lava {
                 p.vel.y += 0.04;
@@ -1515,7 +1537,7 @@ impl Game {
             self.events.push(GameEvent::simple(sound, id));
         }
         if in_water || in_lava || landed_in_fluid != 0 || climbing || in_web || levitation.is_some()
-            || p.effect("slow_falling").is_some() {
+            || slow_falling {
             p.fall_distance = 0.0;
         } else {
             p.fall_distance += (start_y - p.pos.y).max(0.0);
@@ -1580,7 +1602,8 @@ impl Game {
             p.vel.x *= f4;
             p.vel.z *= f4;
         } else {
-            p.vel.y = (p.vel.y - 0.08) * 0.98;
+            let gravity = if !p.parkour && slow_falling && p.vel.y <= 0.0 { 0.01 } else { 0.08 };
+            p.vel.y = (p.vel.y - gravity) * 0.98;
             p.vel.x *= f4;
             p.vel.z *= f4;
         }
@@ -1635,9 +1658,13 @@ impl Game {
     }
 
     fn hit(&mut self, victim: u64, attacker: u64) -> bool {
+        self.hit_from(victim, attacker, None)
+    }
+
+    fn hit_from(&mut self, victim: u64, attacker: u64, origin: Option<Vec3>) -> bool {
         let (vpos, apos) = {
             let v = self.players.get(&victim).unwrap();
-            let a = self.players.get(&attacker).unwrap();
+            let Some(a) = self.players.get(&attacker) else { return false; };
             if a.is_bot && bot::wants_truce(v) {
                 return false;
             }
@@ -1654,8 +1681,9 @@ impl Game {
         v.hurt_anim = 10;
         v.last_attacker = Some(attacker);
         v.last_attack_time = self.time;
-        let mut dx = apos.x - vpos.x;
-        let mut dz = apos.z - vpos.z;
+        let origin = origin.unwrap_or(apos);
+        let mut dx = origin.x - vpos.x;
+        let mut dz = origin.z - vpos.z;
         let mut r = rand::thread_rng();
         while dx * dx + dz * dz < 1e-4 {
             dx = (r.gen::<f64>() - 0.5) * 0.02;
@@ -1681,7 +1709,8 @@ impl Game {
             let p = self.players.get(&id).unwrap();
             (p.hotbar[p.slot.min(8)] == "stick", p.sprinting, p.yaw)
         };
-        let kb = (if is_stick { KB_LEVEL } else { 0.0 }) + if sprinting { 1.0 } else { 0.0 };
+        let stick_kb = if self.arena_event == Some(ArenaEvent::HeavySticks) { KB_LEVEL * 1.5 } else { KB_LEVEL };
+        let kb = (if is_stick { stick_kb } else { 0.0 }) + if sprinting { 1.0 } else { 0.0 };
         if kb > 0.0 {
             {
                 let t = self.players.get_mut(&target).unwrap();
@@ -1912,6 +1941,7 @@ impl Game {
     }
 
     fn update_plates(&mut self) {
+        let launch_speed = if self.arena_event == Some(ArenaEvent::SuperLaunchPlates) { PLATE_LAUNCH_VY * 1.35 } else { PLATE_LAUNCH_VY };
         let mut i = self.plates.len();
         while i > 0 {
             i -= 1;
@@ -1946,7 +1976,7 @@ impl Game {
             }
             for qid in launched {
                 let q = self.players.get_mut(&qid).unwrap();
-                q.vel.y = PLATE_LAUNCH_VY;
+                q.vel.y = launch_speed;
                 q.on_ground = false;
                 self.events.push(GameEvent::simple("launch", qid));
             }
@@ -2055,22 +2085,26 @@ impl Game {
             }
             let (dx, dy, dz) = (v.x / sp, v.y / sp, v.z / sp);
             let (bh, bt, who) = self.sweep(&self.arrows[i], sp, dx, dy, dz);
-            if let Some(w) = who {
-                let owner = self.arrows[i].owner;
-                self.hit(w, owner);
-                self.arrows.remove(i);
-                continue;
-            }
-            if let Some(h) = bh {
-                let a = &mut self.arrows[i];
-                a.pos.x += dx * bt;
-                a.pos.y += dy * bt;
-                a.pos.z += dz * bt;
-                a.stuck = true;
-                a.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+            if who.is_some() || bh.is_some() {
+                let a = &self.arrows[i];
                 let owner = a.owner;
-                let _ = h;
-                self.events.push(GameEvent::simple("arrow_hit", owner));
+                let impact = Vec3 { x: a.pos.x + dx * bt, y: a.pos.y + dy * bt, z: a.pos.z + dz * bt };
+                let splash = self.arena_event == Some(ArenaEvent::SplashArrows);
+                if let Some(victim) = who {
+                    if self.hit_from(victim, owner, splash.then_some(impact)) && owner != victim {
+                        self.events.push(GameEvent::simple("arrow_hit_player", owner));
+                    }
+                    self.arrows.remove(i);
+                } else {
+                    let a = &mut self.arrows[i];
+                    a.pos = impact;
+                    a.stuck = true;
+                    a.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                    self.events.push(GameEvent::simple("arrow_hit", owner));
+                }
+                if splash {
+                    self.arrow_splash(impact, owner, who);
+                }
                 continue;
             }
             let a = &mut self.arrows[i];
@@ -2083,6 +2117,24 @@ impl Game {
             if a.pos.y < VOID_Y - 30.0 {
                 self.arrows.remove(i);
             }
+        }
+    }
+
+    fn arrow_splash(&mut self, impact: Vec3, owner: u64, direct_hit: Option<u64>) {
+        self.events.push(GameEvent {
+            kind: "arrow_splash".into(),
+            world: Some(false),
+            extra: Some(serde_json::json!([impact.x, impact.y, impact.z])),
+            ..Default::default()
+        });
+        let targets: Vec<u64> = self.players.values().filter(|p| {
+            p.id != owner && Some(p.id) != direct_hit && p.alive && !p.hidden() && !p.parkour && !p.creative
+                && (p.pos.x - impact.x).abs() <= 2.0
+                && (p.pos.z - impact.z).abs() <= 2.0
+                && (p.pos.y + PH / 2.0 - impact.y).abs() <= 2.0
+        }).map(|p| p.id).collect();
+        for target in targets {
+            self.hit_from(target, owner, Some(impact));
         }
     }
 
@@ -2175,7 +2227,7 @@ impl Game {
             let guest_victim = self.players[&id].guest_stats_key.is_some();
             let bot_victim = self.players[&id].is_bot;
             let kp = self.players.get_mut(&k).unwrap();
-            if !bot_victim && (!guest_victim || kp.account_uid.is_none()) {
+            if (!bot_victim || !kp.is_bot) && (!guest_victim || kp.account_uid.is_none()) {
                 kp.kills += 1;
                 kp.stats.coins = crate::moderation::coin_balance(kp.stats.coins, 1).unwrap_or(kp.stats.coins);
                 kp.kill_streak += 1;
@@ -2609,6 +2661,23 @@ mod tests {
         assert_eq!(game.players[&attacker].kills, 0);
         assert_eq!(game.players[&attacker].stats.coins, 0);
         assert_eq!(game.players[&victim].deaths, 1);
+    }
+
+    #[test]
+    fn a_human_earns_normal_kill_rewards_for_a_bot() {
+        let mut game = Game::new();
+        let attacker = game.add_player("AccountPlayer".into());
+        let victim = game.add_player("Bot".into());
+        game.players.get_mut(&attacker).unwrap().account_uid = Some("account".into());
+        let bot = game.players.get_mut(&victim).unwrap();
+        bot.is_bot = true;
+        bot.last_attacker = Some(attacker);
+        bot.last_attack_time = game.time;
+
+        game.kill(victim);
+
+        let player = &game.players[&attacker];
+        assert_eq!((player.kills, player.stats.coins, player.kill_streak), (1, 1, 1));
     }
 
     #[test]
@@ -3094,6 +3163,62 @@ mod tests {
         game.update();
         assert_eq!(game.time, 1);
         assert!(game.players.contains_key(&remaining));
+    }
+
+    #[test]
+    fn arena_event_starts_once_at_minute_five_expires_at_seven_and_resets_on_rotation() {
+        let mut game = Game::new();
+        let start = game.arena_event_start;
+        ArenaEvent::update(&mut game.arena_event, start - Duration::from_secs(1), start);
+        assert!(game.arena_event.is_none());
+        ArenaEvent::update(&mut game.arena_event, start, start);
+        let event = game.arena_event.unwrap();
+        assert_eq!(crate::serialize::serialize_snapshot(&game, false)["arenaEvent"]["title"], event.title());
+        assert!(crate::serialize::serialize_snapshot(&game, true)["arenaEvent"].is_null());
+        ArenaEvent::update(&mut game.arena_event, start + Duration::from_secs(119), start);
+        assert_eq!(game.arena_event, Some(event));
+        ArenaEvent::update(&mut game.arena_event, start + Duration::from_secs(120), start);
+        assert!(game.arena_event.is_none());
+
+        game.arena_event = Some(event);
+        game.change_map();
+        assert!(game.arena_event.is_none());
+        assert_eq!(game.next_rotation - game.arena_event_start, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn arrow_ding_requires_a_direct_hit_and_splash_uses_the_impact_area() {
+        let mut game = Game::new();
+        game.world = World::new();
+        let shooter = game.add_player("Shooter".into());
+        let target = game.add_player("Target".into());
+        let outside = game.add_player("Outside".into());
+        game.players.get_mut(&shooter).unwrap().pos = Vec3 { x: 20.0, y: 30.0, z: 0.5 };
+        game.players.get_mut(&target).unwrap().pos = Vec3 { x: 22.5, y: 30.0, z: 0.5 };
+        game.players.get_mut(&outside).unwrap().pos = Vec3 { x: 26.1, y: 30.0, z: 0.5 };
+        let arrow = || {
+            let pos = Vec3 { x: 20.6, y: 31.5, z: 0.5 };
+            Projectile { id: 1, pos, prev: pos, vel: Vec3 { x: 5.0, y: 0.0, z: 0.0 },
+                owner: shooter, age: 0, stuck: false, stuck_ticks: 0 }
+        };
+        game.arrows.push(arrow());
+        game.update_arrows();
+        assert!(game.events.iter().any(|event| event.kind == "arrow_hit_player" && event.id == Some(shooter)));
+
+        game.events.clear();
+        game.world.set(24, 31, 0, id_of("stone").into());
+        let player = game.players.get_mut(&target).unwrap();
+        player.pos = Vec3 { x: 25.5, y: 30.0, z: 1.5 };
+        player.hurt_time = 0;
+        player.last_attacker = None;
+        game.arena_event = Some(ArenaEvent::SplashArrows);
+        game.arrows.push(arrow());
+        game.update_arrows();
+        assert_eq!(game.players[&target].last_attacker, Some(shooter));
+        assert!(game.players[&target].vel.x > 0.0 && game.players[&target].vel.z > 0.0);
+        assert!(game.players[&outside].last_attacker.is_none());
+        assert!(game.events.iter().any(|event| event.kind == "arrow_splash"));
+        assert!(!game.events.iter().any(|event| event.kind == "arrow_hit_player"));
     }
 
     #[test]
