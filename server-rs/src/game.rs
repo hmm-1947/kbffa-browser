@@ -169,6 +169,7 @@ pub struct Player {
     pub swing_tick: i64,
     pub last_attacker: Option<u64>,
     pub last_attack_time: i64,
+    airborne_cause: Option<(AirborneCause, i64, u32)>,
     pub alive: bool,
     pub respawn_at: i64,
     pub action_target: Option<BlockTarget>,
@@ -253,6 +254,7 @@ impl Player {
             swing_tick: -100,
             last_attacker: None,
             last_attack_time: -1000,
+            airborne_cause: None,
             alive: true,
             respawn_at: 0,
             action_target: None,
@@ -318,6 +320,12 @@ impl Player {
 }
 
 mod bot;
+
+#[derive(Clone, Copy)]
+enum AirborneCause {
+    Plate(u64),
+    Pearl,
+}
 
 pub struct Plate {
     pub id: u64,
@@ -717,6 +725,7 @@ impl Game {
     pub(crate) fn change_map(&mut self) {
         self.map_vote = None;
         self.arena_event = None;
+        self.clear_bot_banter();
         self.map_revision += 1;
         let (name, spawn) = build_map(&mut self.world, self.map_revision as usize);
         self.spawn_platform = Self::find_spawn_platform(&self.world, &spawn);
@@ -1525,6 +1534,9 @@ impl Game {
         if res.stopped_z {
             p.vel.z = 0.0;
         }
+        if p.on_ground {
+            p.airborne_cause = None;
+        }
         if in_web {
             p.vel.x = 0.0;
             p.vel.y = 0.0;
@@ -1978,6 +1990,7 @@ impl Game {
                 let q = self.players.get_mut(&qid).unwrap();
                 q.vel.y = launch_speed;
                 q.on_ground = false;
+                q.airborne_cause = (owner != qid).then_some((AirborneCause::Plate(owner), self.time, q.movement_epoch));
                 self.events.push(GameEvent::simple("launch", qid));
             }
         }
@@ -2196,6 +2209,7 @@ impl Game {
         }
         let p = self.players.get_mut(&id).unwrap();
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
+        p.airborne_cause = Some((AirborneCause::Pearl, self.time, p.movement_epoch));
         p.pos.x = x;
         p.pos.y = y;
         p.pos.z = z;
@@ -2211,9 +2225,12 @@ impl Game {
     }
 
     fn kill(&mut self, id: u64) {
-        let (last_attacker, last_attack_time) = {
+        let (last_attacker, last_attack_time, ended_streak, airborne_cause) = {
             let Some(p) = self.players.get(&id).filter(|p| p.alive) else { return; };
-            (p.last_attacker, p.last_attack_time)
+            let airborne_cause = p.airborne_cause
+                .filter(|&(_, tick, epoch)| self.time - tick <= KILL_CREDIT_TICKS && epoch == p.movement_epoch)
+                .map(|(cause, _, _)| cause);
+            (p.last_attacker, p.last_attack_time, p.kill_streak, airborne_cause)
         };
         let mut killer = None;
         if let Some(a) = last_attacker {
@@ -2227,9 +2244,12 @@ impl Game {
             let guest_victim = self.players[&id].guest_stats_key.is_some();
             let bot_victim = self.players[&id].is_bot;
             let kp = self.players.get_mut(&k).unwrap();
-            if (!bot_victim || !kp.is_bot) && (!guest_victim || kp.account_uid.is_none()) {
+            let earns_rewards = (!bot_victim || !kp.is_bot) && (!guest_victim || kp.account_uid.is_none());
+            if earns_rewards {
                 kp.kills += 1;
                 kp.stats.coins = crate::moderation::coin_balance(kp.stats.coins, 1).unwrap_or(kp.stats.coins);
+            }
+            if earns_rewards || kp.is_bot {
                 kp.kill_streak += 1;
                 kp.death_streak = 0;
             }
@@ -2258,6 +2278,7 @@ impl Game {
             (category >= 1 && category <= KILL_MSG_CATEGORIES).then(|| [category, rand::thread_rng().gen_range(0..KILL_MSG_COUNT)])
         });
         self.events.push(GameEvent { kind: "death".to_string(), id: None, victim: Some(id), killer, victim_name, killer_name, kill_msg, ..Default::default() });
+        self.queue_bot_banter(id, killer, ended_streak, airborne_cause);
     }
 
     fn expire(&mut self) {

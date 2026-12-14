@@ -3721,6 +3721,7 @@ async function main() {
         if (hm) hm.amp = 1.5
       }
       if (ev.type === 'death') {
+        if (ev.killer === local.id) playSound('arrow_hit_player', { volume: 0.18, pitch: 0.45 })
         const victim = ev.victimName ?? name(ev.victim)
         const killer = ev.killer != null ? ev.killerName ?? name(ev.killer) : null
         const custom = killer && Array.isArray(ev.killMsg) ? formatKillMsg(ev.killMsg[0], ev.killMsg[1], killer, victim) : null

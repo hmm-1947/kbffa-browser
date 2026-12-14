@@ -1,4 +1,5 @@
 use super::*;
+use rand::seq::SliceRandom;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -65,6 +66,8 @@ const PLATE_SLOT: usize = 4;
 const FEATHER_SLOT: usize = 5;
 const CHAT_REACTION_TICKS: i64 = TPS as i64;
 const CHAT_TICKS_PER_WORD: i64 = 7;
+const STREAK_THRESHOLD: i64 = 3;
+const BANTER_COOLDOWN: i64 = 12 * TPS as i64;
 const SNEAK_DISTANCE: f64 = 2.4;
 const SNEAK_LINES: &[&str] = &[
     "what happened bro you scared",
@@ -114,6 +117,15 @@ pub(super) struct BotChat {
     pending: VecDeque<BotReply>,
     typing: Option<(BotReply, i64)>,
     greeted: HashSet<u64>,
+    banter: Option<BotBanter>,
+    next_banter_at: i64,
+}
+
+struct BotBanter {
+    speaker: u64,
+    subject: u64,
+    text: String,
+    ready_at: i64,
 }
 
 struct BotReply {
@@ -140,6 +152,12 @@ fn human(p: &Player) -> bool {
 
 fn opponent(p: &Player) -> bool {
     !p.parkour && !p.hidden() && p.alive && !p.creative && !wants_truce(p)
+}
+
+fn streak_priority(player: &Player) -> f64 {
+    let hot = (player.kill_streak - (STREAK_THRESHOLD - 1)).clamp(0, 5) as f64;
+    let struggling = (player.death_streak - (STREAK_THRESHOLD - 1)).clamp(0, 5) as f64;
+    5.0 * struggling - 6.0 * hot
 }
 
 pub(super) fn wants_truce(p: &Player) -> bool {
@@ -695,6 +713,178 @@ fn follow_path(
 }
 
 impl Game {
+    pub(super) fn clear_bot_banter(&mut self) {
+        self.bot_chat.banter = None;
+    }
+
+    pub(super) fn queue_bot_banter(
+        &mut self,
+        victim: u64,
+        killer: Option<u64>,
+        ended_streak: i64,
+        airborne_cause: Option<AirborneCause>,
+    ) {
+        let fallen = &self.players[&victim];
+        if self.bot_count == 0
+            || self.time < self.bot_chat.next_banter_at
+            || self.bot_chat.banter.is_some()
+            || fallen.parkour
+            || fallen.hidden()
+            || !self.players.values().any(human)
+        {
+            return;
+        }
+        let winner = killer
+            .and_then(|id| self.players.get(&id))
+            .filter(|p| !p.hidden() && !p.parkour);
+        let streak = winner.map_or(0, |p| p.kill_streak);
+        let milestone = streak == STREAK_THRESHOLD || (streak >= 5 && (streak - 5) % 3 == 0);
+        let anchor = winner.map_or(fallen.pos, |p| p.pos);
+        let witness = || {
+            self.bots
+                .iter()
+                .filter_map(|(id, _)| self.players.get(id.as_ref()?))
+                .filter(|p| p.alive && !p.hidden() && Some(p.id) != killer)
+                .map(|p| (p, (p.pos.x - anchor.x).hypot(p.pos.z - anchor.z)))
+                .filter(|(_, distance)| *distance <= 26.0)
+                .min_by(|(a, da), (b, db)| da.total_cmp(db).then_with(|| a.id.cmp(&b.id)))
+                .map(|(p, _)| p)
+        };
+        let winner_bot = winner.filter(|p| p.is_bot);
+        let fallen_bot = fallen.is_bot.then_some(fallen);
+        let mut rng = rand::thread_rng();
+        let (speaker, subject, text) = if milestone {
+            let Some(leader) = winner else {
+                return;
+            };
+            let Some(speaker) = fallen_bot.or_else(witness).or(winner_bot) else {
+                return;
+            };
+            let text = if speaker.id == leader.id {
+                format!("{streak} in a row. who's breaking this streak?")
+            } else {
+                let lines = [
+                    "i've had enough",
+                    "ok now i'm mad",
+                    "there goes my patience",
+                ];
+                format!(
+                    "{}, {streak} in a row? {}.",
+                    leader.name,
+                    lines.choose(&mut rng).unwrap()
+                )
+            };
+            (speaker, leader, text)
+        } else if ended_streak >= STREAK_THRESHOLD && winner.is_some() {
+            let Some(speaker) = winner_bot.or_else(witness) else {
+                return;
+            };
+            (
+                speaker,
+                fallen,
+                format!(
+                    "there goes {}'s {ended_streak}-kill streak. finally.",
+                    fallen.name
+                ),
+            )
+        } else if fallen.death_streak < STREAK_THRESHOLD {
+            let plate_owner = match airborne_cause {
+                Some(AirborneCause::Plate(owner)) => Some(owner),
+                _ => None,
+            };
+            if let Some(plate_bot) = plate_owner
+                .and_then(|id| self.players.get(&id))
+                .filter(|p| p.is_bot)
+            {
+                (
+                    plate_bot,
+                    fallen,
+                    format!("{}, that plate was a one-way trip.", fallen.name),
+                )
+            } else if plate_owner.is_some() {
+                let Some(speaker) = fallen_bot.or_else(witness) else {
+                    return;
+                };
+                let text = if speaker.id == victim {
+                    "ok, who put the express elevator to the void there?".into()
+                } else {
+                    format!("{} took the scenic route into the void.", fallen.name)
+                };
+                (speaker, fallen, text)
+            } else if matches!(airborne_cause, Some(AirborneCause::Pearl)) {
+                let Some(speaker) = fallen_bot.or_else(witness) else {
+                    return;
+                };
+                let text = if speaker.id == victim {
+                    "next time i'm pearling onto something solid.".into()
+                } else {
+                    format!("{}'s pearl booked a one-way trip.", fallen.name)
+                };
+                (speaker, fallen, text)
+            } else if let Some(speaker) = winner_bot.filter(|_| rng.gen_ratio(1, 8)) {
+                let lines = [
+                    "the edge wins again",
+                    "that's one way to clear the arena",
+                    "that landing needed a little work",
+                ];
+                (
+                    speaker,
+                    fallen,
+                    format!("{}, {}.", fallen.name, lines.choose(&mut rng).unwrap()),
+                )
+            } else if killer.is_none() && rng.gen_ratio(1, 5) {
+                let Some(speaker) = fallen_bot.or_else(witness) else {
+                    return;
+                };
+                let text = if speaker.id == victim {
+                    "i swear that jump looked shorter from up there.".into()
+                } else {
+                    format!("{} found the one block that wasn't there.", fallen.name)
+                };
+                (speaker, fallen, text)
+            } else {
+                return;
+            }
+        } else {
+            return;
+        };
+        self.bot_chat.next_banter_at = self.time + BANTER_COOLDOWN;
+        self.bot_chat.banter = Some(BotBanter {
+            speaker: speaker.id,
+            subject: subject.id,
+            text,
+            ready_at: self.time + rng.gen_range(2..=4) * TPS as i64,
+        });
+    }
+
+    fn send_bot_banter(&mut self) {
+        if !self
+            .bot_chat
+            .banter
+            .as_ref()
+            .is_some_and(|line| self.time >= line.ready_at)
+        {
+            return;
+        }
+        let line = self.bot_chat.banter.take().unwrap();
+        if self.time >= line.ready_at + BANTER_COOLDOWN
+            || !self.players.values().any(human)
+            || !self
+                .players
+                .get(&line.subject)
+                .is_some_and(|p| !p.hidden() && !p.parkour)
+        {
+            return;
+        }
+        if let Some(bot) = self
+            .players
+            .get(&line.speaker)
+            .filter(|p| p.is_bot && !p.hidden() && !p.parkour)
+        {
+            self.world_chat(false, format!("<{}> {}", bot.name, line.text));
+        }
+    }
+
     pub(super) fn queue_bot_reply(&mut self, sender: u64, message: &str) {
         if self.bot_count == 0
             || !self.players.get(&sender).is_some_and(human)
@@ -760,6 +950,9 @@ impl Game {
             return;
         }
         let replying = self.bot_is_replying();
+        if !replying {
+            self.send_bot_banter();
+        }
         for slot in 0..self.bot_count {
             let (id, mut state) = std::mem::take(&mut self.bots[slot]);
             let id = match id.filter(|id| self.players.contains_key(id)) {
@@ -906,7 +1099,7 @@ impl Game {
         if visitor.is_none() && self.time >= state.next_target_at {
             state.next_target_at = self.time + 8 + slot as i64;
             let score = |p: &Player| {
-                let mut score = distance(&pos, &p.pos);
+                let mut score = distance(&pos, &p.pos) + streak_priority(p);
                 if state.target == Some(p.id) {
                     score -= 5.0;
                 }
@@ -935,8 +1128,17 @@ impl Game {
         let visiting = visitor.is_some();
         let target = visitor
             .or_else(|| state.target.and_then(|id| self.players.get(&id)))
-            .map(|p| (p.id, p.pos, p.eye(), p.prev, p.bow_ticks));
-        let Some((target_id, aim, aim_eye, prev, target_bow)) = target else {
+            .map(|p| {
+                (
+                    p.id,
+                    p.pos,
+                    p.eye(),
+                    p.prev,
+                    p.bow_ticks,
+                    p.kill_streak >= STREAK_THRESHOLD,
+                )
+            });
+        let Some((target_id, aim, aim_eye, prev, target_bow, hot_streak)) = target else {
             state.melee_target = None;
             state.best = f64::MAX;
             state.progress_at = self.time;
@@ -1021,7 +1223,8 @@ impl Game {
         let melee_target = melee.then_some(target_id);
         if state.melee_target != melee_target {
             state.melee_target = melee_target;
-            state.react_at = self.time + style.reaction + rand::thread_rng().gen_range(0..=3);
+            let reaction = style.reaction - if hot_streak { 2 } else { 0 };
+            state.react_at = self.time + reaction + rand::thread_rng().gen_range(0..=3);
         }
 
         if self.time < state.plate_approach_until {
@@ -1273,6 +1476,65 @@ mod tests {
             }
         }
         panic!("no open ground");
+    }
+
+    #[test]
+    fn jason_prioritizes_hot_streaks_and_leaves_struggling_players_alone_when_possible() {
+        let mut game = Game::new();
+        game.world = World::new();
+        let close = game.add_player("Close".into());
+        let farther = game.add_player("Farther".into());
+        game.players.get_mut(&close).unwrap().pos = centre((20, 21, 3));
+        game.players.get_mut(&farther).unwrap().pos = centre((20, 21, 8));
+        game.players.get_mut(&farther).unwrap().kill_streak = 5;
+        game.bot_count = 1;
+        game.run_bot();
+        let bot = game.bots[0].0.unwrap();
+        game.players.get_mut(&bot).unwrap().pos = centre((20, 21, 0));
+        game.run_bot();
+        assert_eq!(game.bots[0].1.target, Some(farther));
+
+        let player = game.players.get_mut(&farther).unwrap();
+        player.kill_streak = 0;
+        player.death_streak = 5;
+        game.time = game.bots[0].1.next_target_at;
+        game.run_bot();
+        assert_eq!(game.bots[0].1.target, Some(close));
+    }
+
+    #[test]
+    fn bots_build_combat_streaks_and_comment_on_milestones_without_earning_coins() {
+        let mut game = Game::new();
+        game.enable_bots();
+        game.run_bot();
+        game.add_player("Audience".into());
+        let winner = game.bots[0].0.unwrap();
+        let victim = game.bots[1].0.unwrap();
+        game.players.get_mut(&winner).unwrap().kill_streak = 2;
+        let fallen = game.players.get_mut(&victim).unwrap();
+        fallen.last_attacker = Some(winner);
+        fallen.last_attack_time = game.time;
+        game.kill(victim);
+        assert_eq!(game.players[&winner].kill_streak, 3);
+        assert_eq!(game.players[&winner].stats.coins, 0);
+        let line = game.bot_chat.banter.as_ref().unwrap();
+        assert_eq!(line.speaker, victim);
+        assert!(line.text.contains("Jason, 3 in a row?"));
+        game.time = line.ready_at;
+        game.run_bot();
+        assert!(game.events.iter().any(|event| event
+            .text
+            .as_ref()
+            .is_some_and(|text| text.starts_with("<Maya> Jason, 3 in a row?"))));
+
+        game.queue_bot_banter(victim, Some(winner), 0, Some(AirborneCause::Plate(winner)));
+        assert!(game.bot_chat.banter.is_none());
+        game.time = game.bot_chat.next_banter_at;
+        game.players.get_mut(&winner).unwrap().kill_streak = 0;
+        game.queue_bot_banter(victim, None, 0, Some(AirborneCause::Plate(winner)));
+        let line = game.bot_chat.banter.as_ref().unwrap();
+        assert_eq!(line.speaker, winner);
+        assert!(line.text.contains("Maya, that plate was a one-way trip."));
     }
 
     #[test]
