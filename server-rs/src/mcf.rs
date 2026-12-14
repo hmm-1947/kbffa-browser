@@ -6,6 +6,7 @@ use crate::world::World;
 
 mod cmds;
 mod exec;
+mod minecart;
 mod redstone;
 
 #[derive(Clone)]
@@ -367,6 +368,7 @@ pub struct Mcf {
     pressed: HashMap<(i32, i32, i32), i64>,
     level_five_redstone: u64,
     level_eleven_redstone: u64,
+    level_twenty_one_cart: Option<minecart::TrackCart>,
     pressed_plates: HashMap<(i32, i32, i32), i64>,
     rng: u64,
 }
@@ -520,6 +522,7 @@ impl Mcf {
             pressed: HashMap::new(),
             level_five_redstone: 0,
             level_eleven_redstone: 0,
+            level_twenty_one_cart: None,
             tick: 0,
             loaded: false,
             changes: Vec::new(),

@@ -91,7 +91,7 @@ impl Mcf {
         self.select(env, ctx, sel).into_iter().filter_map(|r| match r { Ref::P(id) => Some(id), _ => None }).collect()
     }
 
-    fn summon(&mut self, env: &mut Env, kind: &str, pos: (f64, f64, f64), nbt: Value) {
+    pub(super) fn summon(&mut self, env: &mut Env, kind: &str, pos: (f64, f64, f64), nbt: Value) {
         let kind = kind.trim_start_matches("minecraft:").to_string();
         if self.ents.len() > 1500 || matches!(kind.as_str(), "firework_rocket" | "lightning_bolt" | "experience_orb") {
             if kind == "firework_rocket" {

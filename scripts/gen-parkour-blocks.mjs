@@ -34,9 +34,14 @@ const resolveTex = (textures, t, depth = 0) => {
 }
 const parseState = (key) => {
   const m = key.match(/^([^[]+)(?:\[(.*)\])?$/)
-  const props = {}
+  const name = strip(m[1])
+  const props = name === 'dispenser' ? { facing: 'north', triggered: 'false' } : {}
+  if (/^(?:powered_|detector_|activator_)?rail$/.test(name)) {
+    Object.assign(props, { shape: 'north_south', waterlogged: 'false' })
+    if (name !== 'rail') props.powered = 'false'
+  }
   if (m[2]) for (const kv of m[2].split(',')) { const [k, v] = kv.split('='); props[k] = v }
-  return { name: strip(m[1]), props }
+  return { name, props }
 }
 const matchCond = (cond, props) => {
   if (cond.OR) return cond.OR.some((c) => matchCond(c, props))

@@ -109,6 +109,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "bowTicks": p.bow_ticks,
                 "skinRevision": p.skin_revision,
                 "isBot": p.is_bot,
+                "minecart": p.minecart,
                 "pearls": p.pearls,
                 "arrows": p.arrows,
                 "kills": p.kills,

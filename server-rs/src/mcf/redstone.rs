@@ -38,6 +38,9 @@ impl Mcf {
             let time = if name.contains("stone") { 20 } else { 30 };
             self.pressed.insert((x, y, z), self.tick + time);
             self.set_prop(env, x, y, z, "powered", "true");
+            if (x, y, z) == (-136, 56, 904) {
+                self.dispense_level_twenty_one_cart(env);
+            }
             for door in self.button_doors(env, (x, y, z)) {
                 self.set_door(env, door, true);
             }

@@ -514,6 +514,17 @@ async function main() {
       m.legL.rotation.x = -sw * 1.4
       m.armR.rotation.x = m.heldMesh ? -sw * 0.5 - Math.PI / 10 : -sw
       m.armL.rotation.x = sw
+      if (p.minecart) {
+        m.head.position.y -= 7 * s
+        m.body.position.y -= 7 * s
+        m.legR.position.y = m.legL.position.y = 5 * s
+        m.armR.position.y -= 7 * s
+        m.armL.position.y -= 7 * s
+        m.legR.rotation.x = m.legL.rotation.x = -Math.PI / 2
+        m.armR.rotation.x = m.armL.rotation.x = -0.4
+      } else {
+        m.legR.position.y = m.legL.position.y = 12 * s
+      }
       const swimming = p === local ? !!p.input?.swim : !!p.swimming
       if (swimming) {
         m.swimPhase = (m.swimPhase || 0) + Math.min(dt, 0.1) * 8
@@ -3776,7 +3787,7 @@ async function main() {
     ex += camOffset.x
     ey += camOffset.y
     ez += camOffset.z
-    const eyeHeight = local.sneaking ? 1.54 : 1.62
+    const eyeHeight = local.minecart ? 1.2 : local.sneaking ? 1.54 : 1.62
     renderedEyeHeight = lerp(renderedEyeHeight, eyeHeight, 1 - Math.exp(-22 * dt))
     const cameraY = ey + renderedEyeHeight
     ey += eyeHeight

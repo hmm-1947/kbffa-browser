@@ -23,6 +23,13 @@ const SOUNDS = [
 ]
 const PARTICLE_COLOURS = { end_rod: 0xffffff, splash: 0x4f8cff, portal: 0x9040d0, note: 0x55ff55, poof: 0xdddddd, firework: 0xffd040, flame: 0xff8020, happy_villager: 0x40ff40, cloud: 0xffffff }
 const MOBS = {
+  minecart: [
+    ['#464a50', 0.94, 0.16, 0.98, 0.12],
+    ['#737982', 0.10, 0.42, 0.98, 0.36, 0, -0.42],
+    ['#737982', 0.10, 0.42, 0.98, 0.36, 0, 0.42],
+    ['#626872', 0.76, 0.42, 0.10, 0.36, -0.44],
+    ['#626872', 0.76, 0.42, 0.10, 0.36, 0.44]
+  ],
   villager: [['#5a3b28', 0.55, 1.3, 0.4, 0.65], ['#bd8b72', 0.5, 0.55, 0.5, 1.6], ['#9a6a52', 0.12, 0.25, 0.12, 1.45, 0.3]],
   zombie_villager: [['#4a3528', 0.55, 1.3, 0.4, 0.65], ['#5f8a4c', 0.5, 0.55, 0.5, 1.6]],
   zombie: [['#3b3d8f', 0.5, 0.75, 0.3, 0.37], ['#2a9a9a', 0.55, 0.7, 0.3, 1.1], ['#5f8a4c', 0.5, 0.5, 0.5, 1.7]],
@@ -331,10 +338,10 @@ export class ParkourClient {
       else mesh.rotation.y = [Math.PI, 0, -Math.PI / 2, Math.PI / 2][facing - 2] || 0
       root.add(mesh)
     } else if (MOBS[s.kind]) {
-      for (const [color, w, h, depth, y, z = 0] of MOBS[s.kind]) {
+      for (const [color, w, h, depth, y, z = 0, x = 0] of MOBS[s.kind]) {
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, depth), new THREE.MeshBasicMaterial({ color }))
         mesh.userData.own = true
-        mesh.position.set(0, y, z)
+        mesh.position.set(x, y, z)
         root.add(mesh)
       }
     }

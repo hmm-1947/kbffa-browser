@@ -183,6 +183,7 @@ pub struct Player {
     pub lag_credit: u32,
     pub ping: f64,
     pub parkour: bool,
+    pub minecart: Option<u64>,
     pub health: f64,
     pub fire: i32,
     pub regen: i32,
@@ -268,6 +269,7 @@ impl Player {
             lag_credit: 0,
             ping: 0.0,
             parkour: false,
+            minecart: None,
             effects: Vec::new(),
         }
     }
@@ -284,7 +286,8 @@ impl Player {
     }
 
     pub fn eye(&self) -> Vec3 {
-        Vec3 { x: self.pos.x, y: self.pos.y + if self.sneaking { 1.54 } else { 1.62 }, z: self.pos.z }
+        let height = if self.minecart.is_some() { 1.2 } else if self.sneaking { 1.54 } else { 1.62 };
+        Vec3 { x: self.pos.x, y: self.pos.y + height, z: self.pos.z }
     }
 
     pub fn buy_block(&mut self, id: u8) -> bool {
@@ -586,6 +589,7 @@ impl Game {
 
     fn respawn(&mut self, p: &mut Player) {
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
+        p.minecart = None;
         p.health = 20.0;
         p.fire = 0;
         p.sneak_truce = false;
@@ -701,6 +705,7 @@ impl Game {
         }
         let p = self.players.get_mut(&source).unwrap();
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
+        p.minecart = None;
         p.pos = pos;
         p.prev = pos;
         p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
@@ -1205,7 +1210,8 @@ impl Game {
                 let mut env = Env { players: &mut self.players, world: &mut self.world, events: &mut self.events };
                 let key = if used { "interaction" } else { "attack" };
                 self.mcf.click_entity(&env, id, (eye.x, eye.y, eye.z), (dir.x, dir.y, dir.z), key);
-                if let (true, Some(t)) = (used, target) {
+                let mounted = used && self.mcf.mount_level_twenty_one_cart(&mut env, id, eye, dir);
+                if let (true, Some(t)) = (used && !mounted, target) {
                     let near = (t.x as f64 + 0.5 - eye.x).powi(2) + (t.y as f64 + 0.5 - eye.y).powi(2) + (t.z as f64 + 0.5 - eye.z).powi(2) < 36.0;
                     if near {
                         self.mcf.interact(&mut env, id, t.x, t.y, t.z);
@@ -1300,6 +1306,9 @@ impl Game {
     fn mv(&mut self, id: u64) {
         let arena_effect = self.arena_event.and_then(ArenaEvent::effect);
         let p = self.players.get_mut(&id).unwrap();
+        if p.minecart.is_some() {
+            return;
+        }
         let inp = p.input.clone();
         p.sneaking = inp.sneak;
         if p.hurt_time > 0 {
@@ -3041,6 +3050,63 @@ mod tests {
         });
         assert_eq!(game.parkour.get(-114, 58, 968), closed);
         assert_eq!(game.parkour.get(-114, 59, 968), closed_upper);
+    }
+
+    #[test]
+    fn level_twenty_one_button_dispenses_a_ridable_cart_on_the_original_rails() {
+        let mut game = Game::new();
+        let id = game.add_player("CartRunner".into());
+        game.command(id, "/parkour");
+        for _ in 0..20 {
+            game.update();
+        }
+        let tags = game.mcf.ptags.entry(id).or_default();
+        tags.remove("spawn");
+        tags.insert("ingame".into());
+        game.mcf.set_score("level", "CartRunner", 21);
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x: -135.4, y: 55.0, z: 903.4 };
+        player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        player.on_ground = true;
+        player.queue.push_back(InputRec {
+            seq: game.time + 1,
+            use_click: true,
+            target: Some(BlockTarget { x: -136, y: 56, z: 904, nx: 0, ny: 0, nz: -1 }),
+            ..Default::default()
+        });
+        game.update();
+        let cart = game.mcf.ents.iter().find(|e| e.kind == "minecart").expect("button dispenses a cart");
+        let cart_id = cart.id;
+        assert!((-135.5..-135.0).contains(&cart.pos.0));
+        let player = game.players.get_mut(&id).unwrap();
+        let eye = player.eye();
+        let (dx, dy, dz) = (cart.pos.0 - eye.x, cart.pos.1 + 0.3 - eye.y, cart.pos.2 - eye.z);
+        player.queue.push_back(InputRec {
+            seq: game.time + 1,
+            use_click: true,
+            yaw: (-dx).atan2(dz),
+            pitch: -dy.atan2(dx.hypot(dz)),
+            ..Default::default()
+        });
+        game.update();
+        assert_eq!(game.players[&id].minecart, Some(cart_id));
+        let mut reached_bend = false;
+        let mut reached_ramp = false;
+        for _ in 0..160 {
+            game.update();
+            let player = &game.players[&id];
+            if player.minecart.is_none() {
+                break;
+            }
+            reached_bend |= player.pos.x > -128.0 && player.pos.z < 904.0;
+            reached_ramp |= player.pos.y > 57.0 && player.pos.z < 902.0;
+            game.events.clear();
+        }
+        let player = &game.players[&id];
+        assert!(reached_bend && reached_ramp);
+        assert!(player.minecart.is_none());
+        assert_eq!((player.pos.x, player.pos.y, player.pos.z), (-137.5, 59.0, 907.5));
+        assert!(game.mcf.ents.iter().all(|e| e.id != cart_id));
     }
 
     #[test]

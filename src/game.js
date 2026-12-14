@@ -65,7 +65,7 @@ export class Player {
   }
 
   eye() {
-    return { x: this.pos.x, y: this.pos.y + (this.sneaking ? 1.54 : 1.62), z: this.pos.z }
+    return { x: this.pos.x, y: this.pos.y + (this.minecart ? 1.2 : this.sneaking ? 1.54 : 1.62), z: this.pos.z }
   }
 
   look() {
@@ -282,6 +282,7 @@ export class Game {
   }
 
   move(p, trackFalls = true, drawingBow = p.bowTicks >= 0) {
+    if (p.minecart) return
     const startedOnGround = p.onGround
     const inp = p.input
     const v = p.vel
