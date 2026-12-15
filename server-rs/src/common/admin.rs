@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 type Resp = Response<Full<Bytes>>;
 
 const DEFAULT_ADMIN_HOST: &str = "adminonlyallowed.rnaserver.me";
-const SESSION_MS: i64 = 12 * 60 * 60 * 1000;
+const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const COOKIE: &str = "kb_admin";
 const MAX_FAILS: u32 = 8;
 const LOCKOUT_MS: i64 = 15 * 60 * 1000;
@@ -106,12 +106,27 @@ fn password() -> Option<String> {
     std::env::var("KBFFA_ADMIN_PASSWORD").ok().filter(|p| p.len() >= 10)
 }
 
-async fn authorize(server: &Server, headers: &HeaderMap, host: &str, peer: IpAddr) -> Result<Option<String>, ()> {
-    if server.accounts.uses_local_storage() && is_local_host(host) && peer.is_loopback() && !proxied(headers) {
-        return Ok(Some("local-admin".into()));
+fn is_local_admin(server: &Server, headers: &HeaderMap, host: &str, peer: IpAddr) -> bool {
+    server.accounts.uses_local_storage() && is_local_host(host) && peer.is_loopback() && !proxied(headers)
+}
+
+async fn authorize(server: &Server, headers: &HeaderMap, host: &str, peer: IpAddr) -> Result<Option<(String, Option<i64>)>, ()> {
+    if is_local_admin(server, headers, host, peer) {
+        return Ok(Some(("local-admin".into(), None)));
     }
     let Some(token) = cookie_value(headers) else { return Ok(None) };
-    Ok(session_email(secret(server).await?, &token))
+    let Some((email, expires)) = read_session(secret(server).await?, &token) else { return Ok(None) };
+    if email == "password-login" {
+        if password().is_none() {
+            return Ok(None);
+        }
+    } else {
+        let Some(key) = moderation::email_key_for_index(&email) else { return Ok(None) };
+        if server.accounts.moderation(&key).await.map_err(|_| ())?.admin == Some(false) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((email, Some(expires))))
 }
 
 fn query(uri: &hyper::Uri) -> HashMap<String, String> {
@@ -184,14 +199,15 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
-fn session_email(key: &[u8], token: &str) -> Option<String> {
+fn read_session(key: &[u8], token: &str) -> Option<(String, i64)> {
     let (payload, signature) = token.rsplit_once('.')?;
     signer(key, payload).verify_slice(&from_hex(signature)?).ok()?;
     let (expires, email) = payload.split_once('.')?;
-    if expires.parse::<i64>().ok()? <= now_ms() {
+    let expires = expires.parse::<i64>().ok()?;
+    if expires <= now_ms() {
         return None;
     }
-    String::from_utf8(from_hex(email)?).ok()
+    Some((String::from_utf8(from_hex(email)?).ok()?, expires))
 }
 
 fn new_session(key: &[u8], email: &str, host: &str) -> String {
@@ -508,7 +524,7 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
 
     if path == "/admin-api/config" && method == Method::GET {
         let firebase: Value = serde_json::from_str(include_str!("../../../src/common/firebase-config.json")).unwrap_or_default();
-        let local = authorize(&server, &headers, &host, peer).await.ok().flatten().is_some_and(|u| u == "local-admin");
+        let local = is_local_admin(&server, &headers, &host, peer);
         return Ok(json_response(200, &json!({"firebase": firebase, "passwordLogin": password().is_some(), "local": local}), None));
     }
     if path == "/admin-api/login" && method == Method::POST {
@@ -520,7 +536,7 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
         return Ok(json_response(200, &json!({"ok": true}), Some(cookie)));
     }
 
-    let user = match authorize(&server, &headers, &host, peer).await {
+    let (user, expires) = match authorize(&server, &headers, &host, peer).await {
         Ok(Some(user)) => user,
         Ok(None) => return Ok(error(401, "Not signed in.")),
         Err(()) => return Ok(error(503, "Sign-in storage is busy. Please try again.")),
@@ -528,9 +544,16 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
     if method != Method::GET {
         return Ok(error(405, "Method not allowed."));
     }
-    if path != "/admin-api/me" {
-        crate::cloud::ready().await;
+    if path == "/admin-api/me" {
+        let cookie = if expires.is_some_and(|expires| expires - now_ms() <= SESSION_MS / 2) {
+            let Ok(key) = secret(&server).await else { return Ok(error(503, "Sign-in storage is busy. Please try again.")) };
+            Some(new_session(key, &user, &host))
+        } else {
+            None
+        };
+        return Ok(json_response(200, &json!({"email": user}), cookie));
     }
+    crate::cloud::ready().await;
     let params = query(req.uri());
 
     let number = |name: &str, default: i64| params.get(name).and_then(|v| v.parse::<i64>().ok()).unwrap_or(default);
@@ -538,7 +561,6 @@ pub async fn handle(server: Arc<Server>, req: Request<hyper::body::Incoming>, pe
     let limit = number("limit", 100).clamp(1, 1000) as usize;
 
     let body = match path.as_str() {
-        "/admin-api/me" => json!({"email": user}),
         "/admin-api/overview" => {
             let mut overview = analytics::overview(tz, number("days", 30));
             overview["server"] = server_info(&server).await;
