@@ -275,7 +275,7 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .chat-sel { position: absolute; top: calc(-1px * var(--s)); height: calc(10px * var(--s)); background: #0000ff; mix-blend-mode: difference; }
 .chat-caret { position: absolute; top: calc(-1px * var(--s)); width: calc(1px * var(--s)); height: calc(10px * var(--s)); background: #d0d0d0; }
 .tablist { position: absolute; left: 50%; top: calc(9px * var(--s)); transform: translateX(-50%); display: none; flex-direction: column; align-items: center; z-index: 6; pointer-events: none; }
-.tab-block { background: rgba(0, 0, 0, .5); padding: calc(1px * var(--s)) calc(1px * var(--s)) 0; box-sizing: content-box; }
+.tab-block { align-self: stretch; background: rgba(0, 0, 0, .5); padding: calc(1px * var(--s)) calc(1px * var(--s)) 0; box-sizing: content-box; }
 .tab-line { display: flex; justify-content: center; height: calc(9px * var(--s)); }
 .tab-grid { display: grid; column-gap: calc(5px * var(--s)); }
 .tab-cell { position: relative; height: calc(8px * var(--s)); background: rgba(255, 255, 255, .125); }

@@ -1,5 +1,5 @@
 import { makeGlyphCanvas, parseStyled, setPixelText } from './bitmapfont.js'
-import { img, url } from './textures.js'
+import { drawSkinFace, img, url } from './textures.js'
 
 const MAX_PLAYERS = 80
 const MAX_ROWS = 20
@@ -22,16 +22,12 @@ const sizeCanvas = (c) => {
 
 const textLine = (str) => sizeCanvas(makeGlyphCanvas(parseStyled(str), true))
 
-const headCanvas = () => {
+const headCanvas = (skin) => {
   const c = document.createElement('canvas')
   c.width = c.height = 8
   const g = c.getContext('2d')
   g.imageSmoothingEnabled = false
-  const skin = img('entity', 'steve')
-  if (skin && skin.width >= 48) {
-    g.drawImage(skin, 8, 8, 8, 8, 0, 0, 8, 8)
-    g.drawImage(skin, 40, 8, 8, 8, 0, 0, 8, 8)
-  }
+  drawSkinFace(g, skin || img('entity', 'steve'), 0, 0, 8)
   return sizeCanvas(c)
 }
 
@@ -68,6 +64,7 @@ export class TabList {
     root.appendChild(this.root)
     this.visible = false
     this.key = ''
+    this.skins = []
   }
 
   setVisible(on) {
@@ -77,16 +74,17 @@ export class TabList {
     if (!on) this.key = ''
   }
 
-  update(entries, parkour = false) {
+  update(entries, parkour = false, skinOf = () => null) {
     if (!this.visible) return
     const list = entries
-      .map((p) => ({ name: String(p.name), displayName: p.displayName, ping: Number.isFinite(p.ping) ? p.ping : 0 }))
-      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+      .slice()
+      .sort((a, b) => String(a.name).toLowerCase().localeCompare(String(b.name).toLowerCase()))
       .slice(0, MAX_PLAYERS)
-      .map((p) => ({ name: p.displayName || p.name, ping: p.ping }))
+      .map((p) => ({ name: p.displayName || String(p.name), ping: Number.isFinite(p.ping) ? p.ping : 0, skin: skinOf(p) }))
     const key = list.map((p) => `${p.name}:${pingRow(p.ping)}`).join('|') + `#${entries.length}${parkour}`
-    if (key === this.key) return
+    if (key === this.key && list.every((p, index) => p.skin === this.skins[index])) return
     this.key = key
+    this.skins = list.map((p) => p.skin)
     this.content.replaceChildren()
 
     const head = block(this.content, 'tab-head')
@@ -115,7 +113,7 @@ export class TabList {
     for (const p of list) {
       const cell = document.createElement('div')
       cell.className = 'tab-cell'
-      const face = headCanvas()
+      const face = headCanvas(p.skin)
       face.style.left = '0'
       face.style.top = '0'
       cell.appendChild(face)

@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { makeBitmapTextCanvas, textWidth } from '../common/bitmapfont.js'
 import { inAdZone } from '../common/config.js'
+import { drawSkinFace } from '../common/textures.js'
 
 const MIN_BOUNTY = 101
 const copiesFor = (bounty) => bounty >= 2000 ? 20 : bounty >= 1000 ? 15 : bounty >= 500 ? 10 : 5
@@ -105,18 +106,6 @@ const fitText = (text, maxW, maxScale, color) => {
   return canvas
 }
 
-const toDrawable = (image) => {
-  if (!image) return null
-  if (image.data && image.width && !image.getContext) {
-    const c = document.createElement('canvas')
-    c.width = image.width
-    c.height = image.height
-    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(image.data), image.width, image.height), 0, 0)
-    return c
-  }
-  return image
-}
-
 const drawCoin = (g, x, y) => {
   g.fillStyle = '#8a5a00'
   g.fillRect(x + 2, y, 8, 12)
@@ -152,11 +141,7 @@ function drawPoster(name, bounty, skinImage) {
   g.fillRect(21, 40, 54, 54)
   g.fillStyle = '#c69a6c'
   g.fillRect(24, 43, 48, 48)
-  const skin = toDrawable(skinImage)
-  if (skin && skin.width >= 48) {
-    g.drawImage(skin, 8, 8, 8, 8, 24, 43, 48, 48)
-    g.drawImage(skin, 40, 8, 8, 8, 24, 43, 48, 48)
-  }
+  drawSkinFace(g, skinImage, 24, 43, 48)
   const nm = fitText(name, 82, 1, '#3b2412')
   g.drawImage(nm, Math.floor((96 - nm.width) / 2), 98)
   const amount = fitText(String(bounty), 60, 2, '#7a1010')

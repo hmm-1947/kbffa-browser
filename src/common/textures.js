@@ -12,6 +12,21 @@ const CATS = {
 const images = {}
 const version = Date.now()
 
+export function drawSkinFace(context, image, x, y, size) {
+  if (!image || image.width < 48 || image.height < 16) return
+  let source = image
+  if (image.data) {
+    source = document.createElement('canvas')
+    source.width = image.width
+    source.height = image.height
+    source.getContext('2d').putImageData(
+      new ImageData(new Uint8ClampedArray(image.data), image.width, image.height), 0, 0
+    )
+  }
+  context.drawImage(source, 8, 8, 8, 8, x, y, size, size)
+  context.drawImage(source, 40, 8, 8, 8, x, y, size, size)
+}
+
 function missing() {
   const c = document.createElement('canvas')
   c.width = c.height = 16

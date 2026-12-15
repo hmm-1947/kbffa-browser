@@ -3882,7 +3882,7 @@ async function main() {
         camera.quaternion.multiply(hurtQa.multiply(hurtQz).multiply(hurtQb))
       }
     }
-    if (tabList.visible) tabList.update([...game.players.values()], !!game.map?.parkour)
+    if (tabList.visible) tabList.update([...game.players.values()], !!game.map?.parkour, skinImageOf)
     const fov = settings.fov * lerp(fovModOld, fovMod, alpha)
     if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov
