@@ -35,6 +35,15 @@ const SNAPSHOT_STALL_MS = 2000
 const RECONNECT_TIMEOUT_MS = 15000
 const RESUME_TICKS = 2400 // Two minutes at 20 client ticks per second.
 const NORMAL_INPUT_HISTORY = 60
+const ARENA_EVENT_SUBTITLES = {
+  jumpBoost: 'Everyone jumps higher.',
+  splashArrows: 'Arrows knock back nearby players.',
+  speedBoost: 'Everyone moves faster.',
+  slowFalling: 'Everyone falls slower.',
+  heavySticks: 'Sticks deal more knockback.',
+  rapidDraw: 'Bows draw twice as fast.',
+  superLaunchPlates: 'Launch plates send you higher.'
+}
 const encodeResumeMovement = (inputs) => {
   // Seven bytes per tick keeps the full reconnect window below the WebSocket limit.
   let bytes = ''
@@ -1749,7 +1758,7 @@ async function main() {
       const eventKey = `${snapshot.mapRevision}:${arenaEvent.kind}`
       if (announcedArenaEvent !== eventKey) {
         announcedArenaEvent = eventKey
-        hud.showMapTitle(arenaEvent.title, 'Event', 4500, '#ffaa00')
+        hud.showMapTitle(arenaEvent.title, ARENA_EVENT_SUBTITLES[arenaEvent.kind] ?? '', 4500, '#ffaa00')
       }
     }
     receivedMapSnapshot = true
