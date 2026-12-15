@@ -324,9 +324,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             }
             if let Some(uid) = &account {
                 if mtype == "list" {
-                    let (stats, profile) = tokio::join!(server.accounts.load(uid), server.accounts.profile(uid));
-                    saved = stats?;
-                    profile?;
+                    saved = server.accounts.load(uid).await?;
                 }
             }
 

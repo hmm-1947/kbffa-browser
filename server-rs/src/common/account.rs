@@ -1,7 +1,7 @@
 use crate::stats::SavedStats;
 use crate::local_accounts::LocalAccounts;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use std::{
     sync::Arc,
@@ -82,6 +82,35 @@ mod tests {
             .identity(&json!(format!("x.{claims}.x")))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn firestore_reads_recover_from_interrupted_body_and_service_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for response in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{",
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+        let mut accounts = Accounts::new();
+        accounts.client = Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        *accounts.token.lock().await = Some((Instant::now() + Duration::from_secs(30), "test".to_owned()));
+        let result = accounts.read_firestore(accounts.client.get(url), "test", true, "read failed").await;
+        assert_eq!(result, Ok(Some(json!({}))));
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -386,33 +415,61 @@ impl Accounts {
 
     async fn document(&self, path: &str) -> Result<Option<Value>> {
         let error = "Could not load saved stats. Try again.";
-        let token = self.bearer().await?;
         let collection = path.split('/').rev().nth(1).unwrap_or("unknown");
+        self.read_firestore(self.client.get(format!("{API}/{path}")), collection, true, error).await
+    }
+
+    async fn read_firestore(
+        &self,
+        request: RequestBuilder,
+        collection: &str,
+        missing_ok: bool,
+        error: &'static str,
+    ) -> Result<Option<Value>> {
+        let mut token = self.bearer().await?;
+        let mut refreshed = false;
         let retry_delays = [200, 600, 1500];
         for attempt in 0..=retry_delays.len() {
-            let response = self.client.get(format!("{API}/{path}"))
+            let response = request.try_clone().ok_or(error)?
                 .bearer_auth(&token)
                 .send()
-                .await
-                .map_err(|_| error)?;
-            if response.status() == 404 {
-                return Ok(None);
+                .await;
+            let transient = match response {
+                Ok(response) if missing_ok && response.status() == StatusCode::NOT_FOUND => return Ok(None),
+                Ok(response) if response.status().is_success() => match response.bytes().await {
+                    Ok(body) => return serde_json::from_slice(&body).map(Some).map_err(|_| error),
+                    Err(_) => {
+                        eprintln!("firestore read {collection}: response body error");
+                        true
+                    }
+                },
+                Ok(response) => {
+                    let status = response.status();
+                    eprintln!("firestore read {collection}: {status}");
+                    if status == StatusCode::UNAUTHORIZED && !refreshed && attempt < retry_delays.len() {
+                        {
+                            let mut cached = self.token.lock().await;
+                            if cached.as_ref().is_some_and(|(_, current)| *current == token) {
+                                *cached = None;
+                            }
+                        }
+                        token = self.bearer().await?;
+                        refreshed = true;
+                        continue;
+                    }
+                    status == StatusCode::TOO_MANY_REQUESTS
+                        || status == StatusCode::REQUEST_TIMEOUT
+                        || status.is_server_error()
+                }
+                Err(err) => {
+                    eprintln!("firestore read {collection}: request error");
+                    err.is_connect() || err.is_timeout() || err.is_request()
+                }
+            };
+            if !transient || attempt == retry_delays.len() {
+                return Err(error);
             }
-            if response.status().is_success() {
-                return Ok(Some(response.json().await.map_err(|_| error)?));
-            }
-
-            let status = response.status();
-            let transient = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || status == reqwest::StatusCode::REQUEST_TIMEOUT
-                || status.is_server_error();
-            if transient && attempt < retry_delays.len() {
-                eprintln!("firestore read {collection}: {status}; retrying");
-                tokio::time::sleep(Duration::from_millis(retry_delays[attempt])).await;
-                continue;
-            }
-            eprintln!("firestore read {collection}: {status}");
-            return Err(error);
+            tokio::time::sleep(Duration::from_millis(retry_delays[attempt])).await;
         }
         Err(error)
     }
@@ -545,13 +602,10 @@ impl Accounts {
         }
     }
 
-    async fn list_document_page(&self, collection: &str, token: &str, page: &str, failed: &'static str) -> Result<Value> {
-        self.client.get(format!("{API}/{DOCUMENTS}/{collection}"))
-            .bearer_auth(token)
-            .query(&[("pageSize", "300"), ("pageToken", page)])
-            .send().await.map_err(|_| failed)?
-            .error_for_status().map_err(|_| failed)?
-            .json().await.map_err(|_| failed)
+    async fn list_document_page(&self, collection: &str, page: &str, failed: &'static str) -> Result<Value> {
+        let request = self.client.get(format!("{API}/{DOCUMENTS}/{collection}"))
+            .query(&[("pageSize", "300"), ("pageToken", page)]);
+        self.read_firestore(request, collection, false, failed).await?.ok_or(failed)
     }
 
     pub async fn email_admin_overrides(&self) -> Result<Vec<(String, bool)>> {
@@ -561,7 +615,6 @@ impl Accounts {
             }).collect());
         }
         let failed = "Could not load the admin email list. Try again.";
-        let token = self.bearer().await?;
         let index_path = format!("{DOCUMENTS}/kbffaModeration/admin-email-index");
         if let Ok(Some(index)) = self.document(&index_path).await {
             if let Some(value) = index["fields"]["emails"]["stringValue"].as_str() {
@@ -575,7 +628,7 @@ impl Accounts {
         let mut page = String::new();
         let mut overrides = Vec::new();
         loop {
-            let body = match self.list_document_page("kbffaModeration", &token, &page, failed).await {
+            let body = match self.list_document_page("kbffaModeration", &page, failed).await {
                 Ok(body) => body,
                 // Collection listing may be disabled for the production identity. The
                 // command can still show built-in and online admins in that case.
@@ -596,7 +649,7 @@ impl Accounts {
             }
         }
         if !emails.is_empty() {
-            if let Ok(value) = serde_json::to_string(&emails) {
+            if let (Ok(value), Ok(token)) = (serde_json::to_string(&emails), self.bearer().await) {
                 let _ = self.client.patch(&index_path)
                     .bearer_auth(&token)
                     .query(&[("updateMask.fieldPaths", "emails")])
@@ -613,11 +666,10 @@ impl Accounts {
                 .map(|(uid, row)| (uid, row.name, row.stats)).collect());
         }
         let failed = "Could not load the leaderboard. Try again.";
-        let token = self.bearer().await?;
         let mut page = String::new();
         let mut rows = Vec::new();
         loop {
-            let body = self.list_document_page("kbffaPlayers", &token, &page, failed).await?;
+            let body = self.list_document_page("kbffaPlayers", &page, failed).await?;
             for doc in body["documents"].as_array().into_iter().flatten() {
                 let fields = &doc["fields"];
                 if let (Some(path), Some(name)) = (doc["name"].as_str(), fields["name"]["stringValue"].as_str()) {
