@@ -35,6 +35,7 @@ impl Game {
         self.arena_event = None;
         self.clear_bot_banter();
         self.map_revision += 1;
+        self.attack_history.clear();
         let (name, spawn) = build_map(&mut self.world, self.map_revision as usize);
         self.spawn_platform = Self::find_spawn_platform(&self.world, &spawn);
         self.apply_arena_edits();

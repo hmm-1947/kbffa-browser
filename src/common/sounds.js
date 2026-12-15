@@ -18,7 +18,7 @@ function warmAudio() {
   }
   context = new AudioContext()
   context.resume().catch(() => {})
-  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt', 'water_entry', 'water_landing', 'door_open', 'door_close', 'bounty_xp', 'arrow_hit_player']
+  const events = ['grass_place', 'stone_place', 'grass_step', 'stone_step', 'wood_step', 'fall_small', 'fall_big', 'player_hurt', 'water_entry', 'water_landing', 'door_open', 'door_close', 'bounty_xp', 'arrow_hit_player', 'tnt_blast']
   for (const name of new Set(events.flatMap(event => SOUND_FILES[event]))) {
     fetch('/sounds/' + name + '.ogg')
       .then(response => response.arrayBuffer())
@@ -80,6 +80,7 @@ const SOUND_FILES = {
   bow_shoot: ['bow'],
   bow_hit: ['bow_hit_1', 'bow_hit_2', 'bow_hit_3', 'bow_hit_4'],
   arrow_hit_player: ['arrow_hit_player'],
+  tnt_blast: ['tnt_blast'],
   pearl_throw: ['bow'],
   player_hurt: ['player_hurt_1', 'player_hurt_2', 'player_hurt_3'],
   teleport: ['ender_teleport_1', 'ender_teleport_2'],

@@ -280,6 +280,7 @@ body:has(#c.resuming), body:has(#c.resuming) * { cursor: none !important; }
 .tab-grid { display: grid; column-gap: calc(5px * var(--s)); }
 .tab-cell { position: relative; height: calc(8px * var(--s)); background: rgba(255, 255, 255, .125); }
 .tab-cell > canvas { position: absolute; image-rendering: pixelated; }
+.tab-name { position: absolute; left: calc(10px * var(--s)); right: calc(13px * var(--s)); top: 0; overflow: hidden; }
 .tab-ping { position: absolute; right: calc(1px * var(--s)); top: 0; width: calc(10px * var(--s)); height: calc(8px * var(--s)); image-rendering: pixelated; background-repeat: no-repeat; }
 
 .chest { width: calc(178px * var(--s)); box-sizing: border-box; padding: calc(8px * var(--s)); background: #c6c6c6; border: calc(1px * var(--s)) solid #161616; box-shadow: inset calc(2px * var(--s)) calc(2px * var(--s)) #fff, inset calc(-2px * var(--s)) calc(-2px * var(--s)) #555; }

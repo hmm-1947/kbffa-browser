@@ -243,7 +243,11 @@ impl Player {
     }
 
     pub fn look(&self) -> Vec3 {
-        let cp = self.pitch.cos();
-        Vec3 { x: -self.yaw.sin() * cp, y: -self.pitch.sin(), z: self.yaw.cos() * cp }
+        Self::look_at(self.yaw, self.pitch)
+    }
+
+    pub(super) fn look_at(yaw: f64, pitch: f64) -> Vec3 {
+        let cp = pitch.cos();
+        Vec3 { x: -yaw.sin() * cp, y: -pitch.sin(), z: yaw.cos() * cp }
     }
 }

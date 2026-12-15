@@ -1,8 +1,9 @@
-import { makeGlyphCanvas, parseStyled, glyphsWidth, setPixelText } from './bitmapfont.js'
+import { makeGlyphCanvas, parseStyled, setPixelText } from './bitmapfont.js'
 import { img, url } from './textures.js'
 
 const MAX_PLAYERS = 80
 const MAX_ROWS = 20
+const COLUMN_WIDTH = 224
 const HEAD_LINES = ['\u00a76\u00a7lKBFFA \u00a78| \u00a7e\u00a7lKnockback FFA', '\u00a77Knock your enemies into the \u00a7c\u00a7lVOID\u00a77!']
 const footLines = (count) => [`\u00a77Players online: \u00a7a${count}`, '\u00a76Good luck and have fun!']
 
@@ -102,14 +103,12 @@ export class TabList {
       columns++
       perColumn = Math.ceil(list.length / columns)
     }
-    const nameWidth = list.reduce((m, p) => Math.max(m, glyphsWidth(parseStyled(p.name))), 0)
-    const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--s')) || 1
-    const cellWidth = Math.floor(Math.min(columns * (nameWidth + 22), innerWidth / scale - 50) / columns)
+    this.content.style.width = `min(${px(columns * COLUMN_WIDTH)}, calc(100vw - 24px))`
 
     const players = block(this.content, 'tab-players')
     const grid = document.createElement('div')
     grid.className = 'tab-grid'
-    grid.style.gridTemplateColumns = `repeat(${columns}, ${px(cellWidth)})`
+    grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`
     grid.style.gridAutoFlow = 'column'
     grid.style.gridTemplateRows = `repeat(${perColumn}, ${px(9)})`
     players.appendChild(grid)
@@ -120,9 +119,9 @@ export class TabList {
       face.style.left = '0'
       face.style.top = '0'
       cell.appendChild(face)
-      const name = textLine(p.name)
-      name.style.left = px(7)
-      name.style.top = '0'
+      const name = document.createElement('div')
+      name.className = 'tab-name'
+      name.appendChild(textLine(p.name))
       cell.appendChild(name)
       const ping = document.createElement('div')
       ping.className = 'tab-ping'

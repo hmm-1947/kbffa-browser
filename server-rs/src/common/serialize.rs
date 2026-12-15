@@ -113,6 +113,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "pearls": p.pearls,
                 "arrows": p.arrows,
                 "kills": p.kills,
+                "killStreak": p.kill_streak,
                 "deaths": p.deaths,
                 "hurtAnim": p.hurt_anim,
                 "swingTick": p.swing_tick,

@@ -1,5 +1,5 @@
 use rand::Rng;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::blocks::{id_of, sound_of};
@@ -17,6 +17,7 @@ use arena_event::ArenaEvent;
 use arena::MapVote;
 
 pub const LAG_CREDIT_MAX: u32 = 40;
+const ATTACK_HISTORY_TICKS: i64 = 5;
 
 fn gauss() -> f64 {
     let mut r = rand::thread_rng();
@@ -41,6 +42,20 @@ pub struct Actions {
     pub use_pending: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct AttackView {
+    pub tick: i64,
+    pub blend: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+}
+
+struct AttackPosition {
+    previous: Vec3,
+    current: Vec3,
+    epoch: u32,
+}
+
 #[derive(Clone, Default)]
 pub struct InputRec {
     pub seq: i64,
@@ -58,6 +73,7 @@ pub struct InputRec {
     pub sprint: bool,
     pub stop_sprint: bool,
     pub attack: bool,
+    pub attack_view: Option<AttackView>,
     pub use_held: bool,
     pub use_click: bool,
     pub place_seq: i64,
@@ -183,6 +199,7 @@ pub struct Game {
     pub spawn: Vec3,
     spawn_platform: HashSet<(i32, i32)>,
     pub players: HashMap<u64, Player>,
+    attack_history: VecDeque<(i64, HashMap<u64, AttackPosition>)>,
     pub arrows: Vec<Projectile>,
     pub pearls: Vec<Projectile>,
     pub plates: Vec<Plate>,
@@ -222,6 +239,7 @@ impl Game {
             spawn,
             spawn_platform,
             players: HashMap::new(),
+            attack_history: VecDeque::new(),
             arrows: Vec::new(),
             pearls: Vec::new(),
             plates: Vec::new(),
@@ -425,6 +443,16 @@ impl Game {
         self.update_pearls();
         self.expire();
         self.tick_parkour();
+        self.record_attack_positions();
+    }
+
+    fn record_attack_positions(&mut self) {
+        self.attack_history.retain(|(tick, _)| self.time - tick < ATTACK_HISTORY_TICKS);
+        let positions = self.players.values()
+            .filter(|p| p.alive && !p.parkour && !p.hidden())
+            .map(|p| (p.id, AttackPosition { previous: p.prev, current: p.pos, epoch: p.movement_epoch }))
+            .collect();
+        self.attack_history.push_back((self.time, positions));
     }
 
     fn tick_player(&mut self, id: u64) {
@@ -502,8 +530,9 @@ impl Game {
     }
 
     fn step_input(&mut self, id: u64, rec: InputRec) {
+        let attack_view = rec.attack_view;
         self.apply_input(id, rec);
-        self.actions(id);
+        self.actions(id, attack_view);
         self.mv(id);
         let void = self.players.get(&id).map(|p| p.pos.y < if p.parkour { -16.0 } else { VOID_Y }).unwrap_or(false);
         if void {
@@ -693,7 +722,7 @@ impl Game {
         p.input_ack = r.seq;
     }
 
-    fn actions(&mut self, id: u64) {
+    fn actions(&mut self, id: u64, attack_view: Option<AttackView>) {
         if let Some(p) = self.players.get_mut(&id).filter(|p| p.creative || p.spectator) {
             p.act.attack = false;
             p.act.use_pending = false;
@@ -714,10 +743,10 @@ impl Game {
             if attack {
                 let t = self.time;
                 self.players.get_mut(&id).unwrap().swing_tick = t;
-                if let Some(target) = self.pick_player(id) {
+                if let Some(target) = self.pick_player(id, None) {
                     let protected = |i: u64| self.mcf.ptags.get(&i).is_some_and(|tags| tags.contains("spawn"));
                     if !protected(id) && !protected(target) {
-                        self.melee(id, target);
+                        self.melee(id, target, None);
                     }
                 }
             }
@@ -747,11 +776,13 @@ impl Game {
             self.players.get_mut(&id).unwrap().use_delay -= 1;
         }
         if attack {
-            self.players.get_mut(&id).unwrap().act.attack = false;
-            let t = self.time;
-            self.players.get_mut(&id).unwrap().swing_tick = t;
-            if let Some(target) = self.pick_player(id) {
-                self.melee(id, target);
+            let p = self.players.get_mut(&id).unwrap();
+            p.act.attack = false;
+            p.swing_tick = self.time;
+            let can_sprint = p.input.fwd > 0.0 && !p.input.sneak && p.bow_ticks < 0 && !p.h_collide;
+            p.sprinting = can_sprint && (p.want_sprint || p.act.sprint_tap);
+            if let Some(target) = self.pick_player(id, attack_view) {
+                self.melee(id, target, attack_view.map(|view| view.yaw));
             }
         }
 
@@ -1146,19 +1177,38 @@ impl Game {
         }
     }
 
-    fn pick_player(&self, id: u64) -> Option<u64> {
+    fn pick_player(&self, id: u64, view: Option<AttackView>) -> Option<u64> {
         let p = self.players.get(&id)?;
         let e = p.eye();
-        let d = p.look();
+        let d = if let Some(view) = view {
+            Player::look_at(view.yaw, view.pitch)
+        } else {
+            p.look()
+        };
+        let frame = view.and_then(|view| {
+            self.attack_history.iter().find(|(tick, _)| *tick == view.tick)
+                .map(|(_, positions)| (positions, view.blend))
+        });
         let bh = raycast_blocks(&self.world, e.x, e.y, e.z, d.x, d.y, d.z, REACH_ATTACK);
-        let mut bt = bh.map(|h| h.t).unwrap_or(REACH_ATTACK);
+        let mut bt = bh.as_ref().map(|h| h.t).unwrap_or(REACH_ATTACK);
         let mut best = None;
         for (qid, q) in &self.players {
             if *qid == id || !q.alive || q.hidden() || q.parkour != p.parkour {
                 continue;
             }
-            if let Some(t) = ray_box(e.x, e.y, e.z, d.x, d.y, d.z, &player_box(&q.pos, 0.1), bt) {
-                if t <= bt {
+            let pos = if let Some((positions, blend)) = frame {
+                let Some(sample) = positions.get(qid).filter(|sample| sample.epoch == q.movement_epoch) else { continue; };
+                let interpolate = |a: f64, b: f64| a + (b - a) * blend;
+                Vec3 {
+                    x: interpolate(sample.previous.x, sample.current.x),
+                    y: interpolate(sample.previous.y, sample.current.y),
+                    z: interpolate(sample.previous.z, sample.current.z),
+                }
+            } else {
+                q.pos
+            };
+            if let Some(t) = ray_box(e.x, e.y, e.z, d.x, d.y, d.z, &player_box(&pos, 0.1), bt) {
+                if t < bt || (t == bt && best.map_or(bh.is_none(), |other| *qid < other)) {
                     best = Some(*qid);
                     bt = t;
                 }
@@ -1218,6 +1268,7 @@ impl Game {
         v.hurt_anim = 10;
         v.last_attacker = Some(attacker);
         v.last_attack_time = self.time;
+        let (horizontal, lift) = if origin.is_some() { (0.65, 0.52) } else { (0.4, 0.4) };
         let origin = origin.unwrap_or(apos);
         let mut dx = origin.x - vpos.x;
         let mut dz = origin.z - vpos.z;
@@ -1227,24 +1278,21 @@ impl Game {
             dz = (r.gen::<f64>() - 0.5) * 0.02;
         }
         let f = (dx * dx + dz * dz).sqrt();
-        v.vel.x = v.vel.x / 2.0 - (dx / f) * 0.4;
-        v.vel.y = v.vel.y / 2.0 + 0.4;
-        v.vel.z = v.vel.z / 2.0 - (dz / f) * 0.4;
-        if v.vel.y > 0.4 {
-            v.vel.y = 0.4;
-        }
+        v.vel.x = v.vel.x / 2.0 - (dx / f) * horizontal;
+        v.vel.y = (v.vel.y / 2.0 + lift).min(lift);
+        v.vel.z = v.vel.z / 2.0 - (dz / f) * horizontal;
         self.events.push(GameEvent { kind: "hurt".to_string(), id: Some(victim), angle: Some(dz.atan2(dx).to_degrees()), ..Default::default() });
         true
     }
 
-    fn melee(&mut self, id: u64, target: u64) {
+    fn melee(&mut self, id: u64, target: u64, swing_yaw: Option<f64>) {
         if !self.hit(target, id) {
             return;
         }
         self.events.push(GameEvent::simple("melee_hit", id));
         let (is_stick, sprinting, yaw) = {
             let p = self.players.get(&id).unwrap();
-            (p.hotbar[p.slot.min(8)] == "stick", p.sprinting, p.yaw)
+            (p.hotbar[p.slot.min(8)] == "stick", p.sprinting, swing_yaw.unwrap_or(p.yaw))
         };
         let stick_kb = if self.arena_event == Some(ArenaEvent::HeavySticks) { KB_LEVEL * 1.5 } else { KB_LEVEL };
         let kb = (if is_stick { stick_kb } else { 0.0 }) + if sprinting { 1.0 } else { 0.0 };
@@ -1260,6 +1308,7 @@ impl Game {
             p.vel.z *= 0.6;
             p.want_sprint = false;
             p.sprinting = false;
+            p.act.sprint_tap = false;
         }
     }
 
@@ -1413,6 +1462,7 @@ impl Game {
             }
             if earns_rewards || kp.is_bot {
                 kp.kill_streak += 1;
+                kp.stats.max_kill_streak = kp.stats.max_kill_streak.max(kp.kill_streak);
                 kp.death_streak = 0;
             }
             let capacity = crate::moderation::MAX_COINS.saturating_sub(kp.stats.coins).max(0);
@@ -1823,11 +1873,52 @@ mod tests {
         let p = game.players.get_mut(&id).unwrap();
         p.slot = DEFAULT_HOTBAR.iter().position(|item| *item == "feather").unwrap();
         p.act.use_held = true;
-        game.actions(id);
+        game.actions(id, None);
         assert!(game.players[&id].effect("speed").is_none());
         game.players.get_mut(&id).unwrap().act.use_pending = true;
-        game.actions(id);
+        game.actions(id, None);
         assert_eq!(game.players[&id].effects, vec![("speed".into(), 300, 1)]);
+    }
+
+    #[test]
+    fn melee_uses_the_rendered_target_position_within_reach_and_line_of_sight() {
+        let mut game = Game::new();
+        game.world = World::new();
+        let hitter = game.add_player("Hitter".into());
+        let target = game.add_player("Target".into());
+        let p = game.players.get_mut(&hitter).unwrap();
+        p.pos = Vec3 { x: 20.5, y: 30.0, z: 0.5 };
+        p.yaw = 0.0;
+        p.pitch = 0.0;
+        let q = game.players.get_mut(&target).unwrap();
+        q.pos = Vec3 { x: 21.5, y: 30.0, z: 3.5 };
+        q.prev = Vec3 { x: 20.5, ..q.pos };
+        game.record_attack_positions();
+        let view = AttackView { tick: game.time, blend: 0.2, yaw: 0.0, pitch: 0.0 };
+        assert_eq!(game.pick_player(hitter, None), None);
+        assert_eq!(game.pick_player(hitter, Some(view)), Some(target));
+        game.world.set(20, 31, 2, id_of("stone").into());
+        assert_eq!(game.pick_player(hitter, Some(view)), None);
+        game.world.set(20, 31, 2, 0);
+        game.players.get_mut(&target).unwrap().movement_epoch += 1;
+        assert_eq!(game.pick_player(hitter, Some(view)), None);
+    }
+
+    #[test]
+    fn a_forward_tap_rearms_sprint_knockback_on_the_attack_tick() {
+        let mut game = Game::new();
+        game.world = World::new();
+        let hitter = game.add_player("Hitter".into());
+        let target = game.add_player("Target".into());
+        game.players.get_mut(&hitter).unwrap().pos = Vec3 { x: 20.5, y: 30.0, z: 0.5 };
+        let victim = game.players.get_mut(&target).unwrap();
+        victim.pos = Vec3 { x: 20.5, y: 30.0, z: 2.5 };
+        victim.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        game.step_input(hitter, InputRec {
+            fwd: 1.0, sprint: true, stop_sprint: true, attack: true, ..Default::default()
+        });
+        assert!((game.players[&target].vel.z - (0.4 + (KB_LEVEL + 1.0) * 0.5)).abs() < 1e-9);
+        assert!(!game.players[&hitter].sprinting);
     }
 
     #[test]
@@ -1861,6 +1952,16 @@ mod tests {
 
         let player = &game.players[&attacker];
         assert_eq!((player.kills, player.stats.coins, player.kill_streak), (1, 1, 1));
+        let snapshot = crate::serialize::serialize_snapshot(&game, false);
+        let player = snapshot["players"].as_array().unwrap().iter()
+            .find(|player| player["id"].as_u64() == Some(attacker)).unwrap();
+        assert_eq!(player["killStreak"], 1);
+        assert_eq!(player["stats"]["maxKillStreak"], 1);
+
+        game.kill(attacker);
+        let player = &game.players[&attacker];
+        assert_eq!(player.kill_streak, 0);
+        assert_eq!(player.stats.max_kill_streak, 1);
     }
 
     #[test]
@@ -2192,7 +2293,7 @@ mod tests {
         let closed = game.parkour.get(-114, 58, 968);
         let closed_upper = game.parkour.get(-114, 59, 968);
         std::mem::swap(&mut game.world, &mut game.parkour);
-        game.actions(id);
+        game.actions(id, None);
         std::mem::swap(&mut game.world, &mut game.parkour);
         assert_ne!(game.parkour.get(-114, 58, 968), closed);
         assert_ne!(game.parkour.get(-114, 59, 968), closed_upper);
@@ -2643,7 +2744,7 @@ mod tests {
         let outside = game.add_player("Outside".into());
         game.players.get_mut(&shooter).unwrap().pos = Vec3 { x: 20.0, y: 30.0, z: 0.5 };
         game.players.get_mut(&target).unwrap().pos = Vec3 { x: 22.5, y: 30.0, z: 0.5 };
-        game.players.get_mut(&outside).unwrap().pos = Vec3 { x: 26.1, y: 30.0, z: 0.5 };
+        game.players.get_mut(&outside).unwrap().pos = Vec3 { x: 27.6, y: 30.0, z: 0.5 };
         let arrow = || {
             let pos = Vec3 { x: 20.6, y: 31.5, z: 0.5 };
             Projectile { id: 1, pos, prev: pos, vel: Vec3 { x: 5.0, y: 0.0, z: 0.0 },
@@ -2656,7 +2757,8 @@ mod tests {
         game.events.clear();
         game.world.set(24, 31, 0, id_of("stone").into());
         let player = game.players.get_mut(&target).unwrap();
-        player.pos = Vec3 { x: 25.5, y: 30.0, z: 1.5 };
+        player.pos = Vec3 { x: 26.8, y: 30.0, z: 1.5 };
+        player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         player.hurt_time = 0;
         player.last_attacker = None;
         game.arena_event = Some(ArenaEvent::SplashArrows);
@@ -2664,6 +2766,7 @@ mod tests {
         game.update_arrows();
         assert_eq!(game.players[&target].last_attacker, Some(shooter));
         assert!(game.players[&target].vel.x > 0.0 && game.players[&target].vel.z > 0.0);
+        assert!(game.players[&target].vel.x.hypot(game.players[&target].vel.z) > 0.6);
         assert!(game.players[&outside].last_attacker.is_none());
         assert!(game.events.iter().any(|event| event.kind == "arrow_splash"));
         assert!(!game.events.iter().any(|event| event.kind == "arrow_hit_player"));

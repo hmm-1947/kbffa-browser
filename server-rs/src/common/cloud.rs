@@ -21,50 +21,74 @@ const HOUR_MS: i64 = 3_600_000;
 struct State {
     loaded: Option<Instant>,
     flushing: bool,
+}
+
+#[derive(Default)]
+struct GuestState {
+    loaded: Option<Instant>,
     saved: HashMap<String, SavedStats>,
 }
 
 static CONTEXT: OnceLock<(Arc<Accounts>, Arc<StatsStore>)> = OnceLock::new();
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+static GUEST_STATE: OnceLock<Mutex<GuestState>> = OnceLock::new();
 
 pub fn start(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
     let _ = CONTEXT.set((accounts, stats));
 }
 
 pub async fn ready() {
-    let Some((accounts, stats)) = CONTEXT.get() else { return };
-    let task = tokio::spawn(refresh(accounts.clone(), stats.clone()));
+    let Some((accounts, _)) = CONTEXT.get() else { return };
+    let accounts = accounts.clone();
+    let task = tokio::spawn(async move {
+        tokio::join!(refresh_events(accounts), refresh_guests());
+    });
     let _ = tokio::time::timeout(WAIT, task).await;
+}
+
+pub async fn guests_ready() -> bool {
+    let task = tokio::spawn(refresh_guests());
+    matches!(tokio::time::timeout(WAIT, task).await, Ok(Ok(true)))
 }
 
 fn state() -> &'static Mutex<State> {
     STATE.get_or_init(Default::default)
 }
 
-async fn refresh(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
+async fn refresh_events(accounts: Arc<Accounts>) {
     let mut state = state().lock().await;
     if !state.flushing {
         state.flushing = true;
         tokio::spawn(flush_events(accounts.clone()));
-        tokio::spawn(flush_guests(accounts.clone(), stats.clone()));
     }
     if state.loaded.is_some_and(|at| at.elapsed() < STALE) {
         return;
     }
-    let (events, guests) = tokio::join!(load_events(&accounts), load_guests(&accounts));
-    if let Some(events) = events {
+    if let Some(events) = load_events(&accounts).await {
         analytics::replay(events.iter().flat_map(|data| data.lines()));
     }
-    if let Some(guests) = guests {
-        let mut data = stats.data.lock().await;
-        for (key, value) in guests {
-            if data.get(&key).is_none_or(|local| state.saved.get(&key) == Some(local)) {
-                data.insert(key.clone(), value.clone());
-                state.saved.insert(key, value);
-            }
+    state.loaded = Some(Instant::now());
+}
+
+async fn refresh_guests() -> bool {
+    let Some((accounts, stats)) = CONTEXT.get() else { return true };
+    let mut state = GUEST_STATE.get_or_init(Default::default).lock().await;
+    if state.loaded.is_some_and(|at| at.elapsed() < STALE) {
+        return true;
+    }
+    let Some(guests) = load_guests(accounts).await else { return false };
+    let mut data = stats.data.lock().await;
+    for (key, value) in guests {
+        if data.get(&key).is_none_or(|local| state.saved.get(&key) == Some(local)) {
+            data.insert(key.clone(), value.clone());
+            state.saved.insert(key, value);
         }
     }
+    if state.loaded.is_none() {
+        tokio::spawn(flush_guests(accounts.clone(), stats.clone()));
+    }
     state.loaded = Some(Instant::now());
+    true
 }
 
 async fn index(accounts: &Accounts) -> Option<Vec<String>> {
@@ -147,8 +171,8 @@ async fn flush_events(accounts: Arc<Accounts>) {
 async fn flush_guests(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
     loop {
         tokio::time::sleep(FLUSH).await;
+        let mut state = GUEST_STATE.get_or_init(Default::default).lock().await;
         let changed: Vec<(String, SavedStats)> = {
-            let state = state().lock().await;
             stats.data.lock().await.iter()
                 .filter(|(key, value)| state.saved.get(*key) != Some(*value))
                 .map(|(key, value)| (key.clone(), value.clone()))
@@ -161,7 +185,7 @@ async fn flush_guests(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
         all.extend(changed.iter().cloned());
         let Ok(text) = serde_json::to_string(&all) else { continue };
         if accounts.blob_put(GUESTS, ALL, &text).await.is_ok() {
-            state().lock().await.saved.extend(changed);
+            state.saved.extend(changed);
         }
     }
 }

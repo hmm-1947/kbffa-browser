@@ -488,8 +488,20 @@ async function main() {
       const y = lerp(p.prev.y, p.pos.y, blend)
       const z = lerp(p.prev.z, p.pos.z, blend)
       m.group.position.set(x, y, z)
-      m.group.rotation.y = -lerpAngle(p.prevYaw, p.yaw, blend)
-      m.head.rotation.x = lerp(p.prevPitch, p.pitch, blend)
+      const viewYaw = self && online ? p.yaw : lerpAngle(p.prevYaw, p.yaw, blend)
+      if (self) {
+        m.group.rotation.y = -viewYaw
+        m.head.rotation.y = 0
+      } else {
+        if (m.bodyYaw === undefined || m.lookEpoch !== p.movementEpoch) m.bodyYaw = viewYaw
+        m.lookEpoch = p.movementEpoch
+        m.bodyYaw = lerpAngle(m.bodyYaw, viewYaw, 1 - Math.exp(-12 * dt))
+        const headTurn = THREE.MathUtils.clamp(lerpAngle(m.bodyYaw, viewYaw, 1) - m.bodyYaw, -1.05, 1.05)
+        m.bodyYaw = viewYaw - headTurn
+        m.group.rotation.y = -m.bodyYaw
+        m.head.rotation.y = -headTurn
+      }
+      m.head.rotation.x = self && online ? p.pitch : lerp(p.prevPitch, p.pitch, blend)
       const speed = Math.min(Math.hypot(x - m.lx, z - m.lz) / Math.max(dt, 0.001), 40)
       m.lx = x
       m.lz = z
@@ -1032,6 +1044,7 @@ async function main() {
   let inputSeq = 0
   let placeSeq = 0
   let lastNetworkSnapshot = performance.now()
+  let attackView = null
   let lastServerSnapshot = lastNetworkSnapshot
   let resumeToken = null
   let sessionSocket = null
@@ -1331,7 +1344,8 @@ async function main() {
       }
       if (ws === socket && ws?.readyState === WebSocket.OPEN) {
         if (message.type === 'join') joinedAlias = message.name
-        const guestStats = !uid && message.type === 'join' ? guestToken() : undefined
+        const personalStats = message.type === 'list' && message.personal
+        const guestStats = !uid && (message.type === 'join' || personalStats) ? guestToken() : undefined
         ws.send(JSON.stringify({ ...message, idToken, guestStats }))
       }
     } catch (error) {
@@ -1947,6 +1961,9 @@ async function main() {
         activeMapVote = submittedMapVote = null
         updateMapVote()
         local.spectator = false
+        local.killStreak = 0
+        local.act.attack = false
+        attackView = null
         local.burning = false
         local.spectatorSpeed = 4
         local.creative = false
@@ -3182,6 +3199,18 @@ async function main() {
     return true
   }
 
+  const queueAttack = () => {
+    local.act.attack = true
+    if (online && receivedMapSnapshot) {
+      attackView = {
+        tick: game.time,
+        blend: Math.min(1, (performance.now() - lastNetworkSnapshot) / 50),
+        yaw: local.yaw,
+        pitch: local.pitch
+      }
+    }
+  }
+
   const onInputDown = (e) => {
     if (skinDialog.open) return
     if (stats.classList.contains('sl-dialog')) {
@@ -3303,7 +3332,7 @@ async function main() {
     }
     if ((locked || touchDevice) && !local.spectator && e.code === settings.keys.attack) {
       if (local.creative) sendMapEdit('break')
-      else local.act.attack = true
+      else queueAttack()
       local.swingTick = clientAnimationTick
     }
     if ((locked || touchDevice) && !local.spectator && e.code === settings.keys.use) {
@@ -3317,6 +3346,14 @@ async function main() {
     if (locked && [settings.keys.jump, settings.keys.sprint].includes(e.code)) e.preventDefault()
   }
   const onInputUp = (e) => {
+    if (e.code === settings.keys.forward && keys[e.code]) {
+      sprintStopPending = true
+      local.wantSprint = false
+    }
+    if (e.code === settings.keys.sprint && !settings.toggleSprint) {
+      sprintStopPending = true
+      local.wantSprint = false
+    }
     keys[e.code] = false
     if (e.code === settings.keys.use) local.act.useHeld = false
     if (e.code === settings.keys.playerList) closePlayerList()
@@ -3486,7 +3523,7 @@ async function main() {
       }
       else if (action === 'attack') {
         if (local.creative) sendMapEdit('break')
-        else local.act.attack = true
+        else queueAttack()
         local.swingTick = clientAnimationTick
       } else if (action === 'use') {
         if (local.creative) sendMapEdit(touch.held('sneak') ? 'replace' : 'place')
@@ -3526,7 +3563,7 @@ async function main() {
     if (touchDevice && !local.creative && !local.spectator) {
       local.act.useHeld = inputLive && (touch.held('use') || !!keys[k.use])
       if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
-        local.act.attack = true
+        queueAttack()
         local.swingTick = clientAnimationTick
       }
     }
@@ -3544,7 +3581,8 @@ async function main() {
       local.act.useHeld = false
       local.wantSprint = false
     }
-    if (!wet && ((settings.toggleSprint && sprintToggled) || touch.held('sprint')) && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
+    const sprintHeld = settings.toggleSprint ? sprintToggled || sprintKeyHeld : keys[k.sprint]
+    if (!wet && (sprintHeld || touch.held('sprint')) && i.fwd > 0 && !i.sneak) local.act.sprintTap = true
     const rec = {
       fwd: i.fwd,
       strafe: i.strafe,
@@ -3607,6 +3645,8 @@ async function main() {
       act.usePending = false
     }
     rec.attack = !local.spectator && act.attack
+    if (rec.attack && attackView) rec.attackView = attackView
+    attackView = null
     act.attack = false
     rec.useHeld = !local.spectator && act.useHeld
     rec.useClick = useClick
@@ -3616,7 +3656,7 @@ async function main() {
     const drawingBow = slotType === 'bow' && rec.useHeld && (local.bowTicks >= 0 || local.arrows > 0)
     if (fresh && !pendingInputs.length) lastInputAckAt = now
     pendingInputs.push(fresh ? { ...rec, drawingBow } : {
-      ...rec, attack: false, useHeld: false, useClick: false, target: null, drawingBow: false
+      ...rec, attack: false, attackView: undefined, useHeld: false, useClick: false, target: null, drawingBow: false
     })
     if (pendingInputs.length > (fresh ? NORMAL_INPUT_HISTORY : RESUME_TICKS)) pendingInputs.shift()
     if (fresh) socket.send(JSON.stringify({ type: 'input', mapRevision: game.mapRevision ?? 0, ...rec }))
@@ -3643,27 +3683,69 @@ async function main() {
   const AXIS_Z = new THREE.Vector3(0, 0, 1)
   const name = (id) => (game.players.get(id) ? game.players.get(id).name : '?')
   const arrowSplashes = []
-  const splashGeometry = new THREE.BufferGeometry()
-  const droplets = []
-  for (let i = 0; i < 32; i++) {
-    const angle = i * Math.PI / 16
-    const radius = 0.7 + Math.random() * 1.3
-    droplets.push(Math.cos(angle) * radius, 0.2 + Math.random() * 0.85, Math.sin(angle) * radius)
+  let blastFrames
+  const makeBlastFrames = () => {
+    const lobes = [[0, 0, 1], [-0.75, -0.25, 0.6], [0.65, -0.45, 0.7], [0.55, 0.65, 0.55], [-0.5, 0.7, 0.6]]
+    return Array.from({ length: 8 }, (_, frame) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 20
+      const ctx = canvas.getContext('2d')
+      const scale = 3 + frame * 0.48
+      const shade = 255 - frame * 14
+      for (let y = 0; y < 20; y++) {
+        for (let x = 0; x < 20; x++) {
+          const edge = Math.min(...lobes.map(([dx, dy, radius]) =>
+            Math.hypot((x - 9.5) / scale - dx, (y - 9.5) / scale - dy) / radius))
+          if (edge >= 1 || (frame >= 4 && edge < (frame - 3) * 0.15)) continue
+          const light = edge < 0.75 ? shade : shade - 52
+          ctx.fillStyle = `rgb(${light}, ${light}, ${light})`
+          ctx.fillRect(x, y, 1, 1)
+        }
+      }
+      const texture = new THREE.CanvasTexture(canvas)
+      texture.colorSpace = THREE.SRGBColorSpace
+      texture.magFilter = texture.minFilter = THREE.NearestFilter
+      return texture
+    })
   }
-  splashGeometry.setAttribute('position', new THREE.Float32BufferAttribute(droplets, 3))
   const updateArrowSplashes = () => {
     const now = performance.now()
     for (let i = arrowSplashes.length - 1; i >= 0; i--) {
-      const { particles, start, mapKey } = arrowSplashes[i]
-      const progress = (now - start) / 450
+      const { sprite, start, lifetime, mapKey } = arrowSplashes[i]
+      const progress = (now - start) / lifetime
       if (progress >= 1 || game.mapKey !== mapKey) {
-        scene.remove(particles)
-        particles.material.dispose()
+        scene.remove(sprite)
+        sprite.material.dispose()
         arrowSplashes.splice(i, 1)
       } else {
-        const spread = 0.15 + progress * 0.85
-        particles.scale.set(spread, Math.sin(Math.PI * progress) + 0.08, spread)
-        particles.material.opacity = 1 - progress
+        sprite.visible = progress >= 0
+        if (sprite.visible) sprite.material.map = blastFrames[Math.floor(progress * blastFrames.length)]
+      }
+    }
+  }
+  const showArrowBlast = (x, y, z) => {
+    const dx = x - local.pos.x, dy = y - local.pos.y, dz = z - local.pos.z
+    const distance = Math.hypot(dx, dy, dz)
+    if (distance < 48) {
+      const pan = -(dx * Math.cos(local.yaw) + dz * Math.sin(local.yaw)) / Math.max(1, distance)
+      playSound('tnt_blast', { volume: 0.85 * (1 - distance / 48) ** 2, pitch: 0.9 + Math.random() * 0.2, pan })
+    }
+    blastFrames ??= makeBlastFrames()
+    const now = performance.now()
+    const offset = () => (Math.random() - Math.random()) * 3.5
+    for (let tick = 0; tick < 8; tick++) {
+      for (let i = 0; i < 6; i++) {
+        const shade = 0.55 + Math.random() * 0.45
+        const material = new THREE.SpriteMaterial({
+          map: blastFrames[0], color: new THREE.Color().setScalar(shade), alphaTest: 0.5, toneMapped: false
+        })
+        const sprite = new THREE.Sprite(material)
+        sprite.position.set(x + offset(), y + offset(), z + offset())
+        if (tick === 0 && i === 0) sprite.position.set(x, y, z)
+        sprite.scale.setScalar(3.8 * (1 - tick / 16))
+        sprite.visible = tick === 0
+        scene.add(sprite)
+        arrowSplashes.push({ sprite, start: now + tick * 50, lifetime: 300 + Math.floor(Math.random() * 4) * 50, mapKey: game.mapKey })
       }
     }
   }
@@ -3715,11 +3797,7 @@ async function main() {
         if (ev.type === 'launch') playSound('pressure_plate', { volume: 0.3, pitch: 0.75 })
       }
       if (ev.type === 'arrow_splash' && !game.map?.parkour && Array.isArray(ev.extra)) {
-        const material = new THREE.PointsMaterial({ color: 0x64caff, size: 0.13, transparent: true, depthWrite: false })
-        const particles = new THREE.Points(splashGeometry, material)
-        particles.position.set(...ev.extra)
-        scene.add(particles)
-        arrowSplashes.push({ particles, start: performance.now(), mapKey: game.mapKey })
+        showArrowBlast(...ev.extra)
       }
       if (ev.type === 'hurt' && ev.id !== local.id) {
         const victim = game.players.get(ev.id)

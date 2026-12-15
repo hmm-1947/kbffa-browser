@@ -26,6 +26,12 @@ use stats::{SavedStats, StatsStore};
 
 const VALID_NAME_MAX: usize = 16;
 
+fn guest_profile(token: &Value, lan_guest_only: bool) -> Option<(&str, String)> {
+    let token = token.as_str().filter(|key| key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit()))?;
+    let namespace = if lan_guest_only { "lan-guest" } else { "guest" };
+    Some((namespace, token.to_ascii_lowercase()))
+}
+
 fn valid_name(name: &str) -> bool {
     if name.is_empty() || name.len() > VALID_NAME_MAX {
         return false;
@@ -337,6 +343,15 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
     }
 
     if mtype == "list" {
+        if account.is_none() && m["personal"] == true {
+            if let Some((namespace, token)) = guest_profile(&m["guestStats"], lan_guest_only) {
+                if !cloud::guests_ready().await {
+                    return send_error(tx, "Guest stats are temporarily unavailable. Try again shortly.").await;
+                }
+                let key = format!("{namespace}:{token}");
+                saved = server.stats.data.lock().await.get(&key).cloned().unwrap_or_default();
+            }
+        }
         let stats = (m["personal"] == true || account.is_some()).then_some(saved);
         let _ = tx.send(json!({ "type": "servers", "servers": server.list_servers().await, "stats": stats }).to_string().into()).await;
         return;
@@ -464,14 +479,15 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             if alias.eq_ignore_ascii_case("JonuMon") {
                 return send_error(tx, "The JonuMon admin name is reserved.").await;
             }
-            let Some(token) = m["guestStats"].as_str().filter(|key| key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit())) else {
+            let Some((namespace, token)) = guest_profile(&m["guestStats"], lan_guest_only) else {
                 return send_error(tx, "Guest profile missing. Refresh the page and try again.").await;
             };
-            let token = token.to_ascii_lowercase();
-            let namespace = if lan_guest_only { "lan-guest" } else { "guest" };
             (alias.to_owned(), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
         };
         cloud::ready().await;
+        if guest_stats_key.is_some() && !cloud::guests_ready().await {
+            return send_error(tx, "Guest stats are temporarily unavailable. Try again shortly.").await;
+        }
         let _moderation = server.moderation_gate.read().await;
         let key = moderation::key(account.as_deref()
 , guest_stats_key.as_deref());
@@ -764,6 +780,16 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         let Some(seq) = int("seq").filter(|seq| (1..=9_007_199_254_740_991).contains(seq)) else { return; };
         if seq <= p.queue.back().map_or(p.input_ack, |r| r.seq) { return; }
         let half_pi = std::f64::consts::PI / 2.0;
+        let attack = flag("attack");
+        let attack_view = m.get("attackView").filter(|_| attack).and_then(|view| {
+            let number = |key: &str| view[key].as_f64().filter(|n| n.is_finite());
+            Some(game::AttackView {
+                tick: view["tick"].as_i64()?,
+                blend: number("blend")?.clamp(0.0, 1.0),
+                yaw: number("yaw")?.rem_euclid(std::f64::consts::TAU),
+                pitch: number("pitch")?.clamp(-half_pi, half_pi),
+            })
+        });
         let rec = game::InputRec {
             seq,
             fwd: num("fwd", 0.0).clamp(-1.0, 1.0),
@@ -782,7 +808,8 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             },
             sprint: flag("sprint"),
             stop_sprint: flag("stopSprint"),
-            attack: flag("attack"),
+            attack,
+            attack_view,
             use_held: flag("useHeld"),
             use_click: flag("useClick"),
             place_seq: int("placeSeq").unwrap_or(p.place_seq),
@@ -1038,9 +1065,6 @@ async fn main() {
                         for p in g.players.values_mut() {
                             p.stats.kills = p.kills;
                             p.stats.deaths = p.deaths;
-                            if p.kill_streak > p.stats.max_kill_streak {
-                                p.stats.max_kill_streak = p.kill_streak;
-                            }
                             p.stats.death_streak = p.death_streak;
                         }
                         for p in g.players.values() {

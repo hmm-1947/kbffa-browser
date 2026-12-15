@@ -235,6 +235,7 @@ impl Game {
     }
 
     fn arrow_splash(&mut self, impact: Vec3, owner: u64, direct_hit: Option<u64>) {
+        const RADIUS: f64 = 3.5;
         self.events.push(GameEvent {
             kind: "arrow_splash".into(),
             world: Some(false),
@@ -242,10 +243,11 @@ impl Game {
             ..Default::default()
         });
         let targets: Vec<u64> = self.players.values().filter(|p| {
+            let dx = p.pos.x - impact.x;
+            let dy = p.pos.y + PH / 2.0 - impact.y;
+            let dz = p.pos.z - impact.z;
             p.id != owner && Some(p.id) != direct_hit && p.alive && !p.hidden() && !p.parkour && !p.creative
-                && (p.pos.x - impact.x).abs() <= 2.0
-                && (p.pos.z - impact.z).abs() <= 2.0
-                && (p.pos.y + PH / 2.0 - impact.y).abs() <= 2.0
+                && dx * dx + dy * dy + dz * dz <= RADIUS * RADIUS
         }).map(|p| p.id).collect();
         for target in targets {
             self.hit_from(target, owner, Some(impact));
