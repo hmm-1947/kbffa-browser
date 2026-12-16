@@ -2130,6 +2130,22 @@ mod tests {
     }
 
     #[test]
+    fn parkour_timer_keeps_running_with_a_legacy_afk_tag() {
+        let mut game = Game::new();
+        let id = game.add_player("IdleRunner".into());
+        game.command(id, "/parkour");
+        game.mcf.set_score("time", "IdleRunner", 1);
+        game.mcf.ptags.entry(id).or_default().extend(["ingame".into(), "afk".into()]);
+        game.parkour_env(|mcf, env| {
+            let ctx = crate::mcf::Ctx::at((0.0, 0.0, 0.0));
+            for _ in 0..20 {
+                mcf.line(env, "function time:tick", &ctx);
+            }
+        });
+        assert_eq!(game.mcf.score("time", "IdleRunner"), Some(2));
+    }
+
+    #[test]
     fn parkour_rejoin_restores_logout_position_checkpoint_and_level() {
         let mut game = Game::new();
         let id = game.add_player("Runner".into());

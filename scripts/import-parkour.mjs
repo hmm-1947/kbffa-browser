@@ -86,5 +86,15 @@ const walk = (d) => {
   }
 }
 if (fs.existsSync(dp)) walk(dp)
+const timerFunctions = 'time/data/time/function/'
+const timerLoad = 'time/data/minecraft/tags/function/load.json'
+if (fns[timerLoad]) fns[timerLoad] = fns[timerLoad].replace(/,\s*"time:tick_5"/, '')
+for (const key of Object.keys(fns)) {
+  if (key.startsWith(timerFunctions + 'afk/') || key === timerFunctions + 'tick_5.mcfunction') {
+    delete fns[key]
+  } else if (key.startsWith(timerFunctions)) {
+    fns[key] = fns[key].replaceAll(',tag=!afk', '')
+  }
+}
 fs.writeFileSync(path.join(outDir, 'parkour-datapacks.json'), JSON.stringify(fns))
 console.log('palette', palette.length, 'runs', runs.length / 2, 'bin', bin.length, 'be', blockEntities.length, 'entities', entities.length, 'files', Object.keys(fns).length)
