@@ -4,6 +4,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,7 +15,22 @@ const DOCUMENTS: &str = "projects/kbffa-75b77/databases/(default)/documents";
 const API: &str = "https://firestore.googleapis.com/v1";
 const SCOPE: &str = "https://www.googleapis.com/auth/datastore";
 const AUDIENCE: &str = "//iam.googleapis.com/projects/911876914142/locations/global/workloadIdentityPools/kbffa-vercel/providers/production";
+const STATS_CACHE_TTL: Duration = Duration::from_secs(10);
+const MODERATION_CACHE_TTL: Duration = Duration::from_secs(5);
 type Result<T> = std::result::Result<T, &'static str>;
+fn guest_field_key(key: &str) -> String {
+    let mut encoded = String::with_capacity(key.len() * 2);
+    for byte in key.bytes() { use std::fmt::Write as _; let _ = write!(encoded, "{byte:02x}"); }
+    encoded
+}
+
+fn guest_field_decode(encoded: &str) -> Option<String> {
+    if encoded.len() % 2 != 0 { return None; }
+    let bytes = (0..encoded.len()).step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
 pub(crate) const ADMIN_EMAILS: &[&str] = &[
     "jonathanbiju2010@gmail.com",
     "joshuabijupiravom@gmail.com",
@@ -57,6 +73,8 @@ pub struct Accounts {
     verified: std::sync::Mutex<std::collections::HashMap<String, (Instant, Identity)>>,
     profiles: std::sync::Mutex<std::collections::HashMap<String, (Option<String>, i64)>>,
     owners: std::sync::Mutex<std::collections::HashMap<String, (Instant, Option<String>)>>,
+    stats_cache: std::sync::Mutex<std::collections::HashMap<String, (Instant, SavedStats)>>,
+    moderation_cache: std::sync::Mutex<std::collections::HashMap<String, (Instant, Moderation)>>,
 }
 
 #[cfg(test)]
@@ -241,6 +259,8 @@ impl Accounts {
             verified: Default::default(),
             profiles: Default::default(),
             owners: Default::default(),
+            stats_cache: Default::default(),
+            moderation_cache: Default::default(),
         }
     }
 
@@ -483,13 +503,20 @@ impl Accounts {
         if let Some(local) = &self.local {
             return Ok(local.get(uid).await.stats);
         }
+        if let Some((at, stats)) = self.stats_cache.lock().unwrap().get(uid) {
+            if at.elapsed() < STATS_CACHE_TTL { return Ok(stats.clone()); }
+        }
         let Some(doc) = self
             .document(&format!("{DOCUMENTS}/kbffaPlayers/{uid}"))
             .await?
         else {
-            return Ok(SavedStats::default());
+            let stats = SavedStats::default();
+            self.stats_cache.lock().unwrap().insert(uid.to_owned(), (Instant::now(), stats.clone()));
+            return Ok(stats);
         };
-        Self::parse_stats(&doc["fields"])
+        let stats = Self::parse_stats(&doc["fields"])?;
+        self.stats_cache.lock().unwrap().insert(uid.to_owned(), (Instant::now(), stats.clone()));
+        Ok(stats)
     }
 
     fn parse_stats(fields: &Value) -> Result<SavedStats> {
@@ -709,6 +736,46 @@ impl Accounts {
         Ok(())
     }
 
+    pub async fn guest_stats_get(&self) -> Result<HashMap<String, SavedStats>> {
+        let Some(doc) = self.document(&format!("{DOCUMENTS}/kbffaGuests/all")).await? else {
+            return Ok(HashMap::new());
+        };
+        let fields = &doc["fields"];
+        let mut all = fields["data"]["stringValue"].as_str()
+            .and_then(|text| serde_json::from_str::<HashMap<String, SavedStats>>(text).ok())
+            .unwrap_or_default();
+        for (field, value) in fields.as_object().into_iter().flatten() {
+            let Some(encoded) = field.strip_prefix("g_") else { continue };
+            let Some(key) = guest_field_decode(encoded) else { continue };
+            if let Some(text) = value["stringValue"].as_str() {
+                if let Ok(stats) = serde_json::from_str(text) { all.insert(key, stats); }
+            }
+        }
+        Ok(all)
+    }
+
+    pub async fn guest_stats_put(&self, changed: &[(String, SavedStats)]) -> Result<()> {
+        if changed.is_empty() { return Ok(()); }
+        let failed = "Could not save guest stats. Try again.";
+        let mut fields = serde_json::Map::new();
+        let mut masks = Vec::with_capacity(changed.len());
+        for (key, stats) in changed {
+            let field = format!("g_{}", guest_field_key(key));
+            masks.push(("updateMask.fieldPaths", field.clone()));
+            fields.insert(field, json!({"stringValue":serde_json::to_string(stats).map_err(|_| failed)?}));
+        }
+        self.client.patch(format!("{API}/{DOCUMENTS}/kbffaGuests/all"))
+            .bearer_auth(self.bearer().await?)
+            .query(&masks)
+            .json(&json!({"fields":fields}))
+            .send().await.map_err(|_| failed)?
+            .error_for_status().map_err(|error| {
+                eprintln!("firestore write kbffaGuests: {:?}", error.status());
+                failed
+            })?;
+        Ok(())
+    }
+
     pub fn uses_local_storage(&self) -> bool {
         self.local.is_some()
     }
@@ -717,15 +784,22 @@ impl Accounts {
         if let Some(local) = &self.local {
             return Ok(local.get(key).await.moderation);
         }
+        if let Some((at, moderation)) = self.moderation_cache.lock().unwrap().get(key) {
+            if at.elapsed() < MODERATION_CACHE_TTL { return Ok(moderation.clone()); }
+        }
         let Some(doc) = self.document(&format!("{DOCUMENTS}/kbffaModeration/{key}")).await? else {
-            return Ok(Moderation::default());
+            let moderation = Moderation::default();
+            self.moderation_cache.lock().unwrap().insert(key.to_owned(), (Instant::now(), moderation.clone()));
+            return Ok(moderation);
         };
         let fields = &doc["fields"];
-        Ok(Moderation {
+        let moderation = Moderation {
             admin: fields["admin"]["booleanValue"].as_bool(),
             ban_until: fields["banUntil"]["integerValue"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
             rank: fields["rank"]["stringValue"].as_str().and_then(|text| serde_json::from_str(text).ok()),
-        })
+        };
+        self.moderation_cache.lock().unwrap().insert(key.to_owned(), (Instant::now(), moderation.clone()));
+        Ok(moderation)
     }
 
     pub async fn update_moderation(&self, key: &str, admin: Option<bool>, ban_until: Option<i64>, rank: Option<&crate::moderation::Rank>) -> Result<()> {
@@ -750,6 +824,7 @@ impl Accounts {
         }
         request.json(&json!({"fields": fields})).send().await
             .and_then(|response| response.error_for_status()).map_err(|_| error)?;
+        self.moderation_cache.lock().unwrap().remove(key);
         if let Some(admin) = admin {
             if let Some(email) = crate::moderation::email_from_key_for_index(key) {
                 let token = match self.bearer().await { Ok(token) => token, Err(_) => return Ok(()) };
@@ -859,6 +934,8 @@ impl Accounts {
             let mut version = None;
             let mut sequence = 0u64;
             while rx.changed().await.is_ok() {
+                // Coalesce rapid kills, deaths and rewards into one atomic commit.
+                tokio::time::sleep(Duration::from_secs(3)).await;
                 let next = rx.borrow_and_update().clone();
                 if prior == next {
                     continue;
@@ -930,8 +1007,8 @@ impl Accounts {
                     tokio::time::sleep(Duration::from_secs(delay)).await;
                     delay = (delay * 2).min(30);
                 }
+                service.stats_cache.lock().unwrap().insert(uid.clone(), (Instant::now(), next.clone()));
                 prior = next;
-                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         });
         tx

@@ -8,11 +8,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 const EVENTS: &str = "kbffaAnalytics";
-const GUESTS: &str = "kbffaGuests";
 const INDEX: &str = "index";
-const ALL: &str = "all";
 const FLUSH: Duration = Duration::from_secs(3);
-const STALE: Duration = Duration::from_secs(30);
+const STALE: Duration = Duration::from_secs(300);
 const WAIT: Duration = Duration::from_secs(3);
 const CHUNK_BYTES: usize = 600_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -109,10 +107,7 @@ async fn load_events(accounts: &Accounts) -> Option<Vec<String>> {
 }
 
 async fn load_guests(accounts: &Accounts) -> Option<HashMap<String, SavedStats>> {
-    match accounts.blob_get(GUESTS, ALL).await.ok()? {
-        Some(text) => serde_json::from_str(&text).ok(),
-        None => Some(HashMap::new()),
-    }
+    accounts.guest_stats_get().await.ok()
 }
 
 async fn register(accounts: &Accounts, id: &str) -> bool {
@@ -186,10 +181,7 @@ async fn flush_guests(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
         if changed.is_empty() {
             continue;
         }
-        let Some(mut all) = load_guests(&accounts).await else { continue };
-        all.extend(changed.iter().cloned());
-        let Ok(text) = serde_json::to_string(&all) else { continue };
-        if accounts.blob_put(GUESTS, ALL, &text).await.is_ok() {
+        if accounts.guest_stats_put(&changed).await.is_ok() {
             state.saved.extend(changed);
         }
     }
