@@ -1,5 +1,7 @@
 use super::*;
 
+const LEVEL_TWENTY_SEVEN_PULSE: u64 = (1 << 6) | (1 << 12) | (1 << 22) | (1 << 28);
+
 impl Mcf {
     fn state_of(&self, id: u16) -> Option<(String, Vec<(String, String)>)> {
         self.props.get(id as usize).cloned()
@@ -215,6 +217,7 @@ impl Mcf {
         self.step_plates(env);
         self.step_level_twenty_two_piston(env);
         self.step_level_twenty_seven_pistons(env);
+        self.step_level_twenty_seven_lamp(env);
         let now = self.tick;
         let released: Vec<(i32, i32, i32)> = self.pressed.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
         for (x, y, z) in released {
@@ -275,7 +278,7 @@ impl Mcf {
             }
             let extend = self.level_five_redstone & bit != 0;
             for (x, dx, facing) in [(-56, 1, "east"), (-48, -1, "west")] {
-                self.move_sticky_piston(env, (x, y, z), (dx, 0, 0), facing, extend);
+                self.move_sticky_piston(env, (x, y, z), (dx, 0, 0), facing, extend, None);
             }
         }
     }
@@ -287,7 +290,7 @@ impl Mcf {
         self.level_eleven_redstone = (previous << 1) | u64::from(powered);
         let delay = 1 << 24;
         if (previous ^ self.level_eleven_redstone) & delay != 0 {
-            self.move_sticky_piston(env, (57, 39, 877), (0, 1, 0), "up", self.level_eleven_redstone & delay != 0);
+            self.move_sticky_piston(env, (57, 39, 877), (0, 1, 0), "up", self.level_eleven_redstone & delay != 0, None);
         }
     }
 
@@ -300,7 +303,7 @@ impl Mcf {
         let delay = 1 << 18;
         if (previous ^ self.level_twenty_two_redstone) & delay != 0 {
             let extend = self.level_twenty_two_redstone & delay == 0;
-            self.move_sticky_piston(env, (-118, 51, 906), (1, 0, 0), "east", extend);
+            self.move_sticky_piston(env, (-118, 51, 906), (1, 0, 0), "east", extend, None);
         }
     }
 
@@ -310,13 +313,24 @@ impl Mcf {
         self.level_twenty_seven_redstone = (previous << 1) | u64::from(pressed);
         // Two pairs of parallel repeater paths stretch the plate's pulse.
         // The second and third pistons have another two and four redstone ticks of delay.
-        let paths = (1_u64 << 6) | (1 << 12) | (1 << 22) | (1 << 28);
         for (x, y, delay) in [(-4, 34, 0), (-3, 35, 4), (-2, 36, 8)] {
-            let paths = paths << delay;
+            let paths = LEVEL_TWENTY_SEVEN_PULSE << delay;
             let powered = self.level_twenty_seven_redstone & paths != 0;
             if powered != (previous & paths != 0) {
-                self.move_sticky_piston(env, (x, y, 890), (0, 0, 1), "south", powered);
+                self.move_sticky_piston(env, (x, y, 890), (0, 0, 1), "south", powered, None);
             }
+        }
+    }
+
+    fn step_level_twenty_seven_lamp(&mut self, env: &mut Env) {
+        let pressed = self.pressed_plates.contains_key(&(4, 38, 897));
+        let previous = self.level_twenty_seven_lamp_redstone;
+        self.level_twenty_seven_lamp_redstone = (previous << 1) | u64::from(pressed);
+        let powered = self.level_twenty_seven_lamp_redstone & LEVEL_TWENTY_SEVEN_PULSE != 0;
+        if powered != (previous & LEVEL_TWENTY_SEVEN_PULSE != 0) {
+            // The lamp moves beside a block already powered by a separate repeater.
+            let lamp = self.exact.get("redstone_lamp[lit=true]").copied();
+            self.move_sticky_piston(env, (4, 37, 903), (0, 0, -1), "north", powered, lamp);
         }
     }
 
@@ -327,7 +341,12 @@ impl Mcf {
         (dx, dy, dz): (i32, i32, i32),
         facing: &str,
         extend: bool,
+        extended_payload: Option<u16>,
     ) {
+        let base = env.world.get(x, y, z);
+        if !self.block_matches("sticky_piston", base) {
+            return;
+        }
         let Some(head) = self.block_id(&format!("piston_head[facing={facing},short=false,type=sticky]")) else { return };
         let near = (x + dx, y + dy, z + dz);
         let far = (x + 2 * dx, y + 2 * dy, z + 2 * dz);
@@ -338,12 +357,24 @@ impl Mcf {
         } else {
             self.orig_at(env.world, near.0, near.1, near.2)
         };
-        if block != original || block == 0 || env.world.get(to.0, to.1, to.2) != if extend { 0 } else { head } {
+        let extended_payload = extended_payload.unwrap_or(original);
+        let (expected, moved) = if extend { (original, extended_payload) } else { (extended_payload, original) };
+        if block != expected || original == 0 || env.world.get(to.0, to.1, to.2) != if extend { 0 } else { head } {
             return;
         }
-        self.set_block(env, to.0, to.1, to.2, block);
+        self.set_block(env, to.0, to.1, to.2, moved);
         self.set_block(env, from.0, from.1, from.2, if extend { head } else { 0 });
-        self.set_prop(env, x, y, z, "extended", if extend { "true" } else { "false" });
+        let state = if extend { "true" } else { "false" };
+        let next_base = self.with_prop(base, "extended", state).or_else(|| {
+            if extend {
+                self.exact.get(&format!("sticky_piston[extended=true,facing={facing}]")).copied()
+            } else {
+                Some(self.orig_at(env.world, x, y, z))
+            }
+        });
+        if let Some(next_base) = next_base {
+            self.set_block(env, x, y, z, next_base);
+        }
         if dy == 1 && extend {
             let top = (far.1 + 1) as f64;
             for p in env.players.values_mut().filter(|p| p.parkour && p.alive && !p.spectator) {
