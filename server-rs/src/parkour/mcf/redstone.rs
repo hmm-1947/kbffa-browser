@@ -213,6 +213,7 @@ impl Mcf {
         self.step_level_five_pistons(env);
         self.step_level_eleven_piston(env);
         self.step_plates(env);
+        self.step_level_twenty_two_piston(env);
         let now = self.tick;
         let released: Vec<(i32, i32, i32)> = self.pressed.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
         for (x, y, z) in released {
@@ -289,6 +290,19 @@ impl Mcf {
         }
     }
 
+    fn step_level_twenty_two_piston(&mut self, env: &mut Env) {
+        // The plate cuts power to the normally extended piston through two
+        // four-redstone-tick repeaters and an inverting redstone torch.
+        let pressed = self.pressed_plates.contains_key(&(-114, 52, 906));
+        let previous = self.level_twenty_two_redstone;
+        self.level_twenty_two_redstone = (previous << 1) | u32::from(pressed);
+        let delay = 1 << 18;
+        if (previous ^ self.level_twenty_two_redstone) & delay != 0 {
+            let extend = self.level_twenty_two_redstone & delay == 0;
+            self.move_sticky_piston(env, (-118, 51, 906), (1, 0, 0), "east", extend);
+        }
+    }
+
     fn move_sticky_piston(
         &mut self,
         env: &mut Env,
@@ -302,7 +316,11 @@ impl Mcf {
         let far = (x + 2 * dx, y + 2 * dy, z + 2 * dz);
         let (from, to) = if extend { (near, far) } else { (far, near) };
         let block = env.world.get(from.0, from.1, from.2);
-        let original = self.orig_at(env.world, near.0, near.1, near.2);
+        let original = if self.orig_at(env.world, near.0, near.1, near.2) == head {
+            self.orig_at(env.world, far.0, far.1, far.2)
+        } else {
+            self.orig_at(env.world, near.0, near.1, near.2)
+        };
         if block != original || block == 0 || env.world.get(to.0, to.1, to.2) != if extend { 0 } else { head } {
             return;
         }

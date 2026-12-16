@@ -2341,6 +2341,53 @@ mod tests {
     }
 
     #[test]
+    fn level_twenty_two_plate_opens_the_door_and_retracts_the_floor() {
+        let mut game = Game::new();
+        let id = game.add_player("HiddenRoomRunner".into());
+        game.command(id, "/parkour");
+        let (cover, closed) = game.parkour_env(|mcf, env| {
+            let cover = env.world.get(-116, 51, 906);
+            let closed = [52, 53].map(|y| env.world.get(-113, y, 906));
+            assert_eq!(Some(cover), mcf.block_id("spruce_planks"));
+            env.players.get_mut(&id).unwrap().pos = Vec3 { x: -113.5, y: 52.0, z: 906.5 };
+            mcf.step_triggers(env);
+            for (y, original) in [52, 53].into_iter().zip(closed) {
+                assert_ne!(env.world.get(-113, y, 906), original);
+            }
+            assert_eq!(env.world.get(-116, 51, 906), cover);
+            for _ in 0..18 {
+                mcf.tick += 1;
+                mcf.step_triggers(env);
+            }
+            assert_eq!(env.world.get(-116, 51, 906), 0);
+            assert_eq!(env.world.get(-117, 51, 906), cover);
+            assert_eq!(Some(env.world.get(-118, 51, 906)), mcf.block_id("sticky_piston[extended=false,facing=east]"));
+            (cover, closed)
+        });
+
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x: -115.5, y: 52.0, z: 906.5 };
+        player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        std::mem::swap(&mut game.world, &mut game.parkour);
+        for _ in 0..12 { game.mv(id); }
+        std::mem::swap(&mut game.world, &mut game.parkour);
+        assert!(game.players[&id].pos.y < 51.0, "player can drop into the room below");
+
+        game.parkour_env(|mcf, env| {
+            for _ in 0..40 {
+                mcf.tick += 1;
+                mcf.step_triggers(env);
+            }
+            for (y, original) in [52, 53].into_iter().zip(closed) {
+                assert_eq!(env.world.get(-113, y, 906), original);
+            }
+            assert_eq!(env.world.get(-116, 51, 906), cover);
+            assert_eq!(Some(env.world.get(-117, 51, 906)), mcf.block_id("piston_head[facing=east,short=false,type=sticky]"));
+            assert_eq!(Some(env.world.get(-118, 51, 906)), mcf.block_id("sticky_piston[extended=true,facing=east]"));
+        });
+    }
+
+    #[test]
     fn level_twenty_one_button_dispenses_a_ridable_cart_on_the_original_rails() {
         let mut game = Game::new();
         let id = game.add_player("CartRunner".into());
