@@ -1881,7 +1881,7 @@ async function main() {
   }
   const connect = () => {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const ws = new WebSocket(`${protocol}//${location.host}/ws`)
+    const ws = new WebSocket(`${protocol}//${location.host}/ws${window.DecompressionStream ? '?gz=1' : ''}`)
     let resumeThrough = 0
     socket = ws
     linkStarted = performance.now()
@@ -1906,7 +1906,7 @@ async function main() {
       else if (pendingJoin) sendAccountMessage(ws, pendingJoin)
       else requestProfile()
     })
-    ws.addEventListener('message', ({ data }) => {
+    const receive = data => {
       if (socket !== ws) return
       const message = JSON.parse(data)
       if (message.type === 'keepalive') return ws.send(JSON.stringify({ type: 'keepalive', id: message.id }))
@@ -2044,10 +2044,16 @@ async function main() {
           model.skinRevision = message.revision
         }
       }
+    }
+    let inbox = Promise.resolve()
+    ws.addEventListener('message', ({ data }) => {
+      inbox = inbox.then(async () => receive(typeof data === 'string' ? data
+        : await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).text()))
+        .catch(error => console.error(error))
     })
     ws.addEventListener('close', () => {
       clearTimeout(openTimer)
-      if (socket === ws) reconnect()
+      inbox = inbox.then(() => { if (socket === ws) reconnect() })
     })
   }
   const reconnect = () => {

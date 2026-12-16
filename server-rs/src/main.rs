@@ -190,7 +190,19 @@ impl Server {
     }
 }
 
-async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool, local_admin: bool, ip: String) {
+fn socket_message(text: &str, compress: bool) -> tokio_tungstenite::tungstenite::Message {
+    use std::io::Write;
+    use tokio_tungstenite::tungstenite::Message;
+    if compress && text.len() >= 1024 {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        if let Ok(bytes) = encoder.write_all(text.as_bytes()).and_then(|_| encoder.finish()) {
+            return Message::Binary(bytes);
+        }
+    }
+    Message::Text(text.to_owned())
+}
+
+async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool, local_admin: bool, ip: String, compress: bool) {
     let (mut write, mut read) = ws_stream.split();
     let conn_id = server.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel::<Arc<str>>(4);
@@ -198,7 +210,7 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
 
     let mut send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            let message = tokio_tungstenite::tungstenite::Message::Text(msg.as_ref().to_owned());
+            let message = socket_message(&msg, compress);
             if !matches!(tokio::time::timeout(std::time::Duration::from_secs(30), write.send(message)).await, Ok(Ok(()))) {
                 break;
             }
@@ -967,7 +979,7 @@ async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Res
                 // Release assets are fixed for the lifetime of a Vercel deployment.
                 builder = builder
                     .header("cache-control", "public, max-age=0, must-revalidate")
-                    .header("vercel-cdn-cache-control", "public, s-maxage=86400");
+                    .header("vercel-cdn-cache-control", "public, s-maxage=31536000");
                 if let Some(gzip) = bundled_gzip(&decoded) {
                     builder = builder.header("vary", "Accept-Encoding");
                     if accepts_gzip(req.headers()) {
@@ -982,7 +994,7 @@ async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Res
             }
             Ok(builder.body(Full::new(bytes)).unwrap())
         }
-        None => Ok(Response::builder().status(404).body(Full::new(Bytes::from("File not found"))).unwrap()),
+        None => Ok(Response::builder().status(404).header("vercel-cdn-cache-control", "public, s-maxage=3600").body(Full::new(Bytes::from("File not found"))).unwrap()),
     }
 }
 
@@ -1028,7 +1040,9 @@ fn urlencoding_decode(s: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let root = std::env::var_os("KBFFA_ROOT").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    });
     let stats = StatsStore::load(&root).await;
     stats.spawn_save_loop();
     analytics::init(&root);
@@ -1150,6 +1164,7 @@ async fn main() {
                     }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
                         let client_ip = admin::client_ip(req.headers(), peer.ip());
+                        let compress = req.uri().query() == Some("gz=1");
                         let lan_host = std::env::var("KBFFA_LAN_HOST").ok();
                         let Some(lan_guest_only) = websocket_access(req.headers(), peer.ip(), lan_host.as_deref()) else {
                             return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
@@ -1169,7 +1184,7 @@ async fn main() {
                                 let server = server.clone();
                                 tokio::spawn(async move {
                                     if let Ok(ws_stream) = ws_fut.await {
-                                        handle_ws(server, ws_stream, lan_guest_only, local_admin, client_ip).await;
+                                        handle_ws(server, ws_stream, lan_guest_only, local_admin, client_ip, compress).await;
                                     }
                                 });
                                 Ok::<_, std::io::Error>(response.map(|_| Full::new(Bytes::new())))
