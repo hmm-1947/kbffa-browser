@@ -111,14 +111,17 @@ impl Server {
 
     async fn detach(self: &Arc<Self>, conn_id: u64) {
         let token = {
+            // Joining also locks the game before the client registry.
+            let mut game = self.game.lock().await;
             let mut clients = self.clients.lock().await;
             let Some(mut session) = clients.remove(&conn_id) else { return; };
             if session.expires_at_ms.is_some_and(|expires| expires <= now_ms()) {
                 drop(clients);
+                drop(game);
                 self.remove_player(session.player_id).await;
                 return;
             }
-            if let Some(p) = self.game.lock().await.players.get_mut(&session.player_id) {
+            if let Some(p) = game.players.get_mut(&session.player_id) {
                 analytics::detached(session.player_id);
                 p.input = Default::default();
                 p.act = Default::default();
@@ -931,6 +934,38 @@ mod security_tests {
             assert_eq!(websocket_access(&headers, "127.0.0.1".parse().unwrap(), None).is_some(), allowed, "{host}: {origin:?}");
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn disconnect_waiting_for_game_does_not_block_the_client_registry() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut game = Game::new();
+    let player_id = game.add_player("DisconnectingPlayer".into());
+    let server = Arc::new(Server {
+        accounts: Arc::new(account::Accounts::new()),
+        stats: StatsStore::load(&root).await,
+        root,
+        game: Mutex::new(game),
+        moderation_gate: RwLock::new(()),
+        clients: Mutex::new(HashMap::from([(1, ClientSession {
+            player_id,
+            expires_at_ms: None,
+            next_parkour_sync_ms: 0,
+            resume_token: "test-session".into(),
+            detached_until: None,
+        })])),
+        outboxes: Mutex::new(HashMap::new()),
+        detached: Mutex::new(HashMap::new()),
+        next_conn_id: AtomicU64::new(2),
+    });
+    let game = server.game.lock().await;
+    let mut disconnect = std::pin::pin!(server.detach(1));
+    assert!(futures_util::poll!(&mut disconnect).is_pending());
+    assert!(server.clients.try_lock().is_ok());
+    drop(game);
+    disconnect.await;
+    assert_eq!(server.take_session("test-session").await.unwrap().player_id, player_id);
 }
 
 async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
