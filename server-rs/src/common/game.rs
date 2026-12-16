@@ -2341,6 +2341,35 @@ mod tests {
     }
 
     #[test]
+    fn level_twenty_seven_gold_plate_extends_and_resets_the_shroomlight_steps() {
+        let mut game = Game::new();
+        let id = game.add_player("ShroomlightRunner".into());
+        game.command(id, "/parkour");
+        game.parkour_env(|mcf, env| {
+            let light = mcf.block_id("shroomlight").unwrap();
+            let head = mcf.block_id("piston_head[facing=south,short=false,type=sticky]").unwrap();
+            let extended = mcf.block_id("sticky_piston[extended=true,facing=south]").unwrap();
+            let retracted = mcf.block_id("sticky_piston[extended=false,facing=south]").unwrap();
+            let pistons = [(-4, 34, 6), (-3, 35, 10), (-2, 36, 14)];
+
+            let player = env.players.get_mut(&id).unwrap();
+            player.pos = Vec3 { x: -6.5, y: 34.0, z: 893.5 };
+            mcf.step_triggers(env);
+            env.players.get_mut(&id).unwrap().pos.z = 894.5;
+            for elapsed in 0..=46 {
+                for (x, y, start) in pistons {
+                    let active = (start..start + 32).contains(&elapsed);
+                    assert_eq!(env.world.get(x, y, 890), if active { extended } else { retracted });
+                    assert_eq!(env.world.get(x, y, 891), if active { head } else { light });
+                    assert_eq!(env.world.get(x, y, 892), if active { light } else { 0 });
+                }
+                mcf.tick += 1;
+                mcf.step_triggers(env);
+            }
+        });
+    }
+
+    #[test]
     fn level_twenty_two_plate_opens_the_door_and_retracts_the_floor() {
         let mut game = Game::new();
         let id = game.add_player("HiddenRoomRunner".into());

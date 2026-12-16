@@ -613,6 +613,8 @@ async function main() {
 
   const handScene = new THREE.Scene()
   const handCamera = new THREE.PerspectiveCamera()
+  const unbobbedProjection = new M4()
+  const unbobbedProjectionInverse = new M4()
   const hand = new THREE.Group()
   hand.matrixAutoUpdate = false
   handScene.add(hand)
@@ -709,7 +711,20 @@ async function main() {
   })
 
   const armModel = chain(mt(-5 / 16, 2 / 16, 0), new M4().makeRotationZ(0.1), mrx(180), mt(-1 / 16, 2 / 16, 0), msc(2 / 1.8, 2 / 1.8, 2 / 1.8))
-  const handState = { tick: 0, h: 1, oh: 1, shown: undefined, bob: 0, oBob: 0, walk: 0, oWalk: 0, xb: 0, oxb: 0, yb: 0, oyb: 0, init: false }
+  const handState = { tick: 0, h: 1, oh: 1, shown: undefined, xb: 0, oxb: 0, yb: 0, oyb: 0, init: false }
+  const viewBob = { distance: 0, previousDistance: 0, amount: 0, previousAmount: 0 }
+  const bobTransform = (alpha) => {
+    if (!settings.viewBobbing || !started || !local.alive || local.spectator || !worldLoading.hidden) return null
+    const amount = lerp(viewBob.previousAmount, viewBob.amount, alpha)
+    if (amount < 0.0001) return null
+    const phase = -Math.PI * lerp(viewBob.previousDistance, viewBob.distance, alpha)
+    const sway = Math.sin(phase) * amount
+    return chain(
+      mt(sway * 0.5, -Math.abs(Math.cos(phase)) * amount, 0),
+      mrz(sway * 3),
+      mrx(Math.abs(Math.cos(phase - 0.2)) * amount * 5)
+    )
+  }
   const wrapDeg = (a) => ((((a + 180) % 360) + 360) % 360) - 180
   const handKey = () => {
     if (!local.alive) return null
@@ -799,24 +814,16 @@ async function main() {
       st.yb = yaw
     }
     st.oh = st.h
-    st.oBob = st.bob
-    st.oWalk = st.walk
     st.oxb = st.xb
     st.oyb = st.yb
     if (handGroup(st.shown) === handGroup(next)) st.shown = next
     const target = st.shown === next ? 1 : 0
     st.h += Math.max(-0.4, Math.min(0.4, target - st.h))
     if (st.h < 0.1) st.shown = next
-    // Authoritative position changes arrive in network-sized steps.  They are
-    // unsuitable for viewmodel bobbing and made held blocks look like they
-    // were vibrating.
-    const hd = online ? 0 : Math.hypot(local.pos.x - local.prev.x, local.pos.z - local.prev.z)
-    st.bob += ((local.onGround && local.alive ? Math.min(0.1, hd) : 0) - st.bob) * 0.4
-    st.walk += hd * 0.6
     st.xb += (pitch - st.xb) * 0.5
     st.yb += wrapDeg(yaw - st.yb) * 0.5
   }
-  const updateHand = (alpha) => {
+  const updateHand = (alpha, bob) => {
     const editorId = editorBlockId(local)
     if (editorId && editorId !== shownEditorBlock) {
       editorCube.geometry.dispose()
@@ -836,17 +843,10 @@ async function main() {
     const pi = Math.PI
     const handK = Math.tan(camera.fov * D2R / 2) / Math.tan(70 * D2R / 2)
     const invH = 1 - lerp(st.oh, st.h, alpha)
-    const bd = -lerp(st.oWalk, st.walk, alpha)
-    const bob = lerp(st.oBob, st.bob, alpha)
-    const m = chain(
-      msc(handK, handK, 1),
-      mt(Math.sin(bd * pi) * bob * 0.5, -Math.abs(Math.cos(bd * pi) * bob), 0),
-      mrz(Math.sin(bd * pi) * bob * 3),
-      mrx(Math.abs(Math.cos(bd * pi - 0.2) * bob) * 5),
-      mrx(((local.pitch / D2R) - lerp(st.oxb, st.xb, alpha)) * 0.1),
-      mry(wrapDeg(local.yaw / D2R - lerp(st.oyb, st.yb, alpha)) * 0.1),
-      msc(1, 1, 1)
-    )
+    const m = msc(handK, handK, 1)
+    if (bob) m.multiply(bob)
+    m.multiply(mrx(((local.pitch / D2R) - lerp(st.oxb, st.xb, alpha)) * 0.1))
+    m.multiply(mry(wrapDeg(local.yaw / D2R - lerp(st.oyb, st.yb, alpha)) * 0.1))
     const s = (clientAnimationTick + alpha - local.swingTick) / 6
     const a = s >= 0 && s < 1 ? s : 0
     const sq = Math.sqrt(a)
@@ -914,6 +914,7 @@ async function main() {
   const btnControlsDone = document.getElementById('btnControlsDone')
   const btnResetSettings = document.getElementById('btnResetSettings')
   const btnToggleSprint = document.getElementById('btnToggleSprint')
+  const btnViewBobbing = document.getElementById('btnViewBobbing')
   const btnGuiScale = document.getElementById('btnGuiScale')
   const sldSens = document.getElementById('sldSens')
   const sldFov = document.getElementById('sldFov')
@@ -3045,6 +3046,10 @@ async function main() {
     btnShowFps.setAttribute('aria-label', fpsLabel)
     btnShowFps.setAttribute('aria-pressed', String(settings.showFps))
     setPixelText(btnShowFps, fpsLabel, 2, '#e0e0e0')
+    const bobLabel = settings.viewBobbing ? 'View Bobbing: On' : 'View Bobbing: Off'
+    btnViewBobbing.setAttribute('aria-label', bobLabel)
+    btnViewBobbing.setAttribute('aria-pressed', String(settings.viewBobbing))
+    setPixelText(btnViewBobbing, bobLabel, 2, '#e0e0e0')
     setPixelText(btnToggleSprint, 'Sprint: ' + (settings.toggleSprint ? 'Toggle' : 'Hold'), 2, '#e0e0e0')
     setPixelText(btnGuiScale, 'GUI Scale: ' + (settings.guiScale === 0 ? 'Auto' : settings.guiScale), 2, '#e0e0e0')
     sldSens.querySelector('.mc-slider-fill').style.setProperty('--p', settings.mouseSens / 200)
@@ -3065,6 +3070,11 @@ async function main() {
   })
   btnShowFps.addEventListener('click', () => {
     settings.showFps = !settings.showFps
+    saveSettings()
+    refreshOptionsUI()
+  })
+  btnViewBobbing.addEventListener('click', () => {
+    settings.viewBobbing = !settings.viewBobbing
     saveSettings()
     refreshOptionsUI()
   })
@@ -3925,7 +3935,8 @@ async function main() {
       camera.fov = fov
       camera.updateProjectionMatrix()
     }
-    updateHand(alpha, dt)
+    const bob = bobTransform(alpha)
+    updateHand(alpha, bob)
     localModel.group.visible = started && local.alive && !local.spectator && perspective !== 0
     const d = local.look()
     if (localModel.group.visible) {
@@ -3976,7 +3987,19 @@ async function main() {
       director.reset()
       qInit = false
     }
+    // Apply bob only to the rendered view. Camera position, aiming and the
+    // projection passed to the separately animated hand remain independent.
+    if (bob) {
+      unbobbedProjection.copy(camera.projectionMatrix)
+      unbobbedProjectionInverse.copy(camera.projectionMatrixInverse)
+      camera.projectionMatrix.multiply(bob)
+      camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
+    }
     renderer.render(scene, camera)
+    if (bob) {
+      camera.projectionMatrix.copy(unbobbedProjection)
+      camera.projectionMatrixInverse.copy(unbobbedProjectionInverse)
+    }
     if (loadingDestination && receivedMapSnapshot && activeServer === loadingDestination) {
       if (game.map?.parkour && !parkour.fullSyncReady) {
         const now = performance.now()
@@ -4036,6 +4059,8 @@ async function main() {
     while (acc >= 50) {
       const rec = pollInput()
       if (rec.fwd || rec.strafe || rec.jump || rec.sneak || local.act.useHeld) lastActivity = now
+      const beforeX = local.pos.x
+      const beforeZ = local.pos.z
       clientAnimationTick++
       if (!online) game.update()
       else {
@@ -4048,6 +4073,16 @@ async function main() {
         const drawRate = arenaEvent?.kind === 'rapidDraw' ? 2 : 1
         visualBowTicks = selected?.type === 'bow' && local.act.useHeld ? Math.max(0, visualBowTicks + drawRate) : -1
       }
+      // Sample the local simulation between network snapshots, so reconciliation
+      // corrections cannot make the rendered view jerk.
+      const distance = Math.hypot(local.pos.x - beforeX, local.pos.z - beforeZ)
+      const grounded = started && worldLoading.hidden && local.alive && local.onGround
+        && !local.spectator && !local.flying && !local.minecart && !rec.swim
+      const stride = grounded && distance < 1 ? distance : 0
+      viewBob.previousDistance = viewBob.distance
+      viewBob.previousAmount = viewBob.amount
+      viewBob.distance += stride * 0.6
+      viewBob.amount = lerp(viewBob.amount, Math.min(0.1, stride), 0.4)
       if (hurtCam.time > 0) hurtCam.time--
       fovModOld = fovMod
       fovMod += ((local.sprinting ? 1.15 : 1) - fovMod) * 0.5

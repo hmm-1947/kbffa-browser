@@ -214,6 +214,7 @@ impl Mcf {
         self.step_level_eleven_piston(env);
         self.step_plates(env);
         self.step_level_twenty_two_piston(env);
+        self.step_level_twenty_seven_pistons(env);
         let now = self.tick;
         let released: Vec<(i32, i32, i32)> = self.pressed.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
         for (x, y, z) in released {
@@ -300,6 +301,22 @@ impl Mcf {
         if (previous ^ self.level_twenty_two_redstone) & delay != 0 {
             let extend = self.level_twenty_two_redstone & delay == 0;
             self.move_sticky_piston(env, (-118, 51, 906), (1, 0, 0), "east", extend);
+        }
+    }
+
+    fn step_level_twenty_seven_pistons(&mut self, env: &mut Env) {
+        let pressed = self.pressed_plates.contains_key(&(-7, 34, 893));
+        let previous = self.level_twenty_seven_redstone;
+        self.level_twenty_seven_redstone = (previous << 1) | u64::from(pressed);
+        // Two pairs of parallel repeater paths stretch the plate's pulse.
+        // The second and third pistons have another two and four redstone ticks of delay.
+        let paths = (1_u64 << 6) | (1 << 12) | (1 << 22) | (1 << 28);
+        for (x, y, delay) in [(-4, 34, 0), (-3, 35, 4), (-2, 36, 8)] {
+            let paths = paths << delay;
+            let powered = self.level_twenty_seven_redstone & paths != 0;
+            if powered != (previous & paths != 0) {
+                self.move_sticky_piston(env, (x, y, 890), (0, 0, 1), "south", powered);
+            }
         }
     }
 

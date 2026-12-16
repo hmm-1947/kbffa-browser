@@ -40,6 +40,9 @@ for (const l of lines) {
 }
 
 const have = new Set(meta.palette)
+// Level 27's retracted pistons have no extended states in the saved map.
+specs.add('sticky_piston[extended=true,facing=south]')
+specs.add('piston_head[facing=south,short=false,type=sticky]')
 let added = 0
 for (const s of specs) {
   if (s[0] === '#') continue
