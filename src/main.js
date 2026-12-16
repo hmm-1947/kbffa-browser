@@ -1879,9 +1879,29 @@ async function main() {
     const delay = Number.isFinite(expiresAt) ? Math.max(1000, expiresAt - Date.now() - 240000) : 15000
     renewSessionTimer = setTimeout(() => renewSession(ws), delay)
   }
+  const openInflate = (ws, receive) => {
+    const stream = new DecompressionStream('gzip')
+    const reader = stream.readable.pipeThrough(new TextDecoderStream()).getReader()
+    const read = async () => {
+      let buffer = ''
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) return
+        const lines = (buffer + value).split('\n')
+        buffer = lines.pop()
+        for (const line of lines) {
+          try { receive(line) } catch (error) { console.error(error) }
+        }
+      }
+    }
+    read().catch(() => { if (socket === ws) reconnect() })
+    return stream.writable.getWriter()
+  }
   const connect = () => {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const ws = new WebSocket(`${protocol}//${location.host}/ws${window.DecompressionStream ? '?gz=1' : ''}`)
+    const ws = new WebSocket(`${protocol}//${location.host}/ws${window.DecompressionStream ? '?z=2' : ''}`)
+    ws.binaryType = 'arraybuffer'
+    let inflate
     let resumeThrough = 0
     socket = ws
     linkStarted = performance.now()
@@ -2045,15 +2065,17 @@ async function main() {
         }
       }
     }
-    let inbox = Promise.resolve()
     ws.addEventListener('message', ({ data }) => {
-      inbox = inbox.then(async () => receive(typeof data === 'string' ? data
-        : await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).text()))
-        .catch(error => console.error(error))
+      if (typeof data === 'string') return receive(data)
+      inflate ??= openInflate(ws, receive)
+      inflate.write(data).catch(() => {})
     })
     ws.addEventListener('close', () => {
       clearTimeout(openTimer)
-      inbox = inbox.then(() => { if (socket === ws) reconnect() })
+      setTimeout(() => {
+        inflate?.close().catch(() => {})
+        if (socket === ws) reconnect()
+      }, 100)
     })
   }
   const reconnect = () => {

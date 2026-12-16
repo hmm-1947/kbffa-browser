@@ -190,16 +190,14 @@ impl Server {
     }
 }
 
-fn socket_message(text: &str, compress: bool) -> tokio_tungstenite::tungstenite::Message {
+fn socket_message(text: &str, encoder: Option<&mut flate2::write::GzEncoder<Vec<u8>>>) -> Option<tokio_tungstenite::tungstenite::Message> {
     use std::io::Write;
     use tokio_tungstenite::tungstenite::Message;
-    if compress && text.len() >= 1024 {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        if let Ok(bytes) = encoder.write_all(text.as_bytes()).and_then(|_| encoder.finish()) {
-            return Message::Binary(bytes);
-        }
-    }
-    Message::Text(text.to_owned())
+    let Some(encoder) = encoder else { return Some(Message::Text(text.to_owned())); };
+    encoder.write_all(text.as_bytes()).ok()?;
+    encoder.write_all(b"\n").ok()?;
+    encoder.flush().ok()?;
+    Some(Message::Binary(std::mem::take(encoder.get_mut())))
 }
 
 async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>, lan_guest_only: bool, local_admin: bool, ip: String, compress: bool) {
@@ -209,8 +207,9 @@ async fn handle_ws(server: Arc<Server>, ws_stream: tokio_tungstenite::WebSocketS
     server.outboxes.lock().await.insert(conn_id, tx.clone());
 
     let mut send_task = tokio::spawn(async move {
+        let mut encoder = compress.then(|| flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
         while let Some(msg) = rx.recv().await {
-            let message = socket_message(&msg, compress);
+            let Some(message) = socket_message(&msg, encoder.as_mut()) else { break; };
             if !matches!(tokio::time::timeout(std::time::Duration::from_secs(30), write.send(message)).await, Ok(Ok(()))) {
                 break;
             }
@@ -1164,7 +1163,7 @@ async fn main() {
                     }
                     if req.uri().path() == "/ws" && hyper_tungstenite::is_upgrade_request(&req) {
                         let client_ip = admin::client_ip(req.headers(), peer.ip());
-                        let compress = req.uri().query() == Some("gz=1");
+                        let compress = req.uri().query() == Some("z=2");
                         let lan_host = std::env::var("KBFFA_LAN_HOST").ok();
                         let Some(lan_guest_only) = websocket_access(req.headers(), peer.ip(), lan_host.as_deref()) else {
                             return Ok(Response::builder().status(403).body(Full::new(Bytes::new())).unwrap());
