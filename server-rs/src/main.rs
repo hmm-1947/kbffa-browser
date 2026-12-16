@@ -502,10 +502,10 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
         let _moderation = server.moderation_gate.read().await;
         let key = moderation::key(account.as_deref()
 , guest_stats_key.as_deref());
-        let signed_data = async {
+        let account_stats = async {
             match account.as_deref() {
-                Some(uid) => tokio::try_join!(server.accounts.load(uid), server.accounts.parkour_save(&progress_key)),
-                None => Ok((SavedStats::default(), None)),
+                Some(uid) => server.accounts.load(uid).await,
+                None => Ok(SavedStats::default()),
             }
         };
         let guest_name_registered = async {
@@ -513,8 +513,11 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             let alias = m["name"].as_str().unwrap_or("");
             matches!(server.accounts.name_owner(alias).await, Ok(Some(_)))
         };
-        let (state, signed_data, guest_name_registered) =
-            tokio::join!(server.accounts.moderation(&key), signed_data, guest_name_registered);
+        let player_data = async {
+            tokio::try_join!(account_stats, server.accounts.parkour_save(&progress_key))
+        };
+        let (state, player_data, guest_name_registered) =
+            tokio::join!(server.accounts.moderation(&key), player_data, guest_name_registered);
         if guest_name_registered {
             return send_error(tx, "That name is registered. Sign in or choose a different guest name.").await;
         }
@@ -533,7 +536,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 },
             _ => local_admin,
         };
-        let cloud = match signed_data {
+        let cloud = match player_data {
             Ok((stats, cloud)) => { saved = stats; cloud }
             Err(error) => return send_error(tx, error).await,
         };
@@ -561,7 +564,7 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 saved = server.stats.data.lock().await.get(key).cloned().unwrap_or_default();
             }
             let id = g.add_player(name.clone());
-            let writer = (account.is_some() && !server.accounts.uses_local_storage())
+            let writer = (!server.accounts.uses_local_storage())
                 .then(|| server.accounts.parkour_writer(progress_key.clone()));
             {
                 let mut store = g.progress.lock().unwrap();

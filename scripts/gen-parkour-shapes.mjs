@@ -50,6 +50,10 @@ const shapeOf = (s) => {
   if (/_carpet$/.test(n)) return [[0, 0, 0, 1, 0.0625, 1]]
   if (n === 'ladder' || n === 'scaffolding') return []
   if (!s.solid) return []
+  // Mushroom models are individual faces, but the blocks collide as full cubes.
+  if (n === 'red_mushroom_block' || n === 'brown_mushroom_block' || n === 'mushroom_stem') {
+    return [[0, 0, 0, 1, 1, 1]]
+  }
   if (!s.models || !s.models.length) return [[0, 0, 0, 1, 1, 1]]
   const out = []
   for (const m of s.models) {

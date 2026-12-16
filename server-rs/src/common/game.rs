@@ -2111,6 +2111,25 @@ mod tests {
     }
 
     #[test]
+    fn parkour_player_lands_on_mushroom_caps_and_stems() {
+        let mut game = Game::new();
+        let id = game.add_player("MushroomRunner".into());
+        game.command(id, "/parkour");
+        std::mem::swap(&mut game.world, &mut game.parkour);
+
+        for (x, y, z) in [(25.5, 54.0, 975.5), (25.5, 55.0, 978.5), (2.5, 52.0, 910.5)] {
+            let player = game.players.get_mut(&id).unwrap();
+            player.pos = Vec3 { x, y: y + 2.0, z };
+            player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+            player.on_ground = false;
+            for _ in 0..25 { game.mv(id); }
+            let player = &game.players[&id];
+            assert!(player.on_ground, "did not land at ({x}, {y}, {z})");
+            assert!((player.pos.y - y).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn parkour_rejoin_restores_logout_position_checkpoint_and_level() {
         let mut game = Game::new();
         let id = game.add_player("Runner".into());
