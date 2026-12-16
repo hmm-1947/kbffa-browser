@@ -944,7 +944,8 @@ async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Res
         || (decoded.starts_with("admin/") && !admin_host && !local_host) {
         return Ok(Response::builder().status(404).body(Full::new(Bytes::new())).unwrap());
     }
-    let bytes = if cfg!(debug_assertions) || std::env::var_os("VERCEL").is_none() {
+    let use_disk = cfg!(debug_assertions) || std::env::var_os("VERCEL").is_none();
+    let bytes = if use_disk {
         let file = if decoded == "index.html" || decoded.starts_with("src/") {
             root.join(&decoded)
         } else {
@@ -958,14 +959,45 @@ async fn serve_static(root: PathBuf, req: Request<hyper::body::Incoming>) -> Res
         Some(bytes) => {
             let mime = mime_guess::from_path(&decoded).first_or_octet_stream();
             let mut builder = Response::builder().status(200).header("content-type", mime.to_string());
+            let mut bytes = bytes;
             if decoded.starts_with("admin/") {
                 builder = builder.header("cache-control", "no-store").header("x-frame-options", "DENY")
                     .header("x-content-type-options", "nosniff").header("referrer-policy", "no-referrer");
+            } else if !use_disk && matches!(*req.method(), hyper::Method::GET | hyper::Method::HEAD) {
+                // Release assets are fixed for the lifetime of a Vercel deployment.
+                builder = builder
+                    .header("cache-control", "public, max-age=0, must-revalidate")
+                    .header("vercel-cdn-cache-control", "public, s-maxage=86400");
+                if let Some(gzip) = bundled_gzip(&decoded) {
+                    builder = builder.header("vary", "Accept-Encoding");
+                    if accepts_gzip(req.headers()) {
+                        builder = builder.header("content-encoding", "gzip");
+                        bytes = Bytes::from_static(gzip);
+                    }
+                }
+            }
+            builder = builder.header("content-length", bytes.len());
+            if req.method() == hyper::Method::HEAD {
+                bytes = Bytes::new();
             }
             Ok(builder.body(Full::new(bytes)).unwrap())
         }
         None => Ok(Response::builder().status(404).body(Full::new(Bytes::from("File not found"))).unwrap()),
     }
+}
+
+fn accepts_gzip(headers: &hyper::HeaderMap) -> bool {
+    headers.get_all(hyper::header::ACCEPT_ENCODING).iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|entry| {
+            let (coding, weight) = entry.split_once(';').unwrap_or((entry, "q=1"));
+            coding.trim().eq_ignore_ascii_case("gzip")
+                && weight.trim().split_once('=').is_some_and(|(key, value)| {
+                    key.trim().eq_ignore_ascii_case("q")
+                        && value.trim().parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
+                })
+        })
 }
 
 fn percent_decode(s: &str) -> String {

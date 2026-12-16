@@ -1,6 +1,7 @@
 // Arena runs contain a little-endian length and a block ID.
-export async function loadArena(slug, name, { x = 0.5, y = 101, z = 0.5 } = {}) {
-  const response = await fetch(`/maps/${slug}.bin`, { cache: 'no-store' })
+export async function loadArena(slug, name, { x = 0.5, y = 101, z = 0.5 } = {}, version = null) {
+  const query = version === null ? '' : `?v=${encodeURIComponent(version)}`
+  const response = await fetch(`/maps/${slug}.bin${query}`)
   if (!response.ok) throw new Error(`Could not load ${name}`)
   const runs = new DataView(await response.arrayBuffer())
   return {

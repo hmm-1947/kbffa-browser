@@ -66,15 +66,15 @@ const lerpAngle = (a, b, t) => {
 }
 
 async function main() {
-  const loadArenas = async () => [nik, ...await Promise.all([
-    loadArena('red-desert', 'Red Desert'),
-    loadArena('kb-space', 'KB Space'),
-    loadArena('kb-mushroom', 'KB Mushroom'),
-    loadArena('ocean-works', 'Ocean Works', { y: 126 }),
-    loadArena('speedway', 'Speedway'),
-    loadArena('halloween', 'Halloween', { y: 138 }),
-    loadArena('turtle-isles', 'Turtle Isles', { y: 138 }),
-    loadArena('terracotta-isles', 'Terracotta Isles', { x: 2.5, y: 151, z: -7.5 })
+  const loadArenas = async (version = null) => [nik, ...await Promise.all([
+    loadArena('red-desert', 'Red Desert', undefined, version),
+    loadArena('kb-space', 'KB Space', undefined, version),
+    loadArena('kb-mushroom', 'KB Mushroom', undefined, version),
+    loadArena('ocean-works', 'Ocean Works', { y: 126 }, version),
+    loadArena('speedway', 'Speedway', undefined, version),
+    loadArena('halloween', 'Halloween', { y: 138 }, version),
+    loadArena('turtle-isles', 'Turtle Isles', { y: 138 }, version),
+    loadArena('terracotta-isles', 'Terracotta Isles', { x: 2.5, y: 151, z: -7.5 }, version)
   ])]
   let [arenas] = await Promise.all([loadArenas(), loadTextures()])
   applyLoadout()
@@ -1671,7 +1671,7 @@ async function main() {
   const ensureArenaAssets = () => {
     if (arenaLoading || performance.now() < arenaRetryAt || arenaAssetVersion === serverArenaVersion) return
     const version = serverArenaVersion
-    arenaLoading = loadArenas().then(freshArenas => {
+    arenaLoading = loadArenas(version).then(freshArenas => {
       arenas = freshArenas
       arenaAssetVersion = version
     }).catch(error => {
