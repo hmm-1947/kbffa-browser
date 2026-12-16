@@ -498,7 +498,6 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
             };
             (alias.to_owned(), format!("{namespace}-token-{token}"), None, Some(format!("{namespace}:{token}")))
         };
-        cloud::ready().await;
         if guest_stats_key.is_some() && !cloud::guests_ready().await {
             return send_error(tx, "Guest stats are temporarily unavailable. Try again shortly.").await;
         }

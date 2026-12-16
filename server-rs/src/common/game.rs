@@ -2353,8 +2353,11 @@ mod tests {
             let extended = mcf.block_id("sticky_piston[extended=true,facing=north]").unwrap();
             assert_ne!(lamp, lit_lamp);
             let shroomlight = env.world.get(-4, 34, 891);
+            let closed = [41, 42].map(|y| env.world.get(-3, y, 907));
             env.players.get_mut(&id).unwrap().pos = Vec3 { x: 4.5, y: 38.0, z: 897.5 };
             mcf.step_triggers(env);
+            let open = [41, 42].map(|y| env.world.get(-3, y, 907));
+            for (closed, open) in closed.into_iter().zip(open) { assert_ne!(closed, open); }
             env.players.get_mut(&id).unwrap().pos.z = 896.5;
 
             for elapsed in 0..=39 {
@@ -2363,6 +2366,7 @@ mod tests {
                 assert_eq!(env.world.get(4, 37, 902), if active { head } else { lamp });
                 assert_eq!(env.world.get(4, 37, 901), if active { lit_lamp } else { 0 });
                 assert_eq!(env.world.get(-4, 34, 891), shroomlight);
+                assert_eq!([41, 42].map(|y| env.world.get(-3, y, 907)), open);
                 mcf.tick += 1;
                 mcf.step_triggers(env);
             }

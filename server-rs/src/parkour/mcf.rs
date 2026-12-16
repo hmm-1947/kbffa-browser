@@ -16,8 +16,11 @@ pub struct CmdBlock {
     pub z: i32,
     pub command: String,
     pub auto: bool,
-    pub repeating: bool,
     pub triggers: Vec<(i32, i32, i32)>,
+}
+
+impl CmdBlock {
+    fn pos(&self) -> (i32, i32, i32) { (self.x, self.y, self.z) }
 }
 
 pub fn parse_snbt(s: &str) -> Value {
@@ -361,6 +364,10 @@ pub struct Mcf {
     budget: i32,
     ret: Option<i32>,
     pub cmdblocks: Vec<CmdBlock>,
+    cmdblock_at: HashMap<(i32, i32, i32), usize>,
+    cmdblock_success: Vec<i32>,
+    cmdblock_pending: HashMap<usize, bool>,
+    latched_plate_doors: HashMap<(i32, i32, i32), Vec<(i32, i32, i32)>>,
     depth: u32,
     args: Option<Value>,
     pub storage: HashMap<String, Value>,
@@ -403,17 +410,20 @@ fn parse_state(spec: &str) -> (String, Vec<(String, String)>) {
 
 impl Mcf {
     pub fn new(packs: &Value, meta: &Value, state: &Value, orig: Vec<u16>) -> Mcf {
-        let enabled = ["main", "time", "random", "menu"];
         let mut funcs = HashMap::new();
         let mut block_tags = HashMap::new();
         let mut tick_funcs = Vec::new();
         let mut load_funcs = Vec::new();
         if let Some(obj) = packs.as_object() {
-            for (path, content) in obj {
-                let parts: Vec<&str> = path.split('/').collect();
-                if parts.is_empty() || !enabled.contains(&parts[0]) {
-                    continue;
-                }
+            let mut files: Vec<_> = obj.iter().collect();
+            if let Some(enabled) = meta["enabledDatapacks"].as_array() {
+                let ranks: HashMap<_, _> = enabled.iter().filter_map(Value::as_str)
+                    .enumerate().map(|(i, name)| (name, i)).collect();
+                let rank = |path: &str| path.split_once('/').and_then(|(pack, _)| ranks.get(pack)).copied();
+                files.retain(|(path, _)| rank(path).is_some());
+                files.sort_by_key(|(path, _)| rank(path));
+            }
+            for (path, content) in files {
                 let text = content.as_str().unwrap_or("");
                 if let Some(rest) = path.split("/data/").nth(1) {
                     let (ns, tail) = rest.split_once('/').unwrap_or(("", rest));
@@ -430,11 +440,13 @@ impl Mcf {
                         block_tags.insert(format!("{}:{}", ns, f), vals);
                     } else if ns == "minecraft" && (tail == "tags/function/tick.json" || tail == "tags/function/load.json") {
                         let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-                        let vals: Vec<String> = v["values"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-                        if tail.contains("tick") {
-                            tick_funcs.extend(vals);
-                        } else {
-                            load_funcs.extend(vals);
+                        let funcs = if tail.contains("tick") { &mut tick_funcs } else { &mut load_funcs };
+                        if v["replace"] == true { funcs.clear(); }
+                        for entry in v["values"].as_array().into_iter().flatten() {
+                            if let Some(name) = entry.as_str().or_else(|| entry["id"].as_str()) {
+                                let name = name.to_owned();
+                                if !funcs.contains(&name) { funcs.push(name); }
+                            }
                         }
                     }
                 }
@@ -487,9 +499,33 @@ impl Mcf {
                     z: n(&c["z"]),
                     command: c["c"].as_str().unwrap_or("").trim_start_matches('/').to_string(),
                     auto: c["auto"].as_i64().unwrap_or(0) == 1,
-                    repeating: c["kind"].as_str().unwrap_or("").starts_with("repeating"),
                     triggers: c["triggers"].as_array().map(|a| a.iter().map(|t| (n(&t[0]), n(&t[1]), n(&t[2]))).collect()).unwrap_or_default(),
                 });
+            }
+        }
+        let mut cmdblock_at: HashMap<_, _> = cmdblocks.iter().enumerate().map(|(i, c)| (c.pos(), i)).collect();
+        for block in meta["blockEntities"].as_array().into_iter().flatten() {
+            if block["id"].as_str() != Some("minecraft:command_block") { continue; }
+            let (Some(x), Some(y), Some(z)) = (block["x"].as_i64(), block["y"].as_i64(), block["z"].as_i64()) else { continue };
+            let pos = (x as i32, y as i32, z as i32);
+            if cmdblock_at.contains_key(&pos) { continue; }
+            cmdblock_at.insert(pos, cmdblocks.len());
+            cmdblocks.push(CmdBlock {
+                x: pos.0, y: pos.1, z: pos.2,
+                command: block["Command"].as_str().unwrap_or("").trim_start_matches('/').to_string(),
+                auto: block["auto"].as_i64() == Some(1) || block["auto"].as_bool() == Some(true),
+                triggers: Vec::new(),
+            });
+        }
+        let cmdblock_success = vec![0; cmdblocks.len()];
+        let mut latched_plate_doors: HashMap<_, Vec<_>> = HashMap::new();
+        let position = |value: &Value| -> Option<(i32, i32, i32)> {
+            let [x, y, z] = value.as_array()?.as_slice() else { return None };
+            Some((x.as_i64()?.try_into().ok()?, y.as_i64()?.try_into().ok()?, z.as_i64()?.try_into().ok()?))
+        };
+        for link in meta["latchedPlateDoors"].as_array().into_iter().flatten() {
+            if let (Some(plate), Some(door)) = (position(&link["plate"]), position(&link["door"])) {
+                latched_plate_doors.entry(plate).or_default().push(door);
             }
         }
         let mut storage = HashMap::new();
@@ -541,6 +577,10 @@ impl Mcf {
             budget: 0,
             ret: None,
             cmdblocks,
+            cmdblock_at,
+            cmdblock_success,
+            cmdblock_pending: HashMap::new(),
+            latched_plate_doors,
             rng: 0x9E3779B97F4A7C15,
             pressed_plates: HashMap::new(),
         }

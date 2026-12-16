@@ -1,10 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
-import { readRegion, chunkSections } from './anvil.mjs'
+import { parseNbt, readRegion, chunkSections } from './anvil.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const src = path.resolve(process.argv[2] || path.join(here, '..', '.pkimport', 'Parkour Paradise 3'))
+const bundledWorld = path.resolve(here, '..', '.pkimport', 'Parkour Paradise 3')
+const src = path.resolve(process.argv[2] || bundledWorld)
+const bundled = src === bundledWorld
 const outDir = path.resolve(here, '..', 'public', 'maps')
 const MIN = [-288, 0, 752]
 const MAX = [159, 207, 1183]
@@ -75,7 +78,11 @@ const bin = Buffer.alloc((runs.length / 2) * 6)
 for (let i = 0, o = 0; i < runs.length; i += 2, o += 6) { bin.writeUInt32LE(runs[i], o); bin.writeUInt16LE(runs[i + 1], o + 4) }
 fs.mkdirSync(outDir, { recursive: true })
 fs.writeFileSync(path.join(outDir, 'parkour.bin'), bin)
-fs.writeFileSync(path.join(outDir, 'parkour.json'), JSON.stringify({ name: 'Parkour Paradise 3', min: MIN, size: [SX, SY, SZ], spawn: { x: -33.5, y: 131, z: 766.5 }, palette, blockEntities, entities }))
+const level = parseNbt(gunzipSync(fs.readFileSync(path.join(src, 'level.dat')))).Data
+const enabledDatapacks = bundled ? ['main', 'menu', 'random', 'time']
+  : level?.DataPacks?.Enabled?.filter(name => name.startsWith('file/')).map(name => name.slice(5))
+const latchedPlateDoors = bundled ? [{ plate: [4, 38, 897], door: [-3, 41, 907] }] : undefined
+fs.writeFileSync(path.join(outDir, 'parkour.json'), JSON.stringify({ name: path.basename(src), min: MIN, size: [SX, SY, SZ], spawn: { x: -33.5, y: 131, z: 766.5 }, palette, blockEntities, entities, enabledDatapacks, latchedPlateDoors }))
 const dp = path.join(src, 'datapacks')
 const fns = {}
 const walk = (d) => {
@@ -88,12 +95,14 @@ const walk = (d) => {
 if (fs.existsSync(dp)) walk(dp)
 const timerFunctions = 'time/data/time/function/'
 const timerLoad = 'time/data/minecraft/tags/function/load.json'
-if (fns[timerLoad]) fns[timerLoad] = fns[timerLoad].replace(/,\s*"time:tick_5"/, '')
-for (const key of Object.keys(fns)) {
-  if (key.startsWith(timerFunctions + 'afk/') || key === timerFunctions + 'tick_5.mcfunction') {
-    delete fns[key]
-  } else if (key.startsWith(timerFunctions)) {
-    fns[key] = fns[key].replaceAll(',tag=!afk', '')
+if (bundled) {
+  if (fns[timerLoad]) fns[timerLoad] = fns[timerLoad].replace(/,\s*"time:tick_5"/, '')
+  for (const key of Object.keys(fns)) {
+    if (key.startsWith(timerFunctions + 'afk/') || key === timerFunctions + 'tick_5.mcfunction') {
+      delete fns[key]
+    } else if (key.startsWith(timerFunctions)) {
+      fns[key] = fns[key].replaceAll(',tag=!afk', '')
+    }
   }
 }
 fs.writeFileSync(path.join(outDir, 'parkour-datapacks.json'), JSON.stringify(fns))

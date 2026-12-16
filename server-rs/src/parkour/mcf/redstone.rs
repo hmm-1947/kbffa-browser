@@ -2,6 +2,64 @@ use super::*;
 
 const LEVEL_TWENTY_SEVEN_PULSE: u64 = (1 << 6) | (1 << 12) | (1 << 22) | (1 << 28);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandBlockMode { Impulse, Repeat, Chain }
+
+#[derive(Clone, Copy)]
+struct CommandBlockState {
+    mode: CommandBlockMode,
+    direction: (i32, i32, i32),
+    yaw: f64,
+    conditional: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn imported_command_blocks_follow_chain_direction_and_conditions() {
+        let blocks = [
+            (1, 1, 1, "function imported:begin", 0),
+            (2, 1, 1, "scoreboard players add #runner test 10", 1),
+            (3, 1, 1, "execute if block 0 1 1 air run scoreboard players add #runner test 10000", 1),
+            (4, 1, 1, "scoreboard players add #runner test 10000", 1),
+            (5, 1, 1, "scoreboard players add #runner test 100", 1),
+            (5, 1, 2, "scoreboard players add #runner test 1000", 1),
+            (1, 1, 4, "scoreboard players add #repeat test 1", 1),
+        ].map(|(x,y,z,command,auto)| json!({
+            "id": "minecraft:command_block", "x":x, "y":y, "z":z, "Command":command, "auto":auto
+        }));
+        let meta = json!({"palette": [
+            "minecraft:air", "minecraft:redstone_block", "minecraft:command_block[facing=east]",
+            "minecraft:chain_command_block[conditional=true,facing=east]",
+            "minecraft:chain_command_block[facing=east]", "minecraft:chain_command_block[facing=south]",
+            "minecraft:chain_command_block[conditional=true,facing=south]", "minecraft:repeating_command_block"
+        ], "blockEntities":blocks, "enabledDatapacks":["base", "custom"]});
+        let packs = json!({
+            "base/data/imported/function/begin.mcfunction": "scoreboard players add #runner test 10000",
+            "custom/data/imported/function/begin.mcfunction": "scoreboard players add #runner test 1",
+            "disabled/data/imported/function/begin.mcfunction": "scoreboard players add #runner test 10000"
+        });
+        let mut world = World::sized(8, 4, 8, 0, 0, 0);
+        for (x, z, id) in [(0,1,1),(1,1,2),(2,1,3),(3,1,4),(4,1,3),(5,1,5),(5,2,6),(1,4,7)] {
+            world.set(x, 1, z, id);
+        }
+        let mut mcf = Mcf::new(&packs, &meta, &Value::Null, world.data.clone());
+        let mut players = HashMap::new();
+        let mut events = Vec::new();
+        let mut env = Env { players: &mut players, world: &mut world, events: &mut events };
+        mcf.run_tick(&mut env);
+        assert_eq!(mcf.score("test", "#runner"), None);
+        mcf.run_tick(&mut env);
+        assert_eq!(mcf.score("test", "#runner"), Some(1111));
+        mcf.run_tick(&mut env);
+        assert_eq!(mcf.score("test", "#runner"), Some(1111));
+        assert_eq!(mcf.score("test", "#repeat"), Some(2));
+    }
+}
+
 impl Mcf {
     fn state_of(&self, id: u16) -> Option<(String, Vec<(String, String)>)> {
         self.props.get(id as usize).cloned()
@@ -199,6 +257,13 @@ impl Mcf {
                 for door in self.plate_doors(env, pos) {
                     self.set_door(env, door, true);
                 }
+                if let Some(doors) = self.latched_plate_doors.get(&pos).cloned() {
+                    for (x, y, z) in doors {
+                        if self.block_matches("iron_door[half=lower]", env.world.get(x, y, z)) {
+                            self.set_door(env, (x, y, z), true);
+                        }
+                    }
+                }
             }
         }
         let released: Vec<(i32, i32, i32)> = self.pressed_plates.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
@@ -232,21 +297,93 @@ impl Mcf {
                 }
             }
         }
+        self.step_command_blocks(env);
+        self.step_level_fifteen_doors(env);
+    }
+
+    fn command_block_state(&self, env: &Env, (x, y, z): (i32, i32, i32)) -> Option<CommandBlockState> {
+        let (name, props) = self.props.get(env.world.get(x, y, z) as usize)?;
+        let mode = match name.as_str() {
+            "command_block" => CommandBlockMode::Impulse,
+            "repeating_command_block" => CommandBlockMode::Repeat,
+            "chain_command_block" => CommandBlockMode::Chain,
+            _ => return None,
+        };
+        let prop = |key| props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let (direction, yaw) = match prop("facing") {
+            Some("south") => ((0, 0, 1), 0.0),
+            Some("west") => ((-1, 0, 0), 90.0),
+            Some("east") => ((1, 0, 0), -90.0),
+            Some("up") => ((0, 1, 0), 0.0),
+            Some("down") => ((0, -1, 0), 0.0),
+            _ => ((0, 0, -1), 180.0),
+        };
+        Some(CommandBlockState { mode, direction, yaw, conditional: prop("conditional") == Some("true") })
+    }
+
+    fn command_block_condition(&self, env: &Env, (x, y, z): (i32, i32, i32), state: CommandBlockState) -> bool {
+        let (dx, dy, dz) = state.direction;
+        let behind = (x - dx, y - dy, z - dz);
+        !state.conditional || (self.command_block_state(env, behind).is_some()
+            && self.cmdblock_at.get(&behind).is_some_and(|&i| self.cmdblock_success[i] > 0))
+    }
+
+    fn run_command_block(&mut self, env: &mut Env, i: usize, state: CommandBlockState) {
+        let (x, y, z) = self.cmdblocks[i].pos();
+        let command = self.cmdblocks[i].command.clone();
+        let mut ctx = Ctx::at((x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5));
+        ctx.rot.0 = state.yaw;
+        self.cmdblock_success[i] = self.line(env, &command, &ctx).max(0);
+    }
+
+    fn step_command_blocks(&mut self, env: &mut Env) {
+        let mut visited = HashSet::new();
         for i in 0..self.cmdblocks.len() {
-            let c = self.cmdblocks[i].clone();
-            let on = c.auto || self.powered_at(env, c.x, c.y, c.z, &c.triggers);
-            let was = self.powered.contains(&i);
-            if on {
-                self.powered.insert(i);
-            } else {
+            let pos = self.cmdblocks[i].pos();
+            let due = self.cmdblock_pending.remove(&i);
+            let Some(state) = self.command_block_state(env, pos) else {
                 self.powered.remove(&i);
+                self.cmdblock_success[i] = 0;
+                continue;
+            };
+            if state.mode == CommandBlockMode::Chain { continue; }
+            let c = &self.cmdblocks[i];
+            let on = c.auto || self.powered_at(env, c.x, c.y, c.z, &c.triggers);
+            let was = if on { !self.powered.insert(i) } else { self.powered.remove(&i) };
+            if on && (state.mode == CommandBlockMode::Repeat || !was) {
+                self.cmdblock_pending.insert(i, self.command_block_condition(env, pos, state));
             }
-            if on && (c.repeating || !was) {
-                let ctx = Ctx::at((c.x as f64 + 0.5, c.y as f64 + 0.5, c.z as f64 + 0.5));
-                self.line(env, &c.command, &ctx);
+            match due {
+                Some(true) => {
+                    self.run_command_block(env, i, state);
+                    self.run_command_chain(env, pos, state.direction, &mut visited);
+                }
+                Some(false) => self.cmdblock_success[i] = 0,
+                None => {}
             }
         }
-        self.step_level_fifteen_doors(env);
+    }
+
+    fn run_command_chain(
+        &mut self, env: &mut Env, mut pos: (i32, i32, i32),
+        mut direction: (i32, i32, i32), visited: &mut HashSet<usize>,
+    ) {
+        for _ in 0..65536 {
+            pos = (pos.0 + direction.0, pos.1 + direction.1, pos.2 + direction.2);
+            let Some(&i) = self.cmdblock_at.get(&pos) else { break };
+            let Some(state) = self.command_block_state(env, pos) else { break };
+            if state.mode != CommandBlockMode::Chain { break; }
+            let c = &self.cmdblocks[i];
+            if c.auto || self.powered_at(env, c.x, c.y, c.z, &c.triggers) {
+                if self.command_block_condition(env, pos, state) {
+                    if !visited.insert(i) { break; }
+                    self.run_command_block(env, i, state);
+                } else {
+                    self.cmdblock_success[i] = 0;
+                }
+            }
+            direction = state.direction;
+        }
     }
 
     fn step_level_fifteen_doors(&mut self, env: &mut Env) {

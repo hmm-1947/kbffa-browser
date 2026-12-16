@@ -446,6 +446,11 @@ impl Accounts {
                 Ok(response) => {
                     let status = response.status();
                     eprintln!("firestore read {collection}: {status}");
+                    if status == StatusCode::TOO_MANY_REQUESTS && response.json::<Value>().await.ok()
+                        .is_some_and(|body| body["error"]["message"] == "Quota exceeded.")
+                    {
+                        return Err(error);
+                    }
                     if status == StatusCode::UNAUTHORIZED && !refreshed && attempt < retry_delays.len() {
                         {
                             let mut cached = self.token.lock().await;
@@ -815,14 +820,24 @@ impl Accounts {
         let (tx, mut rx) = watch::channel(None);
         let service = self.clone();
         tokio::spawn(async move {
+            let checkpoint = |save: &crate::progress::Saved| (save.spawn, save.scores.get("level").copied());
+            let mut last_checkpoint = None;
             while rx.changed().await.is_ok() {
-                // Coalesce movement updates. Closing the session wakes the writer for its final save.
-                let _ = tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|_| false)).await;
+                // Save new checkpoints promptly and batch ordinary movement.
+                // Closing the session wakes the writer for its final save.
+                let _ = tokio::time::timeout(Duration::from_secs(20), rx.wait_for(|save| {
+                    save.as_ref().is_some_and(|save| Some(checkpoint(save)) != last_checkpoint)
+                })).await;
+                let mut delay = 3;
                 loop {
                     let latest = rx.borrow_and_update().clone();
                     let Some(saved) = latest else { break };
-                    if service.write_parkour(&key, &saved).await.is_ok() { break; }
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    if service.write_parkour(&key, &saved).await.is_ok() {
+                        last_checkpoint = Some(checkpoint(&saved));
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(60);
                 }
             }
         });

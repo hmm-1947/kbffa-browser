@@ -20,12 +20,12 @@ const HOUR_MS: i64 = 3_600_000;
 #[derive(Default)]
 struct State {
     loaded: Option<Instant>,
-    flushing: bool,
 }
 
 #[derive(Default)]
 struct GuestState {
     loaded: Option<Instant>,
+    failed_at: Option<Instant>,
     saved: HashMap<String, SavedStats>,
 }
 
@@ -34,7 +34,9 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static GUEST_STATE: OnceLock<Mutex<GuestState>> = OnceLock::new();
 
 pub fn start(accounts: Arc<Accounts>, stats: Arc<StatsStore>) {
-    let _ = CONTEXT.set((accounts, stats));
+    if CONTEXT.set((accounts.clone(), stats)).is_ok() {
+        tokio::spawn(flush_events(accounts));
+    }
 }
 
 pub async fn ready() {
@@ -57,10 +59,6 @@ fn state() -> &'static Mutex<State> {
 
 async fn refresh_events(accounts: Arc<Accounts>) {
     let mut state = state().lock().await;
-    if !state.flushing {
-        state.flushing = true;
-        tokio::spawn(flush_events(accounts.clone()));
-    }
     if state.loaded.is_some_and(|at| at.elapsed() < STALE) {
         return;
     }
@@ -76,7 +74,14 @@ async fn refresh_guests() -> bool {
     if state.loaded.is_some_and(|at| at.elapsed() < STALE) {
         return true;
     }
-    let Some(guests) = load_guests(accounts).await else { return false };
+    if state.failed_at.is_some_and(|at| at.elapsed() < STALE) {
+        return false;
+    }
+    let Some(guests) = load_guests(accounts).await else {
+        state.failed_at = Some(Instant::now());
+        return false;
+    };
+    state.failed_at = None;
     let mut data = stats.data.lock().await;
     for (key, value) in guests {
         if data.get(&key).is_none_or(|local| state.saved.get(&key) == Some(local)) {
