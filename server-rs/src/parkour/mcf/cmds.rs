@@ -340,9 +340,9 @@ impl Mcf {
                 let name = g(1);
                 if let Some(tag) = name.strip_prefix('#') {
                     let list = if tag.ends_with("tick") { self.tick_funcs.clone() } else { Vec::new() };
-                    let mut sum = 0;
+                    let mut sum = 0_i32;
                     for f in list {
-                        sum += self.call(env, &f, ctx);
+                        sum = sum.wrapping_add(self.call(env, &f, ctx));
                     }
                     return sum;
                 }

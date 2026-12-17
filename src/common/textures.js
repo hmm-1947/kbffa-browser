@@ -155,27 +155,40 @@ export function buildAtlas() {
       const context = strip.getContext('2d')
       context.imageSmoothingEnabled = level > 0
       return {
-        context, size,
-        source: new THREE.CanvasTexture(strip),
-        destination: new THREE.Vector2(column * size, mip.height - (row + 1) * size)
+        context, size, strip,
+        x: column * size,
+        y: mip.height - (row + 1) * size,
       }
     })
     strips.push({ frames, levels })
     i = end
   }
   const animate = (renderer, frame) => {
-    for (const { frames, levels } of strips) {
-      for (let level = 0; level < levels.length; level++) {
-        const { context, size, source, destination } = levels[level]
-        context.clearRect(0, 0, source.image.width, size)
-        for (let i = 0; i < frames.length; i++) {
-          const image = frames[i]
-          const w = image.width
-          const row = frame % frameCount(image)
-          context.drawImage(image, 0, row * w, w, w, i * size, 0, size, size)
+    if (!strips.length) return
+    renderer.initTexture(texture)
+    const gl = renderer.getContext()
+    // Upload each whole strip. Three.js restores its unpack offsets after any
+    // partial uploads, so these copies can use the default zero offsets.
+    renderer.state.bindTexture(gl.TEXTURE_2D, renderer.properties.get(texture).__webglTexture)
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, texture.flipY)
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, texture.premultiplyAlpha)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, texture.unpackAlignment)
+    try {
+      for (const { frames, levels } of strips) {
+        for (let level = 0; level < levels.length; level++) {
+          const { context, size, strip, x, y } = levels[level]
+          context.clearRect(0, 0, strip.width, size)
+          for (let i = 0; i < frames.length; i++) {
+            const image = frames[i]
+            const w = image.width
+            const row = frame % frameCount(image)
+            context.drawImage(image, 0, row * w, w, w, i * size, 0, size, size)
+          }
+          gl.texSubImage2D(gl.TEXTURE_2D, level, x, y, gl.RGBA, gl.UNSIGNED_BYTE, strip)
         }
-        renderer.copyTextureToTexture(source, texture, null, destination, level)
       }
+    } finally {
+      renderer.state.unbindTexture()
     }
   }
   return { texture, uv: (n) => map[n], animate }

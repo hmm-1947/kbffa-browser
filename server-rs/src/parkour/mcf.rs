@@ -378,7 +378,7 @@ pub struct Mcf {
     level_twenty_two_redstone: u32,
     level_twenty_seven_redstone: u64,
     level_twenty_seven_lamp_redstone: u64,
-    level_twenty_one_cart: Option<minecart::TrackCart>,
+    track_carts: [Option<minecart::TrackCart>; 2],
     pressed_plates: HashMap<(i32, i32, i32), i64>,
     rng: u64,
 }
@@ -564,7 +564,7 @@ impl Mcf {
             level_twenty_two_redstone: 0,
             level_twenty_seven_redstone: 0,
             level_twenty_seven_lamp_redstone: 0,
-            level_twenty_one_cart: None,
+            track_carts: [None, None],
             tick: 0,
             loaded: false,
             changes: Vec::new(),

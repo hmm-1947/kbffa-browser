@@ -1,61 +1,80 @@
 import { BLOCK_DEFS } from './blocks.js'
 
 export const OPACITY = new Uint8Array(65536).fill(15)
+export const EMISSION = new Uint8Array(65536)
 OPACITY[0] = 0
 for (let id = 1; id < BLOCK_DEFS.length; id++) {
   const name = BLOCK_DEFS[id]?.name
   if (!name) continue
+  if (name === 'lava') EMISSION[id] = 15
   if (name.endsWith('_leaves') || name === 'ice') OPACITY[id] = 1
   else if (name === 'glass') OPACITY[id] = 0
 }
 
 export class SkyLight {
-  constructor(world) {
+  constructor(world, blockSources = null) {
     this.w = world
     this.sx = world.sx
     this.sy = world.sy
     this.sz = world.sz
     this.sxz = world.sx * world.sz
     this.data = new Uint8Array(world.data.length)
-    this.build()
+    this.blockLight = blockSources !== null
+    if (this.blockLight) {
+      for (const i of blockSources) this.data[i] = EMISSION[world.data[i]]
+      this.spread(blockSources, null)
+      return
+    }
+    const sources = []
+    this.build(sources)
+    this.lava = sources.length ? new SkyLight(world, sources) : null
     world.light = this
-    world.onSet = (x, y, z, o, n) => this.update(x, y, z, o, n)
+    world.onSet = (x, y, z, o, n) => {
+      this.update(x, y, z, o, n)
+      if (!this.lava && EMISSION[n]) this.lava = new SkyLight(world, [])
+      this.lava?.update(x, y, z, o, n)
+    }
   }
 
   get(x, y, z) {
+    if (this.w.fullBright) return 15
     if (y >= this.sy) return 15
     if (y < 0) return 0
     const ix = x + this.w.ox
     const iz = z + this.w.oz
     if (ix < 0 || ix >= this.sx || iz < 0 || iz >= this.sz) return 15
-    return this.data[(y * this.sz + iz) * this.sx + ix]
+    const i = (y * this.sz + iz) * this.sx + ix
+    return this.lava ? Math.max(this.data[i], this.lava.data[i]) : this.data[i]
   }
 
   candidate(i, x, y, z) {
     const blocks = this.w.data
     const light = this.data
+    const emission = this.blockLight ? EMISSION[blocks[i]] : 0
+    if (emission) return emission
     const o = OPACITY[blocks[i]]
     if (o >= 15) return 0
     const d = o > 1 ? o : 1
     let best = 0
     let v
-    if (y === this.sy - 1) best = o === 0 ? 15 : 15 - d
+    const outside = this.blockLight ? 0 : 15
+    if (y === this.sy - 1) best = Math.max(0, outside - (o === 0 ? 0 : d))
     else {
       const la = light[i + this.sxz]
-      v = la === 15 && o === 0 ? 15 : la - d
+      v = !this.blockLight && la === 15 && o === 0 ? 15 : la - d
       if (v > best) best = v
     }
     if (y > 0) {
       v = light[i - this.sxz] - d
       if (v > best) best = v
     }
-    v = (x > 0 ? light[i - 1] : 15) - d
+    v = (x > 0 ? light[i - 1] : outside) - d
     if (v > best) best = v
-    v = (x < this.sx - 1 ? light[i + 1] : 15) - d
+    v = (x < this.sx - 1 ? light[i + 1] : outside) - d
     if (v > best) best = v
-    v = (z > 0 ? light[i - this.sx] : 15) - d
+    v = (z > 0 ? light[i - this.sx] : outside) - d
     if (v > best) best = v
-    v = (z < this.sz - 1 ? light[i + this.sx] : 15) - d
+    v = (z < this.sz - 1 ? light[i + this.sx] : outside) - d
     if (v > best) best = v
     return best
   }
@@ -67,7 +86,7 @@ export class SkyLight {
     const push = (j, l, down) => {
       const o = OPACITY[blocks[j]]
       if (o >= 15) return
-      const nl = down && l === 15 && o === 0 ? 15 : l - (o > 1 ? o : 1)
+      const nl = !this.blockLight && down && l === 15 && o === 0 ? 15 : l - (o > 1 ? o : 1)
       if (nl > light[j]) {
         light[j] = nl
         q.push(j)
@@ -90,7 +109,7 @@ export class SkyLight {
     }
   }
 
-  build() {
+  build(sources) {
     const { sx, sy, sz, sxz } = this
     const light = this.data
     const blocks = this.w.data
@@ -99,6 +118,7 @@ export class SkyLight {
         let l = 15
         for (let y = sy - 1; y >= 0; y--) {
           const i = y * sxz + z * sx + x
+          if (EMISSION[blocks[i]]) sources.push(i)
           const o = OPACITY[blocks[i]]
           if (o >= 15) l = 0
           else if (o > 0) l = Math.max(0, l - o)
@@ -140,7 +160,7 @@ export class SkyLight {
   }
 
   update(x, y, z, oldId, newId) {
-    if (OPACITY[oldId] === OPACITY[newId]) return
+    if (OPACITY[oldId] === OPACITY[newId] && (!this.blockLight || EMISSION[oldId] === EMISSION[newId])) return
     const { sx, sy, sz, sxz } = this
     const light = this.data
     const blocks = this.w.data
@@ -168,7 +188,7 @@ export class SkyLight {
         else { if (jy === sy - 1) continue; k = j + sxz }
         const lk = light[k]
         if (lk === 0) continue
-        if (lk < lj || (n === 4 && lj === 15 && lk === 15 && OPACITY[blocks[k]] === 0)) {
+        if (lk < lj || (!this.blockLight && n === 4 && lj === 15 && lk === 15 && OPACITY[blocks[k]] === 0)) {
           light[k] = 0
           rq.push(k)
           rl.push(lk)

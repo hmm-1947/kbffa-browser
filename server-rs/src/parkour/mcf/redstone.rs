@@ -98,9 +98,7 @@ impl Mcf {
             let time = if name.contains("stone") { 20 } else { 30 };
             self.pressed.insert((x, y, z), self.tick + time);
             self.set_prop(env, x, y, z, "powered", "true");
-            if (x, y, z) == (-136, 56, 904) {
-                self.dispense_level_twenty_one_cart(env);
-            }
+            self.dispense_track_cart(env, (x, y, z));
             for door in self.button_doors(env, (x, y, z)) {
                 self.set_door(env, door, true);
             }
@@ -282,6 +280,8 @@ impl Mcf {
         self.step_plates(env);
         self.step_level_twenty_two_piston(env);
         self.step_level_twenty_seven_pistons(env);
+        self.step_level_twenty_nine_pistons(env);
+        self.step_level_thirty_four_pistons(env);
         self.step_level_twenty_seven_lamp(env);
         let now = self.tick;
         let released: Vec<(i32, i32, i32)> = self.pressed.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
@@ -468,6 +468,24 @@ impl Mcf {
             // The lamp moves beside a block already powered by a separate repeater.
             let lamp = self.exact.get("redstone_lamp[lit=true]").copied();
             self.move_sticky_piston(env, (4, 37, 903), (0, 0, -1), "north", powered, lamp);
+        }
+    }
+
+    fn step_level_twenty_nine_pistons(&mut self, env: &mut Env) {
+        // The level timer replaces the redstone block with stone while the lever is on.
+        let extend = self.block_matches("stone", env.world.get(45, 37, 890));
+        for x in [45, 46] {
+            for z in [893, 894] {
+                self.move_sticky_piston(env, (x, 39, z), (0, 1, 0), "up", extend, None);
+            }
+        }
+    }
+
+    fn step_level_thirty_four_pistons(&mut self, env: &mut Env) {
+        // The plate cuts power to the torch holding the two passage blocks out.
+        let extend = !self.pressed_plates.contains_key(&(-10, 42, 927));
+        for y in [42, 43] {
+            self.move_sticky_piston(env, (-9, y, 929), (0, 0, -1), "north", extend, None);
         }
     }
 

@@ -1,7 +1,7 @@
 import { CONFIG as C, inAdZone } from './config.js'
 import { World, SCAFFOLDING } from './world.js'
 import { BLOCK_DEFS, ID } from './blocks.js'
-import { moveEntity, playerBox, overlapsSolid } from './physics.js'
+import { lowPassage, moveEntity, playerBox, overlapsSolid } from './physics.js'
 import { raycastBlocks, rayBox } from './raycast.js'
 import { Player } from './player.js'
 
@@ -223,6 +223,7 @@ export class Game {
     const inp = p.input
     const v = p.vel
     p.sneaking = inp.sneak
+    if (!this.map?.parkour || p.creative || p.spectator || p.minecart) p.swimming = false
     if (p.hurtTime > 0) p.hurtTime--
     if (p.hurtAnim > 0) p.hurtAnim--
     if (p.spectator) {
@@ -280,8 +281,18 @@ export class Game {
     const fluid = w.fluidFlags(p.pos)
     const inWater = (fluid & 2) !== 0
     const inLava = (fluid & 4) !== 0
-    const swimming = this.map?.parkour && inWater && !inLava && inp.swim && !p.creative
-    if (inWater) p.sneaking = false
+    const wasSwimming = p.swimming
+    p.swimming = false
+    if (this.map?.parkour && !p.creative && !inLava) {
+      let entering = false
+      if (inp.fwd > 0) {
+        const ahead = { x: p.pos.x - Math.sin(p.yaw) * 0.45, y: p.pos.y, z: p.pos.z + Math.cos(p.yaw) * 0.45 }
+        entering = (inWater || (w.fluidFlags(ahead) & 6) === 2) && lowPassage(w, ahead)
+      }
+      p.swimming = (inWater && inp.swim) || entering || (wasSwimming && lowPassage(w, p.pos))
+    }
+    const swimming = p.swimming && inWater
+    if (inWater || p.swimming) p.sneaking = false
     const scaffolding = (w.flagsAt(bx, Math.floor(p.pos.y), bz) & SCAFFOLDING) !== 0
     const climbing = scaffolding || ((flFeet | flBody) & 1) !== 0
     const inWeb = ((flFeet | flBody) & 256) !== 0

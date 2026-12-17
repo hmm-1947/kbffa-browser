@@ -200,7 +200,7 @@ impl Mcf {
                     let at = t[i] == "at";
                     let Some(sel) = t.get(i + 1) else { return 0 };
                     let refs = self.select(env, &ctx, sel);
-                    let mut sum = 0;
+                    let mut sum = 0_i32;
                     for r in refs {
                         let mut c = ctx.clone();
                         if at {
@@ -213,7 +213,7 @@ impl Mcf {
                         } else {
                             c.ent = Some(r);
                         }
-                        sum += self.exec(env, &t[i + 2..], c);
+                        sum = sum.wrapping_add(self.exec(env, &t[i + 2..], c));
                     }
                     return sum;
                 }
@@ -221,12 +221,12 @@ impl Mcf {
                     if t.get(i + 1).map(|s| s.as_str()) == Some("as") {
                         let Some(sel) = t.get(i + 2) else { return 0 };
                         let refs = self.select(env, &ctx, sel);
-                        let mut sum = 0;
+                        let mut sum = 0_i32;
                         for r in refs {
                             if let Some((p, _)) = self.pos_rot(env, r) {
                                 let mut c = ctx.clone();
                                 c.pos = p;
-                                sum += self.exec(env, &t[i + 3..], c);
+                                sum = sum.wrapping_add(self.exec(env, &t[i + 3..], c));
                             }
                         }
                         return sum;
@@ -244,12 +244,12 @@ impl Mcf {
                     if t.get(i + 1).map(|s| s.as_str()) == Some("as") {
                         let Some(sel) = t.get(i + 2) else { return 0 };
                         let refs = self.select(env, &ctx, sel);
-                        let mut sum = 0;
+                        let mut sum = 0_i32;
                         for r in refs {
                             if let Some((_, rot)) = self.pos_rot(env, r) {
                                 let mut c = ctx.clone();
                                 c.rot = rot;
-                                sum += self.exec(env, &t[i + 3..], c);
+                                sum = sum.wrapping_add(self.exec(env, &t[i + 3..], c));
                             }
                         }
                         return sum;
@@ -264,12 +264,12 @@ impl Mcf {
                         let Some(sel) = t.get(i + 2) else { return 0 };
                         let eyes = t.get(i + 3).map(|s| s.as_str()) == Some("eyes");
                         let refs = self.select(env, &ctx, sel);
-                        let mut sum = 0;
+                        let mut sum = 0_i32;
                         for r in refs {
                             if let Some((p, _)) = self.pos_rot(env, r) {
                                 let mut c = ctx.clone();
                                 c.rot = face(ctx.pos, (p.0, p.1 + if eyes { 1.62 } else { 0.0 }, p.2));
-                                sum += self.exec(env, &t[i + 4..], c);
+                                sum = sum.wrapping_add(self.exec(env, &t[i + 4..], c));
                             }
                         }
                         return sum;
@@ -537,6 +537,7 @@ impl Mcf {
         let Some(p) = env.players.get_mut(&id) else { return };
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.minecart = None;
+        p.swimming = false;
         p.pos.x = pos.0;
         p.pos.y = pos.1;
         p.pos.z = pos.2;
@@ -593,7 +594,7 @@ impl Mcf {
             self.call(env, &f, &ctx);
         }
         self.step_entities(env);
-        self.step_level_twenty_one_cart(env);
+        self.step_track_carts(env);
         self.step_triggers(env);
     }
 

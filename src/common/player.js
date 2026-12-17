@@ -14,6 +14,7 @@ export class Player {
     this.prevPitch = 0
     this.onGround = false
     this.hCollide = false
+    this.swimming = false
     this.sprinting = false
     this.wantSprint = false
     this.sneaking = false
@@ -57,8 +58,12 @@ export class Player {
     return e ? e[2] : null
   }
 
+  eyeHeight() {
+    return this.minecart ? 1.2 : this.swimming ? 0.4 : this.sneaking ? 1.54 : 1.62
+  }
+
   eye() {
-    return { x: this.pos.x, y: this.pos.y + (this.minecart ? 1.2 : this.sneaking ? 1.54 : 1.62), z: this.pos.z }
+    return { x: this.pos.x, y: this.pos.y + this.eyeHeight(), z: this.pos.z }
   }
 
   look() {

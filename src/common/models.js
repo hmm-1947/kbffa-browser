@@ -131,6 +131,8 @@ export function buildPlayerModel(skin) {
   const mat = hurtable(new THREE.MeshBasicMaterial({ map: skin, vertexColors: true }))
   const overlay = hurtable(skinOverlay(skin))
   const group = new THREE.Group()
+  const pose = new THREE.Group()
+  group.add(pose)
   const mk = (w, h, d, u, v, outerU, outerV, x, y, z, oy, inflate = 0.5) => {
     const pivot = new THREE.Group()
     pivot.position.set(x * s, y * s, z * s)
@@ -138,7 +140,7 @@ export function buildPlayerModel(skin) {
     m.position.y = oy * s
     m.add(new THREE.Mesh(part(w, h, d, outerU, outerV, s, 64, inflate), overlay))
     pivot.add(m)
-    group.add(pivot)
+    pose.add(pivot)
     return pivot
   }
   const head = mk(8, 8, 8, 0, 0, 32, 0, 0, 24, 0, 4, 1)
@@ -152,5 +154,5 @@ export function buildPlayerModel(skin) {
   armL.children[0].position.x = s
   const legR = mk(4, 12, 4, 0, 16, 0, 32, -2, 12, 0, -6)
   const legL = mk(4, 12, 4, 16, 48, 0, 48, 2, 12, 0, -6)
-  return { group, head, body, armR, armL, legR, legL, mat, overlay, walk: 0, amp: 0, lx: 0, lz: 0, scale: s }
+  return { group, pose, head, body, armR, armL, legR, legL, mat, overlay, walk: 0, amp: 0, lx: 0, lz: 0, scale: s }
 }

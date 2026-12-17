@@ -6,8 +6,33 @@ use std::collections::VecDeque;
 type Cell = (i32, i32, i32);
 type RailEnd = (i32, i32, i32); // X direction, rise, Z direction
 
-const DISPENSER: Cell = (-136, 55, 905);
-const END_RAIL: Cell = (-138, 58, 906);
+struct CartRoute {
+    button: Cell,
+    dispenser: Cell,
+    start: Cell,
+    entry: RailEnd,
+    end: Cell,
+    exit: Vec3,
+}
+
+const ROUTES: [CartRoute; 2] = [
+    CartRoute {
+        button: (-136, 56, 904),
+        dispenser: (-136, 55, 905),
+        start: (-136, 55, 904),
+        entry: (-1, 0, 0),
+        end: (-138, 58, 906),
+        exit: Vec3 { x: -137.5, y: 59.0, z: 907.5 },
+    },
+    CartRoute {
+        button: (47, 58, 907),
+        dispenser: (48, 57, 907),
+        start: (47, 57, 907),
+        entry: (1, 0, 0),
+        end: (32, 59, 907),
+        exit: Vec3 { x: 32.5, y: 59.0625, z: 907.5 },
+    },
+];
 const RAIL_HEIGHT: f64 = 0.0625;
 const SEAT_HEIGHT: f64 = 0.18;
 
@@ -144,9 +169,9 @@ impl Mcf {
         ))
     }
 
-    fn level_twenty_one_track(&self, world: &World, start: Cell) -> Option<VecDeque<TrackSegment>> {
-        let mut cell = start;
-        let mut entry = (-1, 0, 0); // The solid stop west of the dispenser's launch rail.
+    fn cart_track(&self, world: &World, route: &CartRoute) -> Option<VecDeque<TrackSegment>> {
+        let mut cell = route.start;
+        let mut entry = route.entry;
         let mut track = VecDeque::new();
         let mut visited = HashSet::new();
         while visited.insert(cell) {
@@ -162,9 +187,9 @@ impl Mcf {
                     y: f64::from(y + rise) + RAIL_HEIGHT,
                     z: f64::from(z) + 0.5 + f64::from(dz) * 0.5,
                 },
-                powered,
+                powered: powered || (route.button == (47, 58, 907) && matches!(cell, (46 | 47, 57, 907))),
             });
-            if cell == END_RAIL {
+            if cell == route.end {
                 return Some(track);
             }
             let (next, next_entry) = [y + rise, y + rise - 1].into_iter().find_map(|next_y| {
@@ -179,31 +204,35 @@ impl Mcf {
         None
     }
 
-    pub(super) fn dispense_level_twenty_one_cart(&mut self, env: &mut Env) {
-        if self.level_twenty_one_cart.is_some() {
+    pub(super) fn dispense_track_cart(&mut self, env: &mut Env, button: Cell) {
+        let Some((index, route)) = ROUTES.iter().enumerate().find(|(_, route)| route.button == button) else {
+            return;
+        };
+        if self.track_carts[index].is_some() {
             return;
         }
-        let (x, y, z) = DISPENSER;
+        let (x, y, z) = route.dispenser;
         if !self.block_matches("dispenser", env.world.get(x, y, z)) {
             return;
         }
-        let Some(segments) = self.level_twenty_one_track(env.world, (x, y, z - 1)) else {
+        let Some(segments) = self.cart_track(env.world, route) else {
             return;
         };
+        let (sx, sy, sz) = route.start;
         let pos = Vec3 {
-            x: f64::from(x) + 0.5,
-            y: f64::from(y) + RAIL_HEIGHT,
-            z: f64::from(z) - 0.5,
+            x: f64::from(sx) + 0.5,
+            y: f64::from(sy) + RAIL_HEIGHT,
+            z: f64::from(sz) + 0.5,
         };
         let id = self.next_eid;
         self.summon(
             env,
             "minecart",
             (pos.x, pos.y, pos.z),
-            serde_json::json!({ "Rotation": [-90, 0] }),
+            serde_json::json!({ "Rotation": [f64::from(route.entry.0).atan2(f64::from(-route.entry.2)).to_degrees(), 0] }),
         );
         if self.next_eid != id {
-            self.level_twenty_one_cart = Some(TrackCart {
+            self.track_carts[index] = Some(TrackCart {
                 id,
                 pos,
                 segments,
@@ -220,50 +249,35 @@ impl Mcf {
         }
     }
 
-    pub(crate) fn mount_level_twenty_one_cart(
+    pub(crate) fn mount_track_cart(
         &self,
         env: &mut Env,
         id: u64,
         eye: Vec3,
         look: Vec3,
     ) -> bool {
-        let Some(cart) = self
-            .level_twenty_one_cart
-            .as_ref()
-            .filter(|c| self.ent(c.id).is_some())
-        else {
-            return false;
-        };
-        if env.players.values().any(|p| p.minecart == Some(cart.id)) {
-            return false;
-        }
-        let pos = cart.pos;
-        let bounds = crate::physics::Aabb {
-            min_x: pos.x - 0.49,
-            max_x: pos.x + 0.49,
-            min_y: pos.y,
-            max_y: pos.y + 0.7,
-            min_z: pos.z - 0.49,
-            max_z: pos.z + 0.49,
-        };
         let reach = 4.5;
         let obstruction = raycast_blocks(
             env.world, eye.x, eye.y, eye.z, look.x, look.y, look.z, reach,
         );
-        if ray_box(
-            eye.x,
-            eye.y,
-            eye.z,
-            look.x,
-            look.y,
-            look.z,
-            &bounds,
-            obstruction.map_or(reach, |hit| hit.t),
-        )
-        .is_none()
-        {
+        let reach = obstruction.map_or(reach, |hit| hit.t);
+        let Some(cart) = self.track_carts.iter().flatten().find(|cart| {
+            if self.ent(cart.id).is_none() || env.players.values().any(|p| p.minecart == Some(cart.id)) {
+                return false;
+            }
+            let pos = cart.pos;
+            let bounds = crate::physics::Aabb {
+                min_x: pos.x - 0.49,
+                max_x: pos.x + 0.49,
+                min_y: pos.y,
+                max_y: pos.y + 0.7,
+                min_z: pos.z - 0.49,
+                max_z: pos.z + 0.49,
+            };
+            ray_box(eye.x, eye.y, eye.z, look.x, look.y, look.z, &bounds, reach).is_some()
+        }) else {
             return false;
-        }
+        };
         let Some(player) = env
             .players
             .get_mut(&id)
@@ -273,12 +287,18 @@ impl Mcf {
         };
         player.minecart = Some(cart.id);
         player.movement_epoch = player.movement_epoch.wrapping_add(1);
-        move_rider(player, seat(pos));
+        move_rider(player, seat(cart.pos));
         true
     }
 
-    pub(super) fn step_level_twenty_one_cart(&mut self, env: &mut Env) {
-        let Some(mut cart) = self.level_twenty_one_cart.take() else {
+    pub(super) fn step_track_carts(&mut self, env: &mut Env) {
+        for (index, route) in ROUTES.iter().enumerate() {
+            self.step_track_cart(env, index, route.exit);
+        }
+    }
+
+    fn step_track_cart(&mut self, env: &mut Env, index: usize, exit: Vec3) {
+        let Some(mut cart) = self.track_carts[index].take() else {
             return;
         };
         let mut rider = env
@@ -295,7 +315,7 @@ impl Mcf {
         if let Some(entity) = live {
             // Keep the cart on the launch rail until a player boards it.
             if cart.speed == 0.0 && rider.is_none() {
-                self.level_twenty_one_cart = Some(cart);
+                self.track_carts[index] = Some(cart);
                 return;
             }
             let yaw = cart.advance();
@@ -306,17 +326,13 @@ impl Mcf {
                 if let Some(player) = rider {
                     move_rider(player, seat(cart.pos));
                 }
-                self.level_twenty_one_cart = Some(cart);
+                self.track_carts[index] = Some(cart);
                 return;
             }
         }
         if let Some(player) = rider {
             let exit = if cart.segments.len() <= 1 {
-                Vec3 {
-                    x: f64::from(END_RAIL.0) + 0.5,
-                    y: f64::from(END_RAIL.1 + 1),
-                    z: f64::from(END_RAIL.2) + 1.5,
-                }
+                exit
             } else {
                 dismount_pos(env.world, cart.pos)
             };

@@ -1,5 +1,5 @@
 import { BLOCK_DEFS } from '../common/blocks.js'
-import { OPACITY } from '../common/light.js'
+import { EMISSION, OPACITY } from '../common/light.js'
 
 let cached = null
 
@@ -28,6 +28,7 @@ export function loadParkour() {
       shapes[id] = b === 1 ? full : b ? b : null
       flags[id] = shp.flags[i]
       OPACITY[id] = s.opaque ? 15 : /leaves/.test(s.name) ? 1 : 0
+      if (s.name === 'lava') EMISSION[id] = 15
     })
     const [sx, sy, sz] = meta.size
     const runs = new DataView(bin)

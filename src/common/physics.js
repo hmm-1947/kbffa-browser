@@ -1,5 +1,13 @@
 export const PW = 0.6
 export const PH = 1.8
+const SWIMMING_HEIGHT = 0.6
+
+export function lowPassage(world, pos) {
+  const box = playerBox(pos)
+  if (!overlapsSolid(world, box)) return false
+  box.maxY = pos.y + SWIMMING_HEIGHT
+  return !overlapsSolid(world, box)
+}
 
 export function playerBox(p, pad = 0) {
   const h = PW / 2 + pad
@@ -68,6 +76,7 @@ function sweep(boxes, b, dx, dy, dz) {
 export function moveEntity(world, e, dx, dy, dz) {
   const p = e.pos
   const box = playerBox(p)
+  if (e.swimming) box.maxY = p.y + SWIMMING_HEIGHT
   if (e.sneaking && e.onGround) {
     const s = 0.05
     while (dx !== 0 && !overlapsSolid(world, off(box, dx, -1, 0))) dx = reduce(dx, s)
@@ -88,7 +97,7 @@ export function moveEntity(world, e, dx, dy, dz) {
   let rz = dz1
   let ground = oy !== dy1 && oy < 0
   let hit = ox !== dx1 || oz !== dz1
-  if (world.shapes && hit && (wasGround || ground) && (ox !== 0 || oz !== 0)) {
+  if (!e.swimming && world.shapes && hit && (wasGround || ground) && (ox !== 0 || oz !== 0)) {
     const b2 = { ...start }
     const sb = collect(world, start, ox, STEP_HEIGHT, oz, e.sneaking)
     const up = sweep(sb, b2, 0, STEP_HEIGHT, 0)[1]

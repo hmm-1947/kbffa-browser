@@ -193,6 +193,7 @@ fn command_help(admin: bool) -> String {
             "/gamemode <survival|creative|spectator> - Change your game mode.",
             "/tp <player> - Teleport yourself to a player in Creative.",
             "/tp <player> <destination> - Move a player to another player in Creative.",
+            "/tplvl <level> - Teleport to a level checkpoint while in Parkour.",
             "/admin <email> - Grant admin access to a verified email.",
             "/deadmin <email> - Revoke admin access for an email.",
             "/admins - List admin email addresses privately.",

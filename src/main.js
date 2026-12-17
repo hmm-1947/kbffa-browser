@@ -85,6 +85,7 @@ async function main() {
   for (let i = 0; i < C.BOTS; i++) game.addPlayer(`Bot${i + 1}`, true)
   const world = game.world
   new SkyLight(world)
+  world.fullBright = settings.fullBright
 
   const canvas = document.getElementById('c')
   const touchDevice = matchMedia('(pointer: coarse)').matches
@@ -140,7 +141,7 @@ async function main() {
       shortTarget = new THREE.WebGLRenderTarget(size.w, size.h, { samples: 0, depthBuffer: true })
       shortTarget.texture.colorSpace = THREE.SRGBColorSpace
     }
-    const eye = local.sneaking ? 1.54 : 1.62
+    const eye = local.eyeHeight()
     const studio = window.__studio?.view()
     const mine = game.pearls.filter((pr) => pr.owner === local.id)
     const foes = []
@@ -546,13 +547,15 @@ async function main() {
       } else {
         m.legR.position.y = m.legL.position.y = 12 * s
       }
-      const swimming = p === local ? !!p.input?.swim : !!p.swimming
+      const swimming = p.swimming
+      m.pose.rotation.x = swimming ? Math.PI / 2 : 0
+      m.pose.position.y = swimming ? 0.32 : 0
       if (swimming) {
         m.swimPhase = (m.swimPhase || 0) + Math.min(dt, 0.1) * 8
         const paddle = Math.sin(m.swimPhase)
         const kick = Math.cos(m.swimPhase)
         m.body.rotation.x = -0.28
-        m.head.rotation.x += 0.12
+        m.head.rotation.x -= Math.PI / 2 - 0.12
         m.armR.rotation.x = -1.15 + paddle * 0.72
         m.armL.rotation.x = -1.15 - paddle * 0.72
         m.armR.rotation.z = -0.16
@@ -915,6 +918,7 @@ async function main() {
   const btnResetSettings = document.getElementById('btnResetSettings')
   const btnToggleSprint = document.getElementById('btnToggleSprint')
   const btnViewBobbing = document.getElementById('btnViewBobbing')
+  const btnFullBright = document.getElementById('btnFullBright')
   const btnGuiScale = document.getElementById('btnGuiScale')
   const sldSens = document.getElementById('sldSens')
   const sldFov = document.getElementById('sldFov')
@@ -2347,7 +2351,7 @@ async function main() {
       completionKey = null
     }
     const next = chatOpen && caret === chatInput.selectionEnd
-      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin)
+      ? chatCompletion(chatInput.value, caret, game.players.values(), joinedAdmin, !!game.map?.parkour)
       : null
     const key = next ? JSON.stringify(next) : ''
     if (key === completionKey) return
@@ -3042,6 +3046,15 @@ async function main() {
     return f * f * f * 8 * 0.15
   }
   const refreshOptionsUI = () => {
+    if (world.fullBright !== settings.fullBright) {
+      world.fullBright = settings.fullBright
+      world.markAll()
+      queueFor = null
+    }
+    const brightLabel = settings.fullBright ? 'Full Bright: On' : 'Full Bright: Off'
+    btnFullBright.setAttribute('aria-label', brightLabel)
+    btnFullBright.setAttribute('aria-pressed', String(settings.fullBright))
+    setPixelText(btnFullBright, brightLabel, 2, '#e0e0e0')
     const fpsLabel = settings.showFps ? 'Show FPS: On' : 'Show FPS: Off'
     btnShowFps.setAttribute('aria-label', fpsLabel)
     btnShowFps.setAttribute('aria-pressed', String(settings.showFps))
@@ -3075,6 +3088,11 @@ async function main() {
   })
   btnViewBobbing.addEventListener('click', () => {
     settings.viewBobbing = !settings.viewBobbing
+    saveSettings()
+    refreshOptionsUI()
+  })
+  btnFullBright.addEventListener('click', () => {
+    settings.fullBright = !settings.fullBright
     saveSettings()
     refreshOptionsUI()
   })
@@ -3603,10 +3621,11 @@ async function main() {
     })
   })
 
+  const canPlayInput = () => started && worldLoading.hidden && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
   const pollInput = () => {
     const i = local.input
     const k = settings.keys
-    const inputLive = started && worldLoading.hidden && (touchDevice ? !tabList.visible : locked) && !invOpen && !chatOpen && !isPauseLayerOpen()
+    const inputLive = canPlayInput()
     if (touchDevice && !local.creative && !local.spectator) {
       local.act.useHeld = inputLive && (touch.held('use') || !!keys[k.use])
       if (inputLive && touch.held('attack') && clientAnimationTick % 5 === 0) {
@@ -3912,8 +3931,8 @@ async function main() {
     ex += camOffset.x
     ey += camOffset.y
     ez += camOffset.z
-    const eyeHeight = local.minecart ? 1.2 : local.sneaking ? 1.54 : 1.62
-    renderedEyeHeight = lerp(renderedEyeHeight, eyeHeight, 1 - Math.exp(-22 * dt))
+    const eyeHeight = local.eyeHeight()
+    renderedEyeHeight = local.swimming ? eyeHeight : lerp(renderedEyeHeight, eyeHeight, 1 - Math.exp(-22 * dt))
     const cameraY = ey + renderedEyeHeight
     ey += eyeHeight
     camera.position.set(ex, cameraY, ez)
@@ -4077,7 +4096,7 @@ async function main() {
       // corrections cannot make the rendered view jerk.
       const distance = Math.hypot(local.pos.x - beforeX, local.pos.z - beforeZ)
       const grounded = started && worldLoading.hidden && local.alive && local.onGround
-        && !local.spectator && !local.flying && !local.minecart && !rec.swim
+        && !local.spectator && !local.flying && !local.minecart && !local.swimming
       const stride = grounded && distance < 1 ? distance : 0
       viewBob.previousDistance = viewBob.distance
       viewBob.previousAmount = viewBob.amount

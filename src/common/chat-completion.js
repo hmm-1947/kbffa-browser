@@ -3,7 +3,7 @@ const ADMIN_COMMANDS = ['/admin', '/admins', '/ban', '/deadmin', '/gamemode', '/
 const COLORS = ['aqua', 'blue', 'gold', 'gray', 'green', 'pink', 'purple', 'red', 'white', 'yellow']
 const PLAYER_COMMANDS = ['/ban', '/kick', '/pardon', '/rank', '/tempban', '/tp']
 
-export function chatCompletion(value, caret, players, admin) {
+export function chatCompletion(value, caret, players, admin, parkour = false) {
   if (!value.startsWith('/') || caret < 1) return null
   const before = value.slice(0, caret)
   const start = before.search(/\S*$/)
@@ -12,7 +12,7 @@ export function chatCompletion(value, caret, players, admin) {
   const words = before.slice(0, start).trim().toLowerCase().split(/\s+/)
   const [command] = words
   let choices = []
-  if (start === 0) choices = admin ? [...COMMANDS, ...ADMIN_COMMANDS] : COMMANDS
+  if (start === 0) choices = admin ? [...COMMANDS, ...ADMIN_COMMANDS, ...(parkour ? ['/tplvl'] : [])] : COMMANDS
   else if (admin && command === '/gamemode' && words.length === 1) choices = ['creative', 'spectator', 'survival']
   else if (command === '/bounty' && words.length === 1) choices = ['add']
   else if (admin && command === '/give' && words.length === 1) choices = ['coin', 'enderpearl']

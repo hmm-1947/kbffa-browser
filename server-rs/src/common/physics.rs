@@ -1,6 +1,15 @@
 use crate::config::*;
 use crate::world::{World, SCAFFOLDING, SCAFFOLDING_BOTTOM};
 
+const SWIMMING_HEIGHT: f64 = 0.6;
+
+pub fn low_passage(world: &World, pos: &Vec3) -> bool {
+    let mut bounds = player_box(pos, 0.0);
+    if !overlaps_solid(world, &bounds) { return false; }
+    bounds.max_y = pos.y + SWIMMING_HEIGHT;
+    !overlaps_solid(world, &bounds)
+}
+
 #[derive(Clone, Copy)]
 pub struct Vec3 {
     pub x: f64,
@@ -97,8 +106,10 @@ pub fn move_entity(
     mut dx: f64,
     dy: f64,
     mut dz: f64,
+    swimming: bool,
 ) -> MoveResult {
     let mut box_ = player_box(pos, 0.0);
+    if swimming { box_.max_y = pos.y + SWIMMING_HEIGHT; }
 
     if sneaking && on_ground_prev {
         let s = 0.05;
@@ -129,7 +140,7 @@ pub fn move_entity(
         stopped_z: oz != dz1,
     };
 
-    if !world.shapes.is_empty() && res.h_collide && (on_ground_prev || res.on_ground) && (ox != 0.0 || oz != 0.0) {
+    if !swimming && !world.shapes.is_empty() && res.h_collide && (on_ground_prev || res.on_ground) && (ox != 0.0 || oz != 0.0) {
         let mut b2 = start;
         let sb = collect_boxes(world, &start, ox, STEP_HEIGHT, oz, sneaking);
         let (_, up, _) = sweep(&sb, &mut b2, 0.0, STEP_HEIGHT, 0.0);

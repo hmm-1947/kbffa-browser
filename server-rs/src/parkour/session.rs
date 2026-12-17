@@ -10,6 +10,35 @@ pub(super) fn new_runtime(world: &World) -> Mcf {
 }
 
 impl Game {
+    pub(crate) fn teleport_to_parkour_level(&mut self, id: u64, args: &str) -> Result<i32, &'static str> {
+        let player = self.players.get(&id).filter(|player| player.admin).ok_or("Only admins can use /tplvl.")?;
+        if !player.parkour || !player.alive { return Err("Join Parkour and respawn before using /tplvl."); }
+        let level: i32 = args.trim().parse().map_err(|_| "Usage: /tplvl <level>")?;
+        let selector = format!("@a[scores={{level={level}}}]");
+        let checkpoint = self.mcf.funcs.get("main:set_spawnpoint").into_iter().flatten().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next()? != "spawnpoint" || parts.next()? != selector { return None; }
+            let x: f64 = parts.next()?.parse().ok()?;
+            let y: f64 = parts.next()?.parse().ok()?;
+            let z: f64 = parts.next()?.parse().ok()?;
+            let yaw: f64 = parts.next()?.parse().ok()?;
+            let pitch: f64 = parts.next()?.parse().ok()?;
+            Some((x + 0.5, y, z + 0.5, yaw, pitch))
+        }).ok_or("That Parkour level has no checkpoint.")?;
+        let name = player.name.clone();
+        let (x, y, z, yaw, pitch) = checkpoint;
+        self.parkour_env(|mcf, env| {
+            let tags = mcf.ptags.entry(id).or_default();
+            for tag in ["spawn", "end", "finished"] { tags.remove(tag); }
+            tags.insert("ingame".into());
+            mcf.set_score("level", &name, level);
+            mcf.pspawn.insert(id, checkpoint);
+            mcf.tp_player(env, id, (x, y, z), Some((yaw, pitch)));
+        });
+        self.save_progress(id);
+        Ok(level)
+    }
+
     pub(super) fn save_progress(&mut self, id: u64) {
         let Some(p) = self.players.get(&id).filter(|p| p.parkour && !p.spectator) else {
             return;

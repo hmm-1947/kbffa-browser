@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::blocks::{id_of, sound_of};
 use crate::config::*;
-use crate::physics::{move_entity, overlaps_solid, player_box, Vec3};
+use crate::physics::{low_passage, move_entity, overlaps_solid, player_box, Vec3};
 use crate::raycast::{ray_box, raycast_blocks};
 use crate::mcf::{Env, Mcf};
 use crate::kbffa::maps::build_map;
@@ -296,6 +296,7 @@ impl Game {
         p.fire = 0;
         p.sneak_truce = false;
         p.input.swim = false;
+        p.swimming = false;
         p.regen = 0;
         if p.parkour {
             let (mut x, mut y, mut z) = self.parkour_meta.spawn;
@@ -754,7 +755,7 @@ impl Game {
                 let mut env = Env { players: &mut self.players, world: &mut self.world, events: &mut self.events };
                 let key = if used { "interaction" } else { "attack" };
                 self.mcf.click_entity(&env, id, (eye.x, eye.y, eye.z), (dir.x, dir.y, dir.z), key);
-                let mounted = used && self.mcf.mount_level_twenty_one_cart(&mut env, id, eye, dir);
+                let mounted = used && self.mcf.mount_track_cart(&mut env, id, eye, dir);
                 if let (true, Some(t)) = (used && !mounted, target) {
                     let near = (t.x as f64 + 0.5 - eye.x).powi(2) + (t.y as f64 + 0.5 - eye.y).powi(2) + (t.z as f64 + 0.5 - eye.z).powi(2) < 36.0;
                     if near {
@@ -852,6 +853,7 @@ impl Game {
     fn mv(&mut self, id: u64) {
         let arena_effect = self.arena_event.and_then(ArenaEvent::effect);
         let p = self.players.get_mut(&id).unwrap();
+        if !p.parkour || p.creative || p.spectator || p.minecart.is_some() { p.swimming = false; }
         if p.minecart.is_some() {
             return;
         }
@@ -898,7 +900,7 @@ impl Game {
             p.vel.x = p.vel.x * horizontal_drag + dx * 0.4;
             p.vel.y = p.vel.y * 0.6 + dy * 0.4;
             p.vel.z = p.vel.z * horizontal_drag + dz * 0.4;
-            let res = move_entity(w, &mut p.pos, false, false, p.vel.x, p.vel.y, p.vel.z);
+            let res = move_entity(w, &mut p.pos, false, false, p.vel.x, p.vel.y, p.vel.z, false);
             if res.stopped_x { p.vel.x = 0.0; }
             if res.stopped_y { p.vel.y = 0.0; }
             if res.stopped_z { p.vel.z = 0.0; }
@@ -944,8 +946,17 @@ impl Game {
         let fluid = self.world.fluid_flags(&p.pos);
         let in_water = fluid & 2 != 0;
         let in_lava = fluid & 4 != 0;
-        let swimming = p.parkour && in_water && !in_lava && inp.swim && !p.creative;
-        if in_water { p.sneaking = false; }
+        let past_swimming = p.swimming;
+        p.swimming = false;
+        if p.parkour && !p.creative && !in_lava {
+            let entering = inp.fwd > 0.0 && {
+                let ahead = Vec3 { x: p.pos.x - p.yaw.sin() * 0.45, y: p.pos.y, z: p.pos.z + p.yaw.cos() * 0.45 };
+                (in_water || self.world.fluid_flags(&ahead) & 6 == 2) && low_passage(&self.world, &ahead)
+            };
+            p.swimming = (in_water && inp.swim) || entering || (past_swimming && low_passage(&self.world, &p.pos));
+        }
+        let swimming = p.swimming && in_water;
+        if in_water || p.swimming { p.sneaking = false; }
         let scaffolding = self.world.flags_at(bx, p.pos.y.floor() as i32, bz) & SCAFFOLDING != 0;
         let climbing = scaffolding || (fl_feet | fl_body) & 1 != 0;
         let in_web = (fl_feet | fl_body) & 256 != 0;
@@ -1074,7 +1085,7 @@ impl Game {
         let on_ground_prev = p.on_ground;
         let (vx, vy, vz) = (p.vel.x, p.vel.y, p.vel.z);
         let start_y = p.pos.y;
-        let res = move_entity(&self.world, &mut p.pos, sneaking, on_ground_prev, vx, vy, vz);
+        let res = move_entity(&self.world, &mut p.pos, sneaking, on_ground_prev, vx, vy, vz, p.swimming);
         p.on_ground = res.on_ground;
         p.h_collide = res.h_collide;
         if res.stopped_x {
@@ -2271,6 +2282,28 @@ mod tests {
     }
 
     #[test]
+    fn level_thirty_four_water_tunnel_uses_swimming_height() {
+        let mut game = Game::new();
+        let id = game.add_player("TunnelSwimmer".into());
+        std::mem::swap(&mut game.parkour, &mut game.world);
+        let pos = Vec3 { x: -10.5, y: 53.0, z: 925.5 };
+        assert!(low_passage(&game.world, &pos));
+        let player = game.players.get_mut(&id).unwrap();
+        player.parkour = true;
+        player.pos = pos;
+        player.yaw = std::f64::consts::PI;
+        player.input.fwd = 1.0;
+        game.mv(id);
+        assert!(game.players[&id].swimming);
+        for _ in 0..65 {
+            game.mv(id);
+            if game.players[&id].pos.z < 918.0 { break; }
+        }
+        assert!(game.players[&id].pos.z < 918.0);
+        assert!(game.players[&id].swimming);
+    }
+
+    #[test]
     fn landing_emits_one_sound_at_the_minecraft_thresholds() {
         let mut game = Game::new();
         let id = game.add_player("A".into());
@@ -2514,6 +2547,87 @@ mod tests {
     }
 
     #[test]
+    fn parkour_post_portal_plate_opens_the_passage_and_ceiling_is_solid() {
+        let mut game = Game::new();
+        let barrier = game.mcf.block_id("barrier").unwrap();
+        assert_eq!(game.parkour.shapes[barrier as usize], vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]);
+        assert_eq!(game.parkour.get(33, 58, 916), 0);
+        assert_eq!(game.parkour.get(30, 60, 922), game.mcf.block_id("stone_bricks").unwrap());
+
+        let id = game.add_player("PortalRunner".into());
+        game.players.get_mut(&id).unwrap().parkour = true;
+        game.players.get_mut(&id).unwrap().pos = Vec3 { x: -9.5, y: 42.0, z: 927.5 };
+        game.parkour_env(|mcf, env| {
+            let stone = mcf.block_id("stone").unwrap();
+            mcf.step_triggers(env);
+            for y in [42, 43] {
+                assert_eq!(env.world.get(-9, y, 927), 0);
+                assert_eq!(env.world.get(-9, y, 928), stone);
+            }
+            env.players.get_mut(&id).unwrap().pos.x = -12.5;
+            for _ in 0..21 { mcf.run_tick(env); }
+            for y in [42, 43] {
+                assert_eq!(env.world.get(-9, y, 927), stone);
+            }
+        });
+    }
+
+    #[test]
+    fn parkour_execute_wraps_large_command_results() {
+        let mut game = Game::new();
+        for name in ["First", "Second"] {
+            let id = game.add_player(name.into());
+            game.players.get_mut(&id).unwrap().parkour = true;
+            game.mcf.set_score("large", name, i32::MAX);
+        }
+        game.parkour_env(|mcf, env| {
+            mcf.run_tick(env);
+            let ctx = crate::mcf::Ctx::at((0.0, 0.0, 0.0));
+            assert_eq!(mcf.line(env, "execute as @a run scoreboard players get @s large", &ctx), -2);
+        });
+    }
+
+    #[test]
+    fn tplvl_requires_parkour_admin_and_uses_map_checkpoint() {
+        let mut game = Game::new();
+        let id = game.add_player("LevelAdmin".into());
+        assert!(game.teleport_to_parkour_level(id, "29").is_err());
+        game.players.get_mut(&id).unwrap().admin = true;
+        assert!(game.teleport_to_parkour_level(id, "29").is_err());
+        game.command(id, "/parkour");
+        assert!(game.teleport_to_parkour_level(id, "999").is_err());
+        assert_eq!(game.teleport_to_parkour_level(id, "29"), Ok(29));
+        assert_eq!(game.mcf.spawn_of(id), Some((31.5, 57.0, 890.5, 330.0, 0.0)));
+        assert_eq!(game.mcf.score("level", "LevelAdmin"), Some(29));
+        let pos = game.players[&id].pos;
+        assert_eq!((pos.x, pos.y, pos.z), (31.5, 57.0, 890.5));
+    }
+
+    #[test]
+    fn level_twenty_nine_dispenses_cart_and_raises_timed_platform() {
+        let mut game = Game::new();
+        let id = game.add_player("Level29Runner".into());
+        game.command(id, "/parkour");
+        for _ in 0..20 { game.update(); }
+        let cobble = game.parkour.get(45, 40, 893);
+        assert_ne!(cobble, 0);
+        game.parkour_env(|mcf, env| {
+            mcf.interact(env, id, 47, 58, 907);
+            mcf.interact(env, id, 38, 35, 897);
+        });
+        assert!(game.mcf.ents.iter().any(|e| e.kind == "minecart" && e.pos.0 == 47.5 && e.pos.2 == 907.5));
+        for _ in 0..12 { game.update(); }
+        for (x, z) in [(45, 893), (46, 893), (45, 894), (46, 894)] {
+            assert_eq!(game.parkour.get(x, 41, z), cobble);
+        }
+        for _ in 0..180 { game.update(); }
+        for (x, z) in [(45, 893), (46, 893), (45, 894), (46, 894)] {
+            assert_eq!(game.parkour.get(x, 41, z), 0);
+            assert_eq!(game.parkour.get(x, 40, z), cobble);
+        }
+    }
+
+    #[test]
     fn level_nineteen_lever_moves_the_original_fence_gate_in_three_stages() {
         let mut game = Game::new();
         let id = game.add_player("GateRunner".into());
@@ -2601,7 +2715,7 @@ mod tests {
         };
 
         let mut pos = Vec3 { x: -17.7, y: 25.2, z: 875.5 };
-        let movement = move_entity(&game.parkour, &mut pos, false, false, 1.2, 0.0, 0.0);
+        let movement = move_entity(&game.parkour, &mut pos, false, false, 1.2, 0.0, 0.0, false);
         assert!(!movement.h_collide);
         assert!((pos.x - (-16.5)).abs() < 1e-6);
         let p = game.players.get_mut(&id).unwrap();
@@ -2681,7 +2795,7 @@ mod tests {
         let closed = [-32, -31].map(|x| game.parkour.get(x, 3, 884));
         let crosses_door = |world: &World, x: i32| {
             let mut pos = Vec3 { x: x as f64 + 0.5, y: 3.0, z: 883.5 };
-            move_entity(world, &mut pos, false, true, 0.0, 0.0, 2.0);
+            move_entity(world, &mut pos, false, true, 0.0, 0.0, 2.0, false);
             pos.z > 885.0
         };
         assert!([-32, -31].into_iter().all(|x| !crosses_door(&game.parkour, x)));

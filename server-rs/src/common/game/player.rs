@@ -66,6 +66,7 @@ pub struct Player {
     pub prev_pitch: f64,
     pub on_ground: bool,
     pub h_collide: bool,
+    pub swimming: bool,
     pub sprinting: bool,
     pub want_sprint: bool,
     pub sneaking: bool,
@@ -149,6 +150,7 @@ impl Player {
             prev_pitch: 0.0,
             on_ground: false,
             h_collide: false,
+            swimming: false,
             sprinting: false,
             want_sprint: false,
             sneaking: false,
@@ -212,7 +214,7 @@ impl Player {
     }
 
     pub fn eye(&self) -> Vec3 {
-        let height = if self.minecart.is_some() { 1.2 } else if self.sneaking { 1.54 } else { 1.62 };
+        let height = if self.minecart.is_some() { 1.2 } else if self.swimming { 0.4 } else if self.sneaking { 1.54 } else { 1.62 };
         Vec3 { x: self.pos.x, y: self.pos.y + height, z: self.pos.z }
     }
 
