@@ -48,7 +48,11 @@ const shapeOf = (s) => {
   if (n === 'iron_bars' || /glass_pane$/.test(n)) return fenceShape(s, 0.0625, 0.0625, 1)
   if (n === 'lily_pad') return [[0.0625, 0, 0.0625, 0.9375, 0.09375, 0.9375]]
   if (/_carpet$/.test(n)) return [[0, 0, 0, 1, 0.0625, 1]]
-  if (n === 'ladder' || n === 'scaffolding') return []
+  if (n === 'ladder') {
+    // A ladder has a three-pixel-deep collision surface, including its top edge.
+    return [rotY([0, 0, 13 / 16, 1, 1, 1], s.models?.[0]?.y ?? 0)]
+  }
+  if (n === 'scaffolding') return []
   if (!s.solid) return []
   // These blocks collide as full cubes independently of their visual models.
   if (n === 'barrier' || n === 'red_mushroom_block' || n === 'brown_mushroom_block' || n === 'mushroom_stem') {

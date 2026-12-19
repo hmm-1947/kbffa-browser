@@ -292,6 +292,7 @@ impl Game {
     fn respawn(&mut self, p: &mut Player) {
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.minecart = None;
+        p.horse = None;
         p.health = 20.0;
         p.fire = 0;
         p.sneak_truce = false;
@@ -409,6 +410,7 @@ impl Game {
         let p = self.players.get_mut(&source).unwrap();
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.minecart = None;
+        p.horse = None;
         p.pos = pos;
         p.prev = pos;
         p.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
@@ -755,7 +757,8 @@ impl Game {
                 let mut env = Env { players: &mut self.players, world: &mut self.world, events: &mut self.events };
                 let key = if used { "interaction" } else { "attack" };
                 self.mcf.click_entity(&env, id, (eye.x, eye.y, eye.z), (dir.x, dir.y, dir.z), key);
-                let mounted = used && self.mcf.mount_track_cart(&mut env, id, eye, dir);
+                let mounted = used && (self.mcf.mount_horse(&mut env, id, eye, dir)
+                    || self.mcf.mount_track_cart(&mut env, id, eye, dir));
                 if let (true, Some(t)) = (used && !mounted, target) {
                     let near = (t.x as f64 + 0.5 - eye.x).powi(2) + (t.y as f64 + 0.5 - eye.y).powi(2) + (t.z as f64 + 0.5 - eye.z).powi(2) < 36.0;
                     if near {
@@ -853,8 +856,8 @@ impl Game {
     fn mv(&mut self, id: u64) {
         let arena_effect = self.arena_event.and_then(ArenaEvent::effect);
         let p = self.players.get_mut(&id).unwrap();
-        if !p.parkour || p.creative || p.spectator || p.minecart.is_some() { p.swimming = false; }
-        if p.minecart.is_some() {
+        if !p.parkour || p.creative || p.spectator || (p.minecart.is_some() || p.horse.is_some()) { p.swimming = false; }
+        if p.minecart.is_some() || p.horse.is_some() {
             return;
         }
         let inp = p.input.clone();
@@ -960,6 +963,13 @@ impl Game {
         let scaffolding = self.world.flags_at(bx, p.pos.y.floor() as i32, bz) & SCAFFOLDING != 0;
         let climbing = scaffolding || (fl_feet | fl_body) & 1 != 0;
         let in_web = (fl_feet | fl_body) & 256 != 0;
+        // Level 37 reverses gravity in the lower half of the room.
+        let reverse_gravity_at = |pos: &Vec3| {
+            (-75.0..-55.0).contains(&pos.x)
+                && (0.0..30.0).contains(&pos.y)
+                && (910.0..930.0).contains(&pos.z)
+        };
+        let reverse_gravity = p.parkour && reverse_gravity_at(&p.pos);
         let levitation = p.effect("levitation");
         let slip = if p.on_ground {
             if fl_below & 64 != 0 {
@@ -1072,7 +1082,7 @@ impl Game {
                 p.vel.y = 0.0;
             }
             if p.h_collide || inp.jump {
-                p.vel.y = 0.2;
+                p.vel.y = if reverse_gravity { p.vel.y.max(0.2) } else { 0.2 };
             }
         }
         if in_web {
@@ -1116,7 +1126,7 @@ impl Game {
             self.events.push(GameEvent::simple(sound, id));
         }
         if in_water || in_lava || landed_in_fluid != 0 || climbing || in_web || levitation.is_some()
-            || slow_falling {
+            || slow_falling || reverse_gravity || (p.parkour && reverse_gravity_at(&p.pos)) {
             p.fall_distance = 0.0;
         } else {
             p.fall_distance += (start_y - p.pos.y).max(0.0);
@@ -1181,7 +1191,7 @@ impl Game {
             p.vel.x *= f4;
             p.vel.z *= f4;
         } else {
-            let gravity = if !p.parkour && slow_falling && p.vel.y <= 0.0 { 0.01 } else { 0.08 };
+            let gravity = if reverse_gravity { -0.08 } else if !p.parkour && slow_falling && p.vel.y <= 0.0 { 0.01 } else { 0.08 };
             p.vel.y = (p.vel.y - gravity) * 0.98;
             p.vel.x *= f4;
             p.vel.z *= f4;
@@ -2436,6 +2446,100 @@ mod tests {
     }
 
     #[test]
+    fn final_horse_pens_keep_original_ridable_horses() {
+        let mut game = Game::new();
+        let id = game.add_player("HorseRunner".into());
+        game.command(id, "/parkour");
+        for _ in 0..240 { game.update(); game.events.clear(); }
+        let horses: Vec<_> = game.mcf.ents.iter().filter(|e| e.kind == "horse").collect();
+        assert_eq!(horses.len(), 10);
+        assert!(game.parkour.in_bounds(-299, 73, 1086));
+        assert_eq!(game.parkour.get(-296, 73, 1086), game.mcf.block_id("lantern[hanging=true,waterlogged=false]").unwrap());
+        assert!(horses.iter().filter(|e| e.pos.2 < 1040.0).count() >= 6);
+        assert!(horses.iter().filter(|e| e.pos.2 > 1055.0).count() >= 4);
+        assert!(horses.iter().all(|e| e.pos.1 >= 49.0 && e.pos.1 < 54.0));
+        let horse = horses.iter().find(|e| (1036.0..1038.0).contains(&e.pos.2)).unwrap();
+        let horse_id = horse.id;
+        let (x, y, z) = horse.pos;
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x, y, z: z - 1.7 };
+        player.queue.push_back(InputRec {
+            seq: game.time + 1,
+            use_click: true,
+            yaw: 0.0,
+            pitch: 0.0,
+            ..Default::default()
+        });
+        game.update();
+        assert_eq!(game.players[&id].horse, Some(horse_id));
+        let start = game.players[&id].pos;
+        for _ in 0..6 {
+            game.players.get_mut(&id).unwrap().queue.push_back(InputRec {
+                seq: game.time + 1,
+                fwd: 1.0,
+                yaw: std::f64::consts::PI,
+                ..Default::default()
+            });
+            game.update();
+        }
+        assert!(game.players[&id].pos.z < start.z - 0.5);
+        let y = game.players[&id].pos.y;
+        game.players.get_mut(&id).unwrap().queue.push_back(InputRec {
+            seq: game.time + 1,
+            jump: true,
+            ..Default::default()
+        });
+        game.update();
+        assert!(game.players[&id].pos.y > y + 0.5);
+        for _ in 0..30 { game.update(); }
+        game.players.get_mut(&id).unwrap().queue.push_back(InputRec {
+            seq: game.time + 1,
+            sneak: true,
+            ..Default::default()
+        });
+        game.update();
+        assert_eq!(game.players[&id].horse, None);
+    }
+
+    #[test]
+    fn level_forty_two_stone_plate_opens_both_iron_door_halves() {
+        let mut game = Game::new();
+        let id = game.add_player("DoorRunner".into());
+        game.command(id, "/parkour");
+        game.parkour_env(|mcf, env| {
+            let player = env.players.get_mut(&id).unwrap();
+            player.pos = Vec3 { x: -112.5, y: 38.0, z: 935.15 };
+            mcf.step_triggers(env);
+            let door_state = |mcf: &Mcf, half, open| {
+                mcf.block_id(&format!("iron_door[facing=east,half={half},hinge=right,open={open},powered=false]")).unwrap()
+            };
+            for _ in 0..25 {
+                mcf.tick += 1;
+                mcf.step_triggers(env);
+                for (y, half) in [(38, "lower"), (39, "upper")] {
+                    assert_eq!(env.world.get(-114, y, 935), door_state(mcf, half, true));
+                }
+            }
+            let player = env.players.get_mut(&id).unwrap();
+            // The iron panel used to collide with the player's side when the
+            // player was slightly off-center even after the door opened.
+            player.pos = Vec3 { x: -113.5, y: 38.0, z: 935.65 };
+            let movement = move_entity(env.world, &mut player.pos, false, true, -1.8, 0.0, 0.0, false);
+            assert!(!movement.h_collide, "open doorway must allow off-center crossing");
+            let movement = move_entity(env.world, &mut player.pos, false, true, 1.8, 0.0, 0.0, false);
+            assert!(!movement.h_collide, "doorway must also allow the opposite direction");
+            player.pos.x = -121.5;
+            for _ in 0..41 {
+                mcf.tick += 1;
+                mcf.step_triggers(env);
+            }
+            for (y, half) in [(38, "lower"), (39, "upper")] {
+                assert_eq!(env.world.get(-114, y, 935), door_state(mcf, half, false));
+            }
+        });
+    }
+
+    #[test]
     fn level_twenty_two_plate_opens_the_door_and_retracts_the_floor() {
         let mut game = Game::new();
         let id = game.add_player("HiddenRoomRunner".into());
@@ -2547,6 +2651,81 @@ mod tests {
     }
 
     #[test]
+    fn level_ninety_nine_lower_dispenser_carries_player_to_house() {
+        let mut game = Game::new();
+        let id = game.add_player("LowerCartRunner".into());
+        game.command(id, "/parkour");
+        for _ in 0..20 { game.update(); }
+        game.players.get_mut(&id).unwrap().admin = true;
+        assert_eq!(game.teleport_to_parkour_level(id, "99"), Ok(99));
+        assert_eq!(game.mcf.spawn_of(id), Some((-99.5, 58.0, 1037.5, 50.0, 0.0)));
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x: -109.5, y: 71.0, z: 1048.5 };
+        player.queue.push_back(InputRec {
+            seq: game.time + 1,
+            use_click: true,
+            target: Some(BlockTarget { x: -110, y: 72, z: 1047, nx: 0, ny: 0, nz: 0 }),
+            ..Default::default()
+        });
+        game.update();
+        let cart = game.mcf.ents.iter().find(|e| e.kind == "minecart" && e.pos.0 == -109.5 && e.pos.2 == 1047.5)
+            .expect("lower level 99 dispenser spawns a cart");
+        let cart_id = cart.id;
+        game.parkour_env(|mcf, env| {
+            assert!(mcf.mount_track_cart(env, id,
+                Vec3 { x: -109.5, y: 72.3, z: 1047.5 },
+                Vec3 { x: 0.0, y: -1.0, z: 0.0 }));
+            assert_eq!(env.players[&id].minecart, Some(cart_id));
+            for _ in 0..400 {
+                mcf.run_tick(env);
+                if env.players[&id].minecart.is_none() { break; }
+            }
+            let player = &env.players[&id];
+            assert_eq!(player.minecart, None);
+            assert_eq!((player.pos.x, player.pos.y, player.pos.z), (-109.5, 78.0, 1047.5));
+        });
+    }
+
+    #[test]
+    fn level_ninety_nine_button_dispenses_cart_before_timed_rails_appear() {
+        let mut game = Game::new();
+        let id = game.add_player("FinalCartRunner".into());
+        game.command(id, "/parkour");
+        for _ in 0..20 { game.update(); }
+        let tags = game.mcf.ptags.entry(id).or_default();
+        tags.remove("spawn");
+        tags.insert("ingame".into());
+        game.mcf.set_score("level", "FinalCartRunner", 99);
+        let player = game.players.get_mut(&id).unwrap();
+        player.pos = Vec3 { x: -107.5, y: 119.0, z: 1044.5 };
+        player.vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        player.queue.push_back(InputRec {
+            seq: game.time + 1,
+            use_click: true,
+            target: Some(BlockTarget { x: -108, y: 120, z: 1044, nx: 0, ny: 0, nz: 0 }),
+            ..Default::default()
+        });
+        game.update();
+        game.parkour_env(|mcf, env| {
+            let cart = mcf.ents.iter().find(|e| e.kind == "minecart" && e.pos.0 == -107.5 && e.pos.2 == 1044.5)
+                .expect("dispenser creates the cart even before the temporary track exists").id;
+            // A player can wait until the original timer expires before boarding.
+            for _ in 0..100 { mcf.run_tick(env); }
+            assert!(mcf.mount_track_cart(env, id,
+                Vec3 { x: -107.5, y: 120.3, z: 1044.5 },
+                Vec3 { x: 0.0, y: -1.0, z: 0.0 }));
+            assert_eq!(env.players[&id].minecart, Some(cart));
+            for _ in 0..150 {
+                mcf.run_tick(env);
+                if env.players[&id].minecart.is_none() { break; }
+            }
+            let player = &env.players[&id];
+            assert_eq!(player.minecart, None);
+            assert_eq!((player.pos.x, player.pos.y, player.pos.z), (-109.5, 126.0, 1043.5));
+        });
+    }
+
+    #[test]
     fn parkour_post_portal_plate_opens_the_passage_and_ceiling_is_solid() {
         let mut game = Game::new();
         let barrier = game.mcf.block_id("barrier").unwrap();
@@ -2601,6 +2780,10 @@ mod tests {
         assert_eq!(game.mcf.score("level", "LevelAdmin"), Some(29));
         let pos = game.players[&id].pos;
         assert_eq!((pos.x, pos.y, pos.z), (31.5, 57.0, 890.5));
+        for level in [99, 100] {
+            assert_eq!(game.teleport_to_parkour_level(id, &level.to_string()), Ok(level));
+            assert_eq!(game.mcf.spawn_of(id), Some((-99.5, 58.0, 1037.5, 50.0, 0.0)));
+        }
     }
 
     #[test]

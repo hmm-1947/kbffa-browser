@@ -86,7 +86,7 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 }
             }
             let sim = json!({ "ws": p.want_sprint, "jt": p.jump_ticks, "hc": p.h_collide, "eff": effects, "flying": p.flying, "spectator": p.spectator, "burning": p.fire > 0 });
-            json!({
+            let mut player = json!({
                 "id": p.id,
                 "name": p.name,
                 "creativeSlots": p.creative.then_some(p.creative_slots),
@@ -127,7 +127,9 @@ pub fn serialize_snapshot_for(game: &Game, parkour: bool, viewer: Option<u64>) -
                 "movementEpoch": p.movement_epoch,
                 "placeAck": p.place_ack,
                 "sim": sim
-            })
+            });
+            player["horse"] = json!(p.horse);
+            player
         })
         .collect();
 

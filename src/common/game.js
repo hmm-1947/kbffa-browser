@@ -218,12 +218,12 @@ export class Game {
   }
 
   move(p, trackFalls = true, drawingBow = p.bowTicks >= 0) {
-    if (p.minecart) return
+    if (p.minecart || p.horse) return
     const startedOnGround = p.onGround
     const inp = p.input
     const v = p.vel
     p.sneaking = inp.sneak
-    if (!this.map?.parkour || p.creative || p.spectator || p.minecart) p.swimming = false
+    if (!this.map?.parkour || p.creative || p.spectator || p.minecart || p.horse) p.swimming = false
     if (p.hurtTime > 0) p.hurtTime--
     if (p.hurtAnim > 0) p.hurtAnim--
     if (p.spectator) {
@@ -296,6 +296,10 @@ export class Game {
     const scaffolding = (w.flagsAt(bx, Math.floor(p.pos.y), bz) & SCAFFOLDING) !== 0
     const climbing = scaffolding || ((flFeet | flBody) & 1) !== 0
     const inWeb = ((flFeet | flBody) & 256) !== 0
+    // Level 37 reverses gravity in the lower half of the room.
+    const reverseGravityAt = pos => pos.x >= -75 && pos.x < -55
+      && pos.y >= 0 && pos.y < 30 && pos.z >= 910 && pos.z < 930
+    const reverseGravity = this.map?.parkour && reverseGravityAt(p.pos)
     const levitation = p.effect('levitation')
     let slip = 1
     if (p.onGround) slip = flBelow & 64 ? 0.989 : flBelow & 32 ? 0.98 : flBelow & 8 ? 0.8 : 0.6
@@ -361,7 +365,7 @@ export class Game {
       v.z = Math.max(-0.15, Math.min(0.15, v.z))
       if (v.y < -0.15) v.y = -0.15
       if (p.sneaking && !scaffolding && v.y < 0) v.y = 0
-      if (p.hCollide || inp.jump) v.y = 0.2
+      if (p.hCollide || inp.jump) v.y = reverseGravity ? Math.max(v.y, 0.2) : 0.2
     }
     if (inWeb) {
       v.x *= 0.25
@@ -384,7 +388,7 @@ export class Game {
     const landed = !startedOnGround && p.onGround && vy0 < 0
     let landingSound = 'step'
     if (trackFalls) {
-      if (inWater || inLava || landedInFluid || inWeb || climbing || levitation !== null || p.effect('slow_falling') !== null || (vy0 < 0 && v.y > 0)) p.fallDistance = 0
+      if (reverseGravity || (this.map?.parkour && reverseGravityAt(p.pos)) || inWater || inLava || landedInFluid || inWeb || climbing || levitation !== null || p.effect('slow_falling') !== null || (vy0 < 0 && v.y > 0)) p.fallDistance = 0
       else p.fallDistance += Math.max(0, startY - p.pos.y)
       if (p.onGround) {
         const power = Math.floor(p.fallDistance + 1e-6 - 3)
@@ -423,7 +427,7 @@ export class Game {
       v.x *= f4
       v.z *= f4
     } else {
-      const gravity = !p.parkour && v.y <= 0 && p.effect('slow_falling') !== null ? 0.01 : 0.08
+      const gravity = reverseGravity ? -0.08 : !p.parkour && v.y <= 0 && p.effect('slow_falling') !== null ? 0.01 : 0.08
       v.y = (v.y - gravity) * 0.98
       v.x *= f4
       v.z *= f4

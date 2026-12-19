@@ -344,6 +344,8 @@ function pushModel(out, atlas, world, block, id, x, y, z) {
 
 export function outlineBoxes(world, id) {
   const full = [[0, 0, 0, 1, 1, 1]]
+  const block = BLOCK_DEFS[id]
+  if (block?.parkour && ['barrier', 'light', 'structure_void'].includes(block.name)) return []
   if (!world.shapes) return full
   const s = world.shapes[id]
   if (s) {
@@ -351,7 +353,6 @@ export function outlineBoxes(world, id) {
     for (let i = 0; i < s.length; i += 6) boxes.push([s[i], s[i + 1], s[i + 2], s[i + 3], Math.min(1, s[i + 4]), s[i + 5]])
     return boxes
   }
-  const block = BLOCK_DEFS[id]
   if (!block || block.special) return []
   const lo = [1, 1, 1]
   const hi = [0, 0, 0]

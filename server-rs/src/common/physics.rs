@@ -103,14 +103,36 @@ pub fn move_entity(
     pos: &mut Vec3,
     sneaking: bool,
     on_ground_prev: bool,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    swimming: bool,
+) -> MoveResult {
+    let mut bounds = player_box(pos, 0.0);
+    if swimming { bounds.max_y = pos.y + SWIMMING_HEIGHT; }
+    move_box(world, pos, bounds, sneaking, on_ground_prev, dx, dy, dz, if swimming { 0.0 } else { STEP_HEIGHT })
+}
+
+pub fn move_horse(world: &World, pos: &mut Vec3, on_ground: bool, velocity: Vec3) -> MoveResult {
+    let bounds = Aabb {
+        min_x: pos.x - 0.698, max_x: pos.x + 0.698,
+        min_y: pos.y, max_y: pos.y + 1.6,
+        min_z: pos.z - 0.698, max_z: pos.z + 0.698,
+    };
+    move_box(world, pos, bounds, false, on_ground, velocity.x, velocity.y, velocity.z, 1.0)
+}
+
+fn move_box(
+    world: &World,
+    pos: &mut Vec3,
+    mut box_: Aabb,
+    sneaking: bool,
+    on_ground_prev: bool,
     mut dx: f64,
     dy: f64,
     mut dz: f64,
-    swimming: bool,
+    step_height: f64,
 ) -> MoveResult {
-    let mut box_ = player_box(pos, 0.0);
-    if swimming { box_.max_y = pos.y + SWIMMING_HEIGHT; }
-
     if sneaking && on_ground_prev {
         let s = 0.05;
         while dx != 0.0 && !overlaps_solid(world, &offset(&box_, dx, -1.0, 0.0)) {
@@ -140,10 +162,10 @@ pub fn move_entity(
         stopped_z: oz != dz1,
     };
 
-    if !swimming && !world.shapes.is_empty() && res.h_collide && (on_ground_prev || res.on_ground) && (ox != 0.0 || oz != 0.0) {
+    if step_height > 0.0 && !world.shapes.is_empty() && res.h_collide && (on_ground_prev || res.on_ground) && (ox != 0.0 || oz != 0.0) {
         let mut b2 = start;
-        let sb = collect_boxes(world, &start, ox, STEP_HEIGHT, oz, sneaking);
-        let (_, up, _) = sweep(&sb, &mut b2, 0.0, STEP_HEIGHT, 0.0);
+        let sb = collect_boxes(world, &start, ox, step_height, oz, sneaking);
+        let (_, up, _) = sweep(&sb, &mut b2, 0.0, step_height, 0.0);
         let (dx2, _, dz2) = sweep(&sb, &mut b2, ox, 0.0, oz);
         let (_, down, _) = sweep(&sb, &mut b2, 0.0, -up, 0.0);
         let _ = down;

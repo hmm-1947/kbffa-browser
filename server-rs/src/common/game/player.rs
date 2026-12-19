@@ -111,6 +111,7 @@ pub struct Player {
     pub ping: f64,
     pub parkour: bool,
     pub minecart: Option<u64>,
+    pub horse: Option<u64>,
     pub health: f64,
     pub fire: i32,
     pub regen: i32,
@@ -198,6 +199,7 @@ impl Player {
             ping: 0.0,
             parkour: false,
             minecart: None,
+            horse: None,
             effects: Vec::new(),
         }
     }
@@ -214,7 +216,7 @@ impl Player {
     }
 
     pub fn eye(&self) -> Vec3 {
-        let height = if self.minecart.is_some() { 1.2 } else if self.swimming { 0.4 } else if self.sneaking { 1.54 } else { 1.62 };
+        let height = if self.minecart.is_some() || self.horse.is_some() { 1.2 } else if self.swimming { 0.4 } else if self.sneaking { 1.54 } else { 1.62 };
         Vec3 { x: self.pos.x, y: self.pos.y + height, z: self.pos.z }
     }
 

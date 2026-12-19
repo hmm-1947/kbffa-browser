@@ -3,6 +3,7 @@ import { BLOCK_DEFS } from '../common/blocks.js'
 import { blockEntityGeometry } from '../common/mesher.js'
 import { img } from '../common/textures.js'
 import { playDoorSound, playSound } from '../common/sounds.js'
+import { buildHorseModel, animateHorse } from './horse.js'
 
 const COLORS = {
   0: '#000000', 1: '#0000aa', 2: '#00aa00', 3: '#00aaaa', 4: '#aa0000', 5: '#aa00aa', 6: '#ffaa00', 7: '#aaaaaa',
@@ -36,7 +37,6 @@ const MOBS = {
   creeper: [['#4fae45', 0.5, 0.35, 0.7, 0.17], ['#5dbb50', 0.45, 0.75, 0.28, 0.72], ['#4fae45', 0.5, 0.5, 0.5, 1.35]],
   slime: [['#6fcf5f', 0.52, 0.52, 0.52, 0.26]],
   pig: [['#e9a2a0', 0.6, 0.5, 0.9, 0.55], ['#e9a2a0', 0.5, 0.5, 0.45, 0.75, 0.6], ['#c87f7d', 0.45, 0.35, 0.25, 0.18, 0.2]],
-  horse: [['#8b5a2b', 0.7, 0.7, 1.4, 1.05], ['#7a4c24', 0.3, 0.8, 0.35, 1.55, 0.65], ['#7a4c24', 0.35, 0.35, 0.65, 1.95, 0.85], ['#5c3a1c', 0.2, 0.7, 0.2, 0.35, 0.55], ['#5c3a1c', 0.2, 0.7, 0.2, 0.35, -0.55]],
   armor_stand: [['#a8854f', 0.1, 1.4, 0.1, 0.7], ['#a8854f', 0.5, 0.1, 0.1, 1.35], ['#999999', 0.75, 0.06, 0.75, 0.03]]
 }
 
@@ -337,6 +337,8 @@ export class ParkourClient {
       else if (facing < 2) mesh.rotation.x = Math.PI / 2
       else mesh.rotation.y = [Math.PI, 0, -Math.PI / 2, Math.PI / 2][facing - 2] || 0
       root.add(mesh)
+    } else if (s.kind === 'horse') {
+      root.add(buildHorseModel(s.Variant ?? 3))
     } else if (MOBS[s.kind]) {
       for (const [color, w, h, depth, y, z = 0, x = 0] of MOBS[s.kind]) {
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, depth), new THREE.MeshBasicMaterial({ color }))
@@ -345,7 +347,7 @@ export class ParkourClient {
         root.add(mesh)
       }
     }
-    if (s.name && MOBS[s.kind]) {
+    if (s.name && (MOBS[s.kind] || s.kind === 'horse')) {
       const canvas = textCanvas(s.name, 32, 'rgba(0,0,0,0.25)')
       const tag = this.quad(canvas, (canvas.width / 32) * 0.22, (canvas.height / 32) * 0.22)
       tag.position.y = 2.3
@@ -360,6 +362,10 @@ export class ParkourClient {
     return (p.x - x) ** 2 + (p.y - y) ** 2 + (p.z - z) ** 2
   }
 
+  entityPosition(id) {
+    return this.ents.get(id)?.root.position ?? null
+  }
+
   upsert(s, base) {
     const old = this.ents.get(s.id)
     if (!old && this.distanceToCamera(s.pos) > 64 ** 2) {
@@ -367,8 +373,8 @@ export class ParkourClient {
       return
     }
     this.distant.delete(s.id)
-    const key = JSON.stringify([s.kind, s.b, s.text, s.Item?.id, s.facing, s.name])
-    const ticks = Math.max(1, s.interpolation_duration || 0, s.teleport_duration || 0, MOBS[s.kind] ? 2 : 0)
+    const key = JSON.stringify([s.kind, s.b, s.text, s.Item?.id, s.facing, s.name, s.kind === 'horse' ? s.Variant : null])
+    const ticks = Math.max(1, s.interpolation_duration || 0, s.teleport_duration || 0, MOBS[s.kind] || s.kind === 'horse' ? 2 : 0)
     const pos = new THREE.Vector3(...s.pos)
     const matrix = transformOf(s.transformation)
     let e = old
@@ -412,6 +418,8 @@ export class ParkourClient {
         this.ents.delete(id)
         continue
       }
+      const oldX = e.root.position.x
+      const oldZ = e.root.position.z
       if (e.t < 1) {
         e.t = Math.min(1, e.t + dt / e.length)
         e.root.position.lerpVectors(e.from.pos, e.to.pos, e.t)
@@ -420,6 +428,9 @@ export class ParkourClient {
       }
       e.root.visible = e.root.position.distanceToSquared(this.camera.position) < 76 ** 2
       if (!e.root.visible) continue
+      if (e.state.kind === 'horse') {
+        animateHorse(e.root.children[0], Math.hypot(e.root.position.x - oldX, e.root.position.z - oldZ), dt)
+      }
       const billboard = e.state.billboard
       const yaw = Math.atan2(this.camera.position.x - e.root.position.x, this.camera.position.z - e.root.position.z)
       if (billboard === 'center' || billboard === 'vertical') e.root.rotation.y = yaw

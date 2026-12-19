@@ -7,6 +7,7 @@ use crate::world::World;
 mod cmds;
 mod exec;
 mod minecart;
+mod horse;
 mod redstone;
 
 #[derive(Clone)]
@@ -378,7 +379,8 @@ pub struct Mcf {
     level_twenty_two_redstone: u32,
     level_twenty_seven_redstone: u64,
     level_twenty_seven_lamp_redstone: u64,
-    track_carts: [Option<minecart::TrackCart>; 2],
+    track_carts: [Option<minecart::TrackCart>; minecart::ROUTE_COUNT],
+    horses: HashMap<u64, horse::HorseState>,
     pressed_plates: HashMap<(i32, i32, i32), i64>,
     rng: u64,
 }
@@ -541,6 +543,8 @@ impl Mcf {
             .as_array()
             .map(|a| a.iter().filter_map(|e| e["callback"]["id"].as_str()).filter(|f| funcs.contains_key(*f)).map(|f| (1i64, f.to_string())).collect())
             .unwrap_or_default();
+        let horses = ents.iter().filter(|e| e.kind == "horse")
+            .map(|e| (e.id, horse::HorseState::new(e.clone()))).collect();
         Mcf {
             funcs,
             block_tags,
@@ -564,7 +568,8 @@ impl Mcf {
             level_twenty_two_redstone: 0,
             level_twenty_seven_redstone: 0,
             level_twenty_seven_lamp_redstone: 0,
-            track_carts: [None, None],
+            track_carts: std::array::from_fn(|_| None),
+            horses,
             tick: 0,
             loaded: false,
             changes: Vec::new(),

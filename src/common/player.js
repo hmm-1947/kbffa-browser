@@ -59,7 +59,7 @@ export class Player {
   }
 
   eyeHeight() {
-    return this.minecart ? 1.2 : this.swimming ? 0.4 : this.sneaking ? 1.54 : 1.62
+    return this.minecart || this.horse ? 1.2 : this.swimming ? 0.4 : this.sneaking ? 1.54 : 1.62
   }
 
   eye() {

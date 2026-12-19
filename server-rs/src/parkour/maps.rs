@@ -54,6 +54,14 @@ pub fn build_parkour() -> (World, ParkourMeta) {
         })
         .collect();
     w.flags = sh["flags"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u16).collect();
+    // The original level 42 doorway is a one-block-wide passage. Its open
+    // panel should not obstruct players crossing the narrow opening.
+    for (y, half) in [(38, "lower"), (39, "upper")] {
+        let state = format!("minecraft:iron_door[facing=east,half={half},hinge=right,open=true,powered=false]");
+        if let Some(id) = palette.iter().position(|name| *name == state) {
+            w.open_passages.insert((-114, y, 935), id as u16);
+        }
+    }
     let mut at = 0usize;
     for c in PARKOUR_BIN.chunks_exact(6) {
         let count = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize;

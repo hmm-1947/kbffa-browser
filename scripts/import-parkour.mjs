@@ -9,7 +9,7 @@ const bundledWorld = path.resolve(here, '..', '.pkimport', 'Parkour Paradise 3')
 const src = path.resolve(process.argv[2] || bundledWorld)
 const bundled = src === bundledWorld
 const outDir = path.resolve(here, '..', 'public', 'maps')
-const MIN = [-288, 0, 752]
+const MIN = [-320, 0, 752]
 const MAX = [159, 207, 1183]
 const SX = MAX[0] - MIN[0] + 1, SY = MAX[1] - MIN[1] + 1, SZ = MAX[2] - MIN[2] + 1
 const data = new Uint16Array(SX * SY * SZ)

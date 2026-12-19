@@ -686,6 +686,16 @@ async fn handle_message(server: &Arc<Server>, conn_id: u64, tx: &mpsc::Sender<Ar
                 let mut game = server.game.lock().await;
                 if let Some(player) = game.players.get(&player_id) {
                     let command = text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                    if command == "/tplvl" {
+                        let args = text.trim_start().split_once(char::is_whitespace).map_or("", |(_, args)| args);
+                        let (ok, message) = match game.teleport_to_parkour_level(player_id, args) {
+                            Ok(level) => (true, format!("Teleported to Parkour level {level}.")),
+                            Err(error) => (false, error.to_owned()),
+                        };
+                        if let Some(a) = &actor { analytics::command(a, &text, ok, &message); }
+                        let _ = tx.try_send(json!({"type":"command_result","message":message}).to_string().into());
+                        return;
+                    }
                     if !command.starts_with('/') || matches!(command.as_str(), "/kbffa" | "/parkour")
                         || (player.admin && matches!(command.as_str(), "/hub" | "/lobby")) {
                         game.command(player_id, &text);

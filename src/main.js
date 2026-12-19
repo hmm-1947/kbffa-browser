@@ -536,7 +536,7 @@ async function main() {
       m.legL.rotation.x = -sw * 1.4
       m.armR.rotation.x = m.heldMesh ? -sw * 0.5 - Math.PI / 10 : -sw
       m.armL.rotation.x = sw
-      if (p.minecart) {
+      if (p.minecart || p.horse) {
         m.head.position.y -= 7 * s
         m.body.position.y -= 7 * s
         m.legR.position.y = m.legL.position.y = 5 * s
@@ -1568,6 +1568,17 @@ async function main() {
       local.jumpTicks = sim.jt || 0
       local.hCollide = !!sim.hc
     local.effects = (sim.eff || []).map((e) => [e[0], e[1], e[2]])
+      return
+    }
+    if (local.horse) {
+      Object.assign(local.pos, s.pos)
+      Object.assign(local.prev, s.pos)
+      Object.assign(local.vel, s.vel)
+      local.onGround = s.onGround
+      local.wantSprint = !!sim.ws
+      local.jumpTicks = sim.jt || 0
+      local.hCollide = !!sim.hc
+      camOffset.x = camOffset.y = camOffset.z = 0
       return
     }
     const cur = {
@@ -3921,9 +3932,10 @@ async function main() {
     // The local player is predicted every game tick, so it can use the same
     // smooth fixed-timestep interpolation as offline play.  Remote players
     // use their received network interpolation in syncPlayers above.
-    let ex = lerp(local.prev.x, local.pos.x, alpha)
-    let ey = lerp(local.prev.y, local.pos.y, alpha)
-    let ez = lerp(local.prev.z, local.pos.z, alpha)
+    const mount = online && local.horse ? parkour.entityPosition(local.horse) : null
+    let ex = mount ? mount.x : lerp(local.prev.x, local.pos.x, alpha)
+    let ey = mount ? mount.y + 0.9 : lerp(local.prev.y, local.pos.y, alpha)
+    let ez = mount ? mount.z : lerp(local.prev.z, local.pos.z, alpha)
     const camDecay = Math.exp(-dt * 12)
     camOffset.x *= camDecay
     camOffset.y *= camDecay
@@ -4096,7 +4108,7 @@ async function main() {
       // corrections cannot make the rendered view jerk.
       const distance = Math.hypot(local.pos.x - beforeX, local.pos.z - beforeZ)
       const grounded = started && worldLoading.hidden && local.alive && local.onGround
-        && !local.spectator && !local.flying && !local.minecart && !local.swimming
+        && !local.spectator && !local.flying && !local.minecart && !local.horse && !local.swimming
       const stride = grounded && distance < 1 ? distance : 0
       viewBob.previousDistance = viewBob.distance
       viewBob.previousAmount = viewBob.amount

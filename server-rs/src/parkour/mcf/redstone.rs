@@ -95,7 +95,7 @@ impl Mcf {
         let Some((name, _)) = self.state_of(id) else { return };
         let sound = if name.ends_with("_button") {
             if self.pressed.contains_key(&(x, y, z)) { return; }
-            let time = if name.contains("stone") { 20 } else { 30 };
+            let time = if (x, y, z) == (-124, 7, 947) { 100 } else if name.contains("stone") { 20 } else { 30 };
             self.pressed.insert((x, y, z), self.tick + time);
             self.set_prop(env, x, y, z, "powered", "true");
             self.dispense_track_cart(env, (x, y, z));
@@ -103,6 +103,10 @@ impl Mcf {
                 self.set_door(env, door, true);
             }
             Self::button_sound(env, &name, x, y, z, true);
+            return;
+        } else if name == "iron_door" && x == -114 && (38..=39).contains(&y) && z == 935 {
+            self.pressed_plates.insert((-115, 38, 935), self.tick + 40);
+            self.set_door(env, (-114, 38, 935), true);
             return;
         } else if name == "lever" {
             let on = self.prop(id, "powered").as_deref() != Some("true");
@@ -177,6 +181,10 @@ impl Mcf {
             },
         };
         let mut doors = Vec::new();
+        // The buried redstone circuit connects this floor button to the distant iron door.
+        if (x, y, z) == (-124, 7, 947) {
+            doors.push((-133, 6, 948));
+        }
         for (x, y, z) in [(x, y, z), support] {
             for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
                 let pos = (x + dx, y + dy, z + dz);
@@ -203,16 +211,19 @@ impl Mcf {
     fn set_door(&mut self, env: &mut Env, (x, y, z): (i32, i32, i32), open: bool) {
         let value = if open { "true" } else { "false" };
         let id = env.world.get(x, y, z);
-        if self.prop(id, "open").as_deref() == Some(value) {
-            return;
-        }
         let half = self.prop(id, "half");
         let door = self.state_of(id).map_or(false, |s| s.0 == "iron_door");
+        let other_y = match half.as_deref() {
+            Some("lower") if door => Some(y + 1),
+            Some("upper") if door => Some(y - 1),
+            _ => None,
+        };
+        let changed = self.prop(id, "open").as_deref() != Some(value)
+            || other_y.is_some_and(|other| self.prop(env.world.get(x, other, z), "open").as_deref() != Some(value));
+        if !changed { return; }
         self.set_prop(env, x, y, z, "open", value);
-        match half.as_deref() {
-            Some("lower") if door => self.set_prop(env, x, y + 1, z, "open", value),
-            Some("upper") if door => self.set_prop(env, x, y - 1, z, "open", value),
-            _ => {}
+        if let Some(other) = other_y {
+            self.set_prop(env, x, other, z, "open", value);
         }
         let name = if open { "random.door_open" } else { "random.door_close" };
         env.events.push(super::exec::ev("pk_sound", None, serde_json::json!({ "name": name, "x": x, "y": y, "z": z, "vol": 1.0, "pitch": 1.0 })));
@@ -240,6 +251,14 @@ impl Mcf {
         let mut stood = Vec::new();
         for p in env.players.values().filter(|p| p.parkour && p.alive && !p.spectator) {
             let y = (p.pos.y + 0.01).floor() as i32;
+            // Level 42 has a pressure plate on only one side of its narrow iron doorway.
+            // Keep it powered while a player approaches from either side or crosses it.
+            if (-120.0..-108.0).contains(&p.pos.x)
+                && (35.0..45.0).contains(&p.pos.y)
+                && (930.0..941.0).contains(&p.pos.z)
+            {
+                stood.push(((-115, 38, 935), 40));
+            }
             for x in (p.pos.x - 0.2375).floor() as i32..=(p.pos.x + 0.2375).floor() as i32 {
                 for z in (p.pos.z - 0.2375).floor() as i32..=(p.pos.z + 0.2375).floor() as i32 {
                     let id = env.world.get(x, y, z);
@@ -250,6 +269,11 @@ impl Mcf {
             }
         }
         for (pos, hold) in stood {
+            // Reassert this narrow passage while it is occupied, including players
+            // approaching the closed door off-center from the far side.
+            if pos == (-115, 38, 935) {
+                self.set_door(env, (-114, 38, 935), true);
+            }
             if self.pressed_plates.insert(pos, now + hold).is_none() {
                 self.set_plate(env, pos, true);
                 for door in self.plate_doors(env, pos) {
@@ -282,6 +306,10 @@ impl Mcf {
         self.step_level_twenty_seven_pistons(env);
         self.step_level_twenty_nine_pistons(env);
         self.step_level_thirty_four_pistons(env);
+        for (button, piston) in [((-32, 12, 938), (-31, 9, 938)), ((-51, 45, 1010), (-50, 43, 1009))] {
+            let powered = self.pressed.contains_key(&button);
+            self.move_sticky_piston(env, piston, (0, 1, 0), "up", powered, None);
+        }
         self.step_level_twenty_seven_lamp(env);
         let now = self.tick;
         let released: Vec<(i32, i32, i32)> = self.pressed.iter().filter(|e| *e.1 <= now).map(|e| *e.0).collect();
@@ -532,6 +560,7 @@ impl Mcf {
         }
         if dy == 1 && extend {
             let top = (far.1 + 1) as f64;
+            let slime = self.block_matches("slime_block", moved);
             for p in env.players.values_mut().filter(|p| p.parkour && p.alive && !p.spectator) {
                 let bounds = crate::physics::player_box(&p.pos, 0.0);
                 if bounds.min_y >= far.1 as f64 && bounds.min_y < top
@@ -540,7 +569,11 @@ impl Mcf {
                 {
                     p.pos.y = top;
                     p.prev = p.pos;
-                    p.vel.y = p.vel.y.max(0.0);
+                    p.vel.y = p.vel.y.max(if slime { 1.0 } else { 0.0 });
+                    if slime {
+                        p.on_ground = false;
+                        p.fall_distance = 0.0;
+                    }
                 }
             }
         }

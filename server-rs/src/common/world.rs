@@ -1,4 +1,5 @@
 use crate::{config::*, physics::Vec3};
+use std::collections::HashMap;
 
 pub const SCAFFOLDING: u16 = 8192;
 pub const SCAFFOLDING_BOTTOM: u16 = 16384;
@@ -14,6 +15,7 @@ pub struct World {
     pub solid: Vec<bool>,
     pub shapes: Vec<Vec<[f64; 6]>>,
     pub flags: Vec<u16>,
+    pub open_passages: HashMap<(i32, i32, i32), u16>,
 }
 
 impl World {
@@ -22,7 +24,7 @@ impl World {
     }
 
     pub fn sized(sx: i32, sy: i32, sz: i32, ox: i32, oy: i32, oz: i32) -> Self {
-        World { data: vec![0u16; (sx * sy * sz) as usize], sx, sy, sz, ox, oy, oz, solid: Vec::new(), shapes: Vec::new(), flags: Vec::new() }
+        World { data: vec![0u16; (sx * sy * sz) as usize], sx, sy, sz, ox, oy, oz, solid: Vec::new(), shapes: Vec::new(), flags: Vec::new(), open_passages: HashMap::new() }
     }
 
     pub fn in_bounds(&self, x: i32, y: i32, z: i32) -> bool {
@@ -80,7 +82,7 @@ impl World {
 
     pub fn boxes_at(&self, x: i32, y: i32, z: i32, out: &mut Vec<[f64; 6]>) {
         let id = self.get(x, y, z);
-        if id == 0 {
+        if id == 0 || self.open_passages.get(&(x, y, z)) == Some(&id) {
             return;
         }
         let (fx, fy, fz) = (x as f64, y as f64, z as f64);

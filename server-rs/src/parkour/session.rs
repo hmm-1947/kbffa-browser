@@ -14,10 +14,18 @@ impl Game {
         let player = self.players.get(&id).filter(|player| player.admin).ok_or("Only admins can use /tplvl.")?;
         if !player.parkour || !player.alive { return Err("Join Parkour and respawn before using /tplvl."); }
         let level: i32 = args.trim().parse().map_err(|_| "Usage: /tplvl <level>")?;
-        let selector = format!("@a[scores={{level={level}}}]");
         let checkpoint = self.mcf.funcs.get("main:set_spawnpoint").into_iter().flatten().find_map(|line| {
             let mut parts = line.split_whitespace();
-            if parts.next()? != "spawnpoint" || parts.next()? != selector { return None; }
+            if parts.next()? != "spawnpoint" { return None; }
+            let range = parts.next()?.strip_prefix("@a[scores={level=")?.strip_suffix("}]")?;
+            let matches = if let Some((min, max)) = range.split_once("..") {
+                let min = min.parse::<i32>().ok()?;
+                let max = max.parse::<i32>().ok()?;
+                (min..=max).contains(&level)
+            } else {
+                range.parse::<i32>().ok()? == level
+            };
+            if !matches { return None; }
             let x: f64 = parts.next()?.parse().ok()?;
             let y: f64 = parts.next()?.parse().ok()?;
             let z: f64 = parts.next()?.parse().ok()?;

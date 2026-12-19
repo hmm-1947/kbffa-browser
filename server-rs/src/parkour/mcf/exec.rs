@@ -82,6 +82,11 @@ impl Style {
 impl Mcf {
     pub fn call(&mut self, env: &mut Env, name: &str, ctx: &Ctx) -> i32 {
         let key = name.trim();
+        // The datapack retires abandoned horses, but its ownership scores may
+        // lag behind a new rider. Never retire a horse someone is mounted on.
+        if key == "main:horse/kill/kill" && matches!(ctx.ent, Some(Ref::E(id)) if env.players.values().any(|p| p.horse == Some(id))) {
+            return 0;
+        }
         let Some(lines) = self.funcs.get(key).cloned() else { return 0 };
         if self.depth > 48 {
             return 0;
@@ -421,14 +426,18 @@ impl Mcf {
                 v
             }),
             Ref::P(id) => env.players.get(&id).map(|p| {
-                json!({
+                let mut nbt = json!({
                     "Pos": [p.pos.x, p.pos.y, p.pos.z],
                     "Rotation": [p.yaw.to_degrees(), p.pitch.to_degrees()],
                     "OnGround": p.on_ground as i32,
                     "Motion": [p.vel.x, p.vel.y, p.vel.z],
                     "UUID": [id as i64, 0, 0, 1],
                     "Tags": self.ptags.get(&id).map(|s| s.iter().cloned().collect::<Vec<_>>()).unwrap_or_default(),
-                })
+                });
+                if let Some(horse) = p.horse.and_then(|id| self.ent(id)) {
+                    nbt["RootVehicle"] = json!({ "Entity": { "UUID": uuid_ints(&horse.uuid), "EatingHaystack": 0 } });
+                }
+                nbt
             }),
         }
     }
@@ -537,6 +546,7 @@ impl Mcf {
         let Some(p) = env.players.get_mut(&id) else { return };
         p.movement_epoch = p.movement_epoch.wrapping_add(1);
         p.minecart = None;
+        p.horse = None;
         p.swimming = false;
         p.pos.x = pos.0;
         p.pos.y = pos.1;
@@ -594,6 +604,7 @@ impl Mcf {
             self.call(env, &f, &ctx);
         }
         self.step_entities(env);
+        self.step_horses(env);
         self.step_track_carts(env);
         self.step_triggers(env);
     }
@@ -601,7 +612,7 @@ impl Mcf {
     fn step_entities(&mut self, env: &mut Env) {
         let mut moved = Vec::new();
         for e in self.ents.iter_mut() {
-            if matches!(e.kind.as_str(), "marker" | "block_display" | "text_display" | "item_display" | "interaction" | "item_frame" | "glow_item_frame" | "painting" | "armor_stand") {
+            if matches!(e.kind.as_str(), "marker" | "block_display" | "text_display" | "item_display" | "interaction" | "item_frame" | "glow_item_frame" | "painting" | "armor_stand" | "horse") {
                 continue;
             }
             let m: Vec<f64> = e.nbt.get("Motion").and_then(|m| m.as_array()).map(|a| a.iter().map(|n| n.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default();

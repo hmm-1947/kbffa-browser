@@ -15,6 +15,7 @@ export class World {
     this.solid = c.solid || null
     this.shapes = c.shapes || null
     this.flags = c.flags || null
+    this.openPassages = c.openPassages || null
     if (!this.data || this.data.length !== c.sx * c.sy * c.sz) this.data = new Uint16Array(c.sx * c.sy * c.sz)
     else this.data.fill(0)
     this.dirty = new Set()
@@ -71,7 +72,7 @@ export class World {
       for (let y = y0; y <= y1; y++) {
         for (let z = z0; z <= z1; z++) {
           const id = this.get(x, y, z)
-          if (!id) continue
+          if (!id || this.openPassages?.get(`${x},${y},${z}`) === id) continue
           if (!this.shapes) {
             if (this.isSolid(x, y, z)) out.push([x, y, z, x + 1, y + 1, z + 1])
             continue

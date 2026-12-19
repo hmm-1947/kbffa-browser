@@ -30,6 +30,11 @@ export function loadParkour() {
       OPACITY[id] = s.opaque ? 15 : /leaves/.test(s.name) ? 1 : 0
       if (s.name === 'lava') EMISSION[id] = 15
     })
+    const openPassages = new Map([38, 39].map((y, i) => {
+      const half = i ? 'upper' : 'lower'
+      const state = `minecraft:iron_door[facing=east,half=${half},hinge=right,open=true,powered=false]`
+      return [`-114,${y},935`, base + meta.palette.indexOf(state)]
+    }))
     const [sx, sy, sz] = meta.size
     const runs = new DataView(bin)
     return {
@@ -38,7 +43,7 @@ export function loadParkour() {
       base,
       meta,
       textures: blocks.textures,
-      dims: { sx, sy, sz, ox: -meta.min[0], oz: -meta.min[2], solid, shapes, flags },
+      dims: { sx, sy, sz, ox: -meta.min[0], oz: -meta.min[2], solid, shapes, flags, openPassages },
       spawn: meta.spawn,
       build(world) {
         let at = 0
